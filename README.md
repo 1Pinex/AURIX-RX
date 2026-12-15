@@ -59,6 +59,22 @@ cache de shaders ficam como estão.
 Resultado medido na RX 5700 XT + Ryzen 7 5700X: **17 a 25 FPS reais na cidade**, sem estouro de
 memória de vídeo numa partida de 49 minutos.
 
+## Ajuste automático por placa
+Na primeira abertura, e no botão **Configurações recomendadas** da página Jogo, o launcher lê a
+placa, a tela e a RAM e propõe as opções. A ideia é o jogo ocupar no máximo uns 3/4 da memória
+de vídeo (uns 6 GB numa placa de 8 GB). **Restaurar padrão** volta para essa mesma configuração.
+
+| Memória da placa | Texturas | Streaming | Distância / pedestres / trânsito |
+|---|---|---|---|
+| 9 GB ou mais | completas | padrão da camada | 50% / 50% / 50% |
+| 7 a 9 GB (8 GB) | 2 níveis abaixo | 2000 MB | 50% / 50% / 50% |
+| 5 a 7 GB (6 GB) | 2 níveis abaixo | 2000 MB | 40% / 25% / 25% |
+| menos de 5 GB (4 GB) | 2 níveis abaixo | 2000 MB | 30% / 25% / 25% |
+
+Com menos de 24 GB de RAM, a distância fica em no máximo 40% e pedestres e trânsito em 25%.
+Placas sem mesh shaders (RX 5000, Vega, GTX) não usam o modo nativo: no máximo FSR Qualidade.
+Só a linha de 8 GB foi medida (RX 5700 XT); as outras ainda precisam de teste.
+
 ## Placa leve (RX 5500, RX 5600 e parecidas)
 Em **Qualidade**, clique em **Placa leve**: FSR Desempenho, texturas 2 níveis abaixo, distância em
 40%, pedestres e trânsito em 25%. A imagem fica mais simples em troca de menos peso na placa, no
