@@ -102,10 +102,14 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   vezes mais rápida no processador, com volta automática ao caminho antigo em CPU sem AVX2.
   Adaptada do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), que a trouxe do Vodka (skuza-oss),
   ambos GPL-3.0-or-later.
+- `patches/larp-envio-leve.patch`: envio de dados para a placa mais leve. As cópias que já chegam
+  em ordem vão direto para a fila de cópia, sem reordenar, e a memória de envio que ficou parada
+  por 5 segundos é devolvida (no máximo 4 blocos sobrando). Adaptado do Vodka NoMesh
+  (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
+- `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
 `cargo build --release --locked -p larp`.
-- `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 ## Licença
 GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).
