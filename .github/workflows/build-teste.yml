@@ -46,7 +46,7 @@ jobs:
           cargo test --locked -p larp-formats --lib bcpack
           cargo test --locked -p larp-game --lib prompts
           cargo test --locked -p larp-hle --lib the_last_device_used
-          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter
+          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic
 
       - name: Compilar larp.exe
         working-directory: base
@@ -66,6 +66,8 @@ jobs:
           }
           cargo build --release -p aurix-launcher
           if ($LASTEXITCODE) { throw "o launcher não compilou" }
+          cargo test -p aurix-launcher
+          if ($LASTEXITCODE) { throw "os testes do launcher falharam" }
 
       - name: Montar o pacote de teste
         shell: pwsh

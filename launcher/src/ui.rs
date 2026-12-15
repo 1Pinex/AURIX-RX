@@ -327,6 +327,11 @@ impl App {
         // written to match at once (or when the game that runs ends), so that its `fsr` is not
         // taken back as an F10 choice.
         let adopted = s.adopt_lumegx_preset();
+        // AURIX 0.4.1: 0.4.0's factory world and streaming, unchanged, become 0.4.1's, the game's
+        // files written to match at once; not while the game runs (its files are its own then).
+        if !paths::game_running() && s.adopt_aurix_041() {
+            play::write_world(&s, root.layer.as_ref());
+        }
         let adopt_unwritten = adopted && (paths::game_running() || !play::write_upscaler(&s, root.layer.as_ref()));
         let lang = Self::lang_of(lang_arg.as_deref().unwrap_or(s.get("ui_language")));
         let page = page_arg.filter(|&p| p < PAGES.len()).unwrap_or_else(|| PAGES.iter().position(|p| p.0 == s.get("last_tab")).unwrap_or(0));
