@@ -40,6 +40,12 @@ jobs:
         with:
           workspaces: base
 
+      - name: Testes das partes do motor que vieram do Vodka
+        working-directory: base
+        run: |
+          cargo test --release --locked -p larp-formats --lib bcpack
+          cargo test --release --locked -p larp-gpu --lib -- staging copy_stream
+
       - name: Compilar larp.exe
         working-directory: base
         run: cargo build --release --locked -p larp
