@@ -24,6 +24,11 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
   podem bater e deixa vários núcleos lerem os descritores guardados ao mesmo tempo.
 - **Compilação otimizada:** o motor é compilado como um programa só (LTO completo).
 - **Painel F9 em três toques:** só FPS, painel completo ou escondido.
+- **Menu F10 e painel F9 nas cores do AURIX:** fundo escuro, vermelho do AURIX como destaque,
+  barra vermelha na opção escolhida e linha vermelha sob o título.
+- **Botões que trocam na hora:** com os ícones em Automático, os botões na tela mudam para
+  teclado, PlayStation ou Xbox conforme o que você usa por último, também com o controle ligado
+  depois de abrir o jogo.
 - Sombras, luz e shaders são os do código-base, sem mudança.
 
 Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh, ambos software livre GPL-3.0.
@@ -127,6 +132,11 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   juntos. Adaptado do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
 - `patches/larp-compilacao-otimizada.patch`: o perfil `release` passa a LTO completo com uma unidade
   de código (como o perfil `vodka-perf` do Vodka NoMesh). Compila mais devagar.
+- `patches/larp-visual-aurix.patch`: o menu F10 e o painel F9 na paleta do AURIX (vermelho como
+  destaque, barra na opção escolhida, linha sob o título), na organização do Vodka.
+- `patches/larp-botoes-ao-vivo.patch`: os ícones dos botões trocam na hora pelo último aparelho
+  usado (teclado e mouse, controle PlayStation ou Xbox). Adaptado do Vodka (skuza-oss, 0.4.6),
+  GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
