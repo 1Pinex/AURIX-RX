@@ -44,6 +44,8 @@ jobs:
         working-directory: base
         run: |
           cargo test --locked -p larp-formats --lib bcpack
+          cargo test --locked -p larp-game --lib prompts
+          cargo test --locked -p larp-hle --lib the_last_device_used
           cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter
 
       - name: Compilar larp.exe
