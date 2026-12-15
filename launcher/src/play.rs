@@ -112,6 +112,13 @@ fn exposure(value: &str) -> String {
     format!("{}{shown}", if near < 0.0 { '-' } else { '+' })
 }
 
+/// The layer's steps for the draw distance and for the pedestrians and traffic (`settings.rs` of
+/// `larp-game`), AURIX's own first: the one taken for a value not among them.
+pub const DRAW_SCALES: &[&str] = &["50%", "20%", "30%", "40%", "60%", "70%", "80%", "90%", "100%", "125%", "150%"];
+pub const DENSITIES: &[&str] = &["50%", "0%", "10%", "25%", "40%", "65%", "75%", "85%", "100%", "125%", "150%"];
+/// The world's load: the keys, the same here and in the game's `settings.ini`, and their steps.
+pub const WORLD: &[(&str, &[&str])] = &[("draw_scale", DRAW_SCALES), ("crowd_density", DENSITIES), ("traffic_density", DENSITIES)];
+
 /// What `settings.ini` (`file`) and `menu_style.ini` (`menu`) of the title's data take.
 pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     let mut file: Values = Vec::new();
@@ -154,6 +161,9 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     }
     file.push(("exposure", exposure(s.get("exposure"))));
     file.push(("texture_detail", s.get("texture_detail").into()));
+    for &(key, _) in WORLD {
+        file.push((key, s.get(key).into()));
+    }
     file.push(("first_person", s.get("first_person").into()));
     // The F10 menu keeps its own switch in the same file and applies it over LARP_MNK: the
     // launcher's choice goes there too.
@@ -320,6 +330,11 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
             "default" | "full" => put(s, "texture_detail", "full".to_owned()),
             "1 level down" | "2 levels down" => put(s, "texture_detail", v.to_owned()),
             _ => {}
+        }
+    }
+    for &(key, steps) in WORLD {
+        if let Some(v) = get(&file, key).filter(|v| steps.contains(v)) {
+            put(s, key, v.to_owned());
         }
     }
     if let Some(v) = get(&file, "first_person").filter(|v| matches!(*v, "on" | "off")) {
@@ -681,6 +696,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_worlds_load_is_written_and_f10s_change_is_kept() {
+        let mut s = Settings::default();
+        let (file, _) = menu_choices(&s, None);
+        for &(key, steps) in WORLD {
+            assert!(file.contains(&(key, "50%".to_owned())), "{key}");
+            assert!(steps.contains(&s.get(key)));
+        }
+        s.set("crowd_density", "25%");
+        let (file, _) = menu_choices(&s, None);
+        assert!(file.contains(&("crowd_density", "25%".to_owned())));
     }
 
     #[test]

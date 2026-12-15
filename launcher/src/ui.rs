@@ -535,9 +535,8 @@ impl App {
         self.offer_deps();
         self.offer_saves();
         self.offer_crash();
-        if self.s.get("update_check") == "on" {
-            self.start_check();
-        }
+        // AURIX: always looked for, whatever an older launcher.ini says; without update.txt, nothing is.
+        self.start_check();
         ctx.request_repaint();
     }
 
@@ -736,6 +735,10 @@ impl App {
             "perf_panel" => vec![("off".into(), t("off")), ("small".into(), t("v_perf_small")), ("on".into(), t("v_perf_medium"))],
             "texture_detail" => vec![("full".into(), t("v_full")), ("1 level down".into(), t("v_1down")), ("2 levels down".into(), t("v_2down"))],
             "stream_budget" => vec![("default".into(), t("v_default")), ("3000".into(), "3000 MB".into()), ("2500".into(), "2500 MB".into()), ("2000".into(), "2000 MB".into()), ("4000".into(), "4000 MB".into()), ("5000".into(), "5000 MB".into()), ("6000".into(), "6000 MB".into())],
+            "draw_scale" | "crowd_density" | "traffic_density" => {
+                let steps = if key == "draw_scale" { play::DRAW_SCALES } else { play::DENSITIES };
+                steps.iter().enumerate().map(|(n, v)| ((*v).to_owned(), if n == 0 { format!("{v} ({})", t("v_default")) } else { (*v).to_owned() })).collect()
+            }
             "input" => vec![("auto".into(), t("v_auto")), ("mnk".into(), t("v_mnk")), ("pad".into(), t("v_pad"))],
             "keyboard" => vec![
                 ("classic".into(), t("v_kb_classic")),
@@ -1767,11 +1770,29 @@ impl App {
             let sel = self.s.get("upscaler") == value && self.s.get("fsr_version") == "newest" && self.s.get("sharpening") == "default";
             items.push((self.t(key).to_owned(), sel, fsr, fmt(self.t("pre_tip"), &[self.t(label)])));
         }
+        // AURIX: one click for the 4 to 6 GB cards (RX 5500, 5600) and the six-core processors.
+        const LIGHT: &[(&str, &str)] = &[
+            ("upscaler", "fsr performance"),
+            ("fsr_version", "newest"),
+            ("sharpening", "0.4"),
+            ("frame_generation", "off"),
+            ("texture_detail", "2 levels down"),
+            ("stream_budget", "2000"),
+            ("draw_scale", "40%"),
+            ("crowd_density", "25%"),
+            ("traffic_density", "25%"),
+        ];
+        items.push((self.t("pre_light").to_owned(), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v), fsr, self.t("pre_light_tip").to_owned()));
         head(ui, self.t("presets"), true);
         let mut picked = None;
         card(ui, self.t("presets_row"), self.t("presets_note"), true, |ui| picked = segmented(ui, &items));
         match picked {
             Some(0) => self.s.set("upscaler", play::GAME_NATIVE),
+            Some(n) if n > base.len() => {
+                for &(k, v) in LIGHT {
+                    self.s.set(k, v);
+                }
+            }
             Some(n) => {
                 self.s.set("upscaler", base[n - 1].1);
                 self.s.set("fsr_version", "newest");
@@ -1807,6 +1828,10 @@ impl App {
         head(ui, self.t("grp_memory"), false);
         self.picker_card(ui, "texture_detail", "texture", "texture_note", true);
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
+        head(ui, self.t("grp_world"), false);
+        self.picker_card(ui, "draw_scale", "draw_scale", "draw_scale_note", true);
+        self.picker_card(ui, "crowd_density", "crowd", "crowd_note", true);
+        self.picker_card(ui, "traffic_density", "traffic", "traffic_note", true);
     }
 
     fn page_controls(&mut self, ui: &mut egui::Ui) {

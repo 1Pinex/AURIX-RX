@@ -28,6 +28,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("frame_generation", "off"),
     ("texture_detail", "full"),
     ("stream_budget", "2500"),
+    // AURIX: the world's load, as measured on the RX 5700 XT. The layer's own default is 100%.
+    ("draw_scale", "50%"),
+    ("crowd_density", "50%"),
+    ("traffic_density", "50%"),
     ("input", "auto"),
     ("keyboard", "classic"),
     ("darner_mouse", "off"),
@@ -47,7 +51,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("last_tab", "game"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),
-    ("update_check", "off"),
+    ("update_check", "on"),
     ("saves_import", "ask"),
     ("crash_seen", "0"),
 ];
