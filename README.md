@@ -97,8 +97,14 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 (LumeGX-RDNA1, versão `1.0.8-beta.2`).
 - `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
   adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
-- `patches/larp-f9-overlay.patch`: o painel do F9 em três estados. `git apply` no código-base e
-  `cargo build --release --locked -p larp`.
+- `patches/larp-f9-overlay.patch`: o painel do F9 em três estados.
+- `patches/larp-bcpack-avx2.patch`: descompressão das texturas (BCPack) com AVX2, de 2,5 a 3,4
+  vezes mais rápida no processador, com volta automática ao caminho antigo em CPU sem AVX2.
+  Adaptada do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), que a trouxe do Vodka (skuza-oss),
+  ambos GPL-3.0-or-later.
+
+Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
+`cargo build --release --locked -p larp`.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 ## Licença
