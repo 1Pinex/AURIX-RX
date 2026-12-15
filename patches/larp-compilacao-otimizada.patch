@@ -1,0 +1,16 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c3cded3..52d7d4e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -71,7 +71,10 @@ opt-level = 2
+ debug = "line-tables-only"
+ # Across crates: every title call enters `larp-hle` and crosses into
+ # `larp-gpu`, and without this nothing is inlined over that line.
+-lto = "thin"
++# AURIX: the whole program as one unit (fat LTO, one code generation unit),
++# as Vodka NoMesh's `vodka-perf` profile does: slower to build, more inlined.
++lto = "fat"
++codegen-units = 1
+ 
+ # The development build: release code generation plus the `diagnostics`
+ # feature (`cargo build --profile diag -p larp --features diagnostics`),
