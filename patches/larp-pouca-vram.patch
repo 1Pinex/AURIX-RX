@@ -1,0 +1,114 @@
+diff --git a/crates/larp-gpu/src/cardmem.rs b/crates/larp-gpu/src/cardmem.rs
+index 8d75b46..03e4418 100644
+--- a/crates/larp-gpu/src/cardmem.rs
++++ b/crates/larp-gpu/src/cardmem.rs
+@@ -578,7 +578,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
+     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
+         format!(
+             "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
+-            mb(crate::texheap::BLOCK),
++            mb(crate::texheap::block()),
+             mb(all.saturating_sub(pooled))
+         )
+     });
+diff --git a/crates/larp-gpu/src/texheap.rs b/crates/larp-gpu/src/texheap.rs
+index 28da719..f828ea9 100644
+--- a/crates/larp-gpu/src/texheap.rs
++++ b/crates/larp-gpu/src/texheap.rs
+@@ -62,8 +62,39 @@ unsafe extern "C" {
+ }
+ 
+ /// The size of a heap of the pools': textures of up to this are cut from
+-/// such heaps (the allocator's own default size for its heaps).
++/// such heaps (the allocator's own default size for its heaps). The run's
++/// own is [`block`].
+ pub(crate) const BLOCK: u64 = 64 << 20;
++/// Heaps of half that on a card of under 10 GiB, or with under 4 GiB of
++/// room under its target as the first texture is placed (AURIX, adapted
++/// from VODKA's `select_block_size`, #871; GPL-3.0-or-later): each size of
++/// the pools may keep one empty heap, and the card's free space is
++/// counted in whole heaps, so smaller heaps waste less of a small card.
++const BLOCK_COMPACT: u64 = 32 << 20;
++
++/// The heap size chosen for the run ([`select_block`]); 0 before the
++/// allocator is made.
++static BLOCK_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// `LARP_TEXHEAP_BLOCK_MB` (8 to 256) where set, else by the card.
++fn select_block(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
++    if let Some(mb) = override_mb.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (8..=256).contains(mb)) {
++        return mb << 20;
++    }
++    match figures {
++        Some(f) if f.budget < 10 << 30 || f.target().saturating_sub(f.used) < 4 << 30 => BLOCK_COMPACT,
++        _ => BLOCK,
++    }
++}
++
++/// The heap size of the pools for this run ([`BLOCK`] before the first
++/// texture).
++pub(crate) fn block() -> u64 {
++    match BLOCK_SIZE.load(std::sync::atomic::Ordering::Relaxed) {
++        0 => BLOCK,
++        n => n,
++    }
++}
+ 
+ /// The allocator and its pools (the shim's `Heaps`), kept for the run.
+ struct Allocator(*mut c_void);
+@@ -85,7 +116,10 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+                     let mut allocator = std::ptr::null_mut();
+-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
++                    let env = std::env::var("LARP_TEXHEAP_BLOCK_MB").ok();
++                    let size = select_block(env.as_deref(), crate::cardmem::figures());
++                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), size, &mut allocator).ok()?;
++                    BLOCK_SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
+                     Ok(Allocator(allocator))
+                 })()
+             };
+@@ -94,7 +128,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+                     tracing::info!(
+                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
+                          layer's pools, a heap made while the card's budget allows",
+-                        BLOCK >> 20
++                        block() >> 20
+                     );
+                     Some(allocator)
+                 }
+@@ -120,7 +154,7 @@ pub(crate) fn texture(
+     let allocator = allocator(host)?;
+     let mut texture = std::ptr::null_mut();
+     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
+-    let grow = crate::cardmem::may_grow(BLOCK);
++    let grow = crate::cardmem::may_grow(block());
+     // SAFETY: the allocator and the device are live; `desc` is a whole
+     // description the caller holds; the out pointers are ours.
+     let made = unsafe {
+@@ -189,3 +223,25 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
+     }
+     Some([count, pooled, all])
+ }
++
++#[cfg(test)]
++mod block_tests {
++    use super::*;
++
++    fn card(budget_gb: u64, used_gb: u64) -> Option<crate::cardmem::Figures> {
++        Some(crate::cardmem::Figures { budget: budget_gb << 30, system: budget_gb << 30, used: used_gb << 30 })
++    }
++
++    #[test]
++    fn small_cards_get_smaller_texture_heaps() {
++        assert_eq!(select_block(None, card(8, 2)), BLOCK_COMPACT);
++        assert_eq!(select_block(None, card(4, 1)), BLOCK_COMPACT);
++        assert_eq!(select_block(None, card(16, 2)), BLOCK);
++        // A big card already near its target at the first texture: smaller too.
++        assert_eq!(select_block(None, card(16, 13)), BLOCK_COMPACT);
++        assert_eq!(select_block(None, None), BLOCK);
++        assert_eq!(select_block(Some("128"), card(8, 2)), 128 << 20);
++        assert_eq!(select_block(Some("4"), card(16, 2)), BLOCK);
++        assert_eq!(select_block(Some("x"), card(8, 2)), BLOCK_COMPACT);
++    }
++}

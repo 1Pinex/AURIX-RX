@@ -17,7 +17,10 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
 - **Ajuste por placa:** o launcher lê a placa e a RAM e sugere a configuração que cabe nelas.
 - **Streaming elástico:** quando o jogo pede mais memória de streaming de uma vez (abrir ou fechar
   o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao do
-  jogo. Ruas carregam inteiras e o mapa abre e fecha sem ficar esperando.
+  jogo. Ruas carregam inteiras e o mapa abre e fecha sem ficar esperando. Se o jogo for recusado
+  muitas vezes seguidas, ele cede a vez para as tarefas que liberam memória, em vez de girar em vão.
+- **Menos memória perdida em placas pequenas:** abaixo de 10 GB, as texturas ficam em blocos de
+  32 MB em vez de 64 MB, o que sobra menos espaço vazio na placa.
 - **Texturas mais rápidas:** a descompressão das texturas usa AVX2 no processador, de 2,5 a 3,4
   vezes mais rápida, e volta sozinha ao caminho antigo em processador sem AVX2.
 - **Envio leve para a placa:** cópias que já chegam em ordem vão direto, e a memória de envio
@@ -150,8 +153,12 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 - `patches/larp-orcamento-elastico.patch`: o orçamento de streaming do jogo cresce em passos de
   32 MB enquanto ele é recusado e a placa tem espaço abaixo da meta, e volta ao do jogo depois de
   300 quadros calmos ou com a placa cheia. Só com o orçamento do próprio jogo (sem
-  `--stream-budget`); `LARP_STREAM_ELASTIC=0` desliga. Adaptado do Vodka (LarpCity PR #5691),
-  GPL-3.0-or-later.
+  `--stream-budget`); `LARP_STREAM_ELASTIC=0` desliga. Depois de 16 recusas seguidas sem nada
+  liberado, cada nova recusa cede a vez da thread (larpcity #6659). Adaptado do Vodka (LarpCity PR
+  #5691), GPL-3.0-or-later.
+- `patches/larp-pouca-vram.patch`: blocos de textura de 32 MB em placas com menos de 10 GB (ou com
+  menos de 4 GB livres abaixo da meta na primeira textura); `LARP_TEXHEAP_BLOCK_MB` escolhe outro
+  tamanho. Adaptado do Vodka (#871), GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
