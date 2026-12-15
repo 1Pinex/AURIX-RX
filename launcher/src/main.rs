@@ -68,6 +68,7 @@ fn dry_run(root: &paths::Root) -> i32 {
     // What the F10 menu changed, as the window takes it at its start.
     play::sync_from_game(&mut s, root.layer.as_ref());
     s.adopt_lumegx_preset();
+    s.adopt_aurix_041();
     let Some(layer) = &root.layer else {
         println!("larp.exe not found (bin\\larp.exe, or larp.exe beside the launcher)");
         return 1;

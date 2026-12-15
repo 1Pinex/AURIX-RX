@@ -114,8 +114,8 @@ fn exposure(value: &str) -> String {
 
 /// The layer's steps for the draw distance and for the pedestrians and traffic (`settings.rs` of
 /// `larp-game`), AURIX's own first: the one taken for a value not among them.
-pub const DRAW_SCALES: &[&str] = &["50%", "20%", "30%", "40%", "60%", "70%", "80%", "90%", "100%", "125%", "150%"];
-pub const DENSITIES: &[&str] = &["50%", "0%", "10%", "25%", "40%", "65%", "75%", "85%", "100%", "125%", "150%"];
+pub const DRAW_SCALES: &[&str] = &["80%", "20%", "30%", "40%", "50%", "60%", "70%", "90%", "100%", "125%", "150%"];
+pub const DENSITIES: &[&str] = &["65%", "0%", "10%", "25%", "40%", "50%", "75%", "85%", "100%", "125%", "150%"];
 /// The world's load: the keys, the same here and in the game's `settings.ini`, and their steps.
 pub const WORLD: &[(&str, &[&str])] = &[("draw_scale", DRAW_SCALES), ("crowd_density", DENSITIES), ("traffic_density", DENSITIES)];
 
@@ -424,6 +424,27 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The world's and the streaming's lines of the game's files as `s` chooses them, written now
+/// (not at PLAY), for AURIX 0.4.1's factory choices ([`Settings::adopt_aurix_041`]): the files
+/// hold 0.4.0's from the last PLAY, which [`sync_from_game`] would take back as F10's. Whether
+/// nothing is left that would (a file not there holds nothing).
+///
+/// [`Settings::adopt_aurix_041`]: crate::settings::Settings::adopt_aurix_041
+pub fn write_world(s: &Settings, layer: Option<&Layer>) -> bool {
+    let Some(layer) = layer else { return true };
+    let Some(id) = crate::paths::title_id(s.get("game_dir")) else { return true };
+    let data = layer.home.join("data").join(id);
+    let (file, menu) = menu_choices(s, Some(layer));
+    let keys = ["texture_detail", "draw_scale", "crowd_density", "traffic_density"];
+    let world: Values = file.into_iter().filter(|(k, _)| keys.contains(k)).collect();
+    let budget: Values = menu.into_iter().filter(|(k, _)| *k == "stream_budget").collect();
+    let write = |name: &str, values: &Values| {
+        let path = data.join(name);
+        !path.is_file() || set_ini_values(&path, values).is_ok()
+    };
+    write("settings.ini", &world) & write("menu_style.ini", &budget)
+}
+
 /// The upscaler's lines of the game's `settings.ini` as `s` chooses them, written now (not at
 /// PLAY). For AURIX's adoption of the LumeGX launcher's preset ([`Settings::adopt_lumegx_preset`]):
 /// that launcher left `upscaler = fsr` there, which [`sync_from_game`] would take back as a
@@ -703,7 +724,7 @@ mod tests {
         let mut s = Settings::default();
         let (file, _) = menu_choices(&s, None);
         for &(key, steps) in WORLD {
-            assert!(file.contains(&(key, "50%".to_owned())), "{key}");
+            assert!(file.contains(&(key, steps[0].to_owned())), "{key}");
             assert!(steps.contains(&s.get(key)));
         }
         s.set("crowd_density", "25%");

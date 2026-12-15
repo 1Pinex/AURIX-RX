@@ -26,12 +26,12 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("dlss_model", "e"),
     ("sharpening", "1"),
     ("frame_generation", "off"),
-    ("texture_detail", "full"),
-    ("stream_budget", "2500"),
-    // AURIX: the world's load, as measured on the RX 5700 XT. The layer's own default is 100%.
-    ("draw_scale", "50%"),
-    ("crowd_density", "50%"),
-    ("traffic_density", "50%"),
+    ("texture_detail", "1 level down"),
+    ("stream_budget", "default"),
+    // AURIX: the world's load for an 8 GB card (VODKA's Performance). The layer's own is 100%.
+    ("draw_scale", "80%"),
+    ("crowd_density", "65%"),
+    ("traffic_density", "65%"),
     ("input", "auto"),
     ("keyboard", "classic"),
     ("darner_mouse", "off"),
@@ -54,11 +54,13 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("update_check", "on"),
     ("saves_import", "ask"),
     ("crash_seen", "0"),
+    // AURIX: the version of the factory choices this file holds ([`Settings::adopt_aurix_041`]).
+    ("aurix_defaults", ""),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
 /// kept by the caller); the language of the launcher and the hidden keys are not touched.
-pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen"];
+pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "aurix_defaults"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -161,6 +163,39 @@ impl Settings {
         true
     }
 
+    /// A file with 0.4.0's factory choices for the world and its streaming, unchanged (2000 MB,
+    /// textures 2 levels down, 50% draw distance, people and cars), takes 0.4.1's for an 8 GB
+    /// card, once: the file is then marked ([`DEFAULTS`] `aurix_defaults`), so a player who
+    /// picks those values again keeps them. Any of them changed: the player's own, kept. Whether
+    /// it changed anything.
+    pub fn adopt_aurix_041(&mut self) -> bool {
+        const OLD: &[(&str, &str)] = &[
+            ("texture_detail", "2 levels down"),
+            ("stream_budget", "2000"),
+            ("draw_scale", "50%"),
+            ("crowd_density", "50%"),
+            ("traffic_density", "50%"),
+        ];
+        const NEW: &[(&str, &str)] = &[
+            ("texture_detail", "1 level down"),
+            ("stream_budget", "default"),
+            ("draw_scale", "80%"),
+            ("crowd_density", "65%"),
+            ("traffic_density", "65%"),
+        ];
+        if self.get("aurix_defaults") == "041" {
+            return false;
+        }
+        self.set("aurix_defaults", "041");
+        if !OLD.iter().all(|&(k, v)| self.get(k) == v) {
+            return false;
+        }
+        for &(k, v) in NEW {
+            self.set(k, v);
+        }
+        true
+    }
+
     /// The choices back to their defaults, but the game folder (`game_dir`) and what
     /// [`RESET_KEEPS`] names.
     pub fn reset(&mut self, game_dir: &str) {
@@ -175,6 +210,28 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_040_factory_world_moves_to_041_once_and_a_players_own_stays() {
+        let old = "texture_detail = 2 levels down\r\nstream_budget = 2000\r\ndraw_scale = 50%\r\n\
+                   crowd_density = 50%\r\ntraffic_density = 50%\r\n";
+        let mut s = Settings::parse(old);
+        assert!(s.adopt_aurix_041());
+        assert_eq!(
+            ["texture_detail", "stream_budget", "draw_scale", "crowd_density", "traffic_density"].map(|k| s.get(k)),
+            ["1 level down", "default", "80%", "65%", "65%"]
+        );
+        // Marked: the old values chosen again are kept.
+        let mut again = Settings::parse(&s.text().replace("80%", "50%"));
+        assert!(!again.adopt_aurix_041());
+        assert_eq!(again.get("draw_scale"), "50%");
+        // A player who changed one: nothing moves, the file is marked.
+        let mut own = Settings::parse(&old.replace("stream_budget = 2000", "stream_budget = 3000"));
+        assert!(!own.adopt_aurix_041());
+        assert_eq!(own.get("draw_scale"), "50%");
+        assert_eq!(own.get("aurix_defaults"), "041");
+    }
+
     use super::*;
 
     #[test]
