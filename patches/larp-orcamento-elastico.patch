@@ -11,7 +11,7 @@ index 1767f1a..0d86c67 100644
          crate::reflex::submit_begin();
          if !token.is_null() {
 diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
-index 864e7da..79c84b6 100644
+index 864e7da..596bf11 100644
 --- a/crates/larp-gpu/src/pager.rs
 +++ b/crates/larp-gpu/src/pager.rs
 @@ -309,6 +309,7 @@ pub fn open(base: usize, len: usize) {
@@ -22,7 +22,65 @@ index 864e7da..79c84b6 100644
      tracing::debug!(
          base = format_args!("{base:#x}"),
          len = format_args!("{:#x}", pages as usize * PAGE),
-@@ -1346,6 +1347,9 @@ static COMMITTED: AtomicU64 = AtomicU64::new(0);
+@@ -1097,9 +1098,49 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
+     // look or a change of the pause that came while it ran, or loans taken
+     // back, are not left to the next hand-out or release (review on #2203).
+     t.settle();
++    drop(t);
++    refusal_streak(done);
+     done
+ }
+ 
++// A refused hand-out the title retries at once (AURIX, after RussianSanta12's
++// larpcity/larp#6659 as VODKA has it; GPL-3.0-or-later). On a scene change
++// (the map opened or closed) the title's thread can be refused thousands of
++// times while nothing is given back; past [`REFUSAL_SPIN`] refusals in a row
++// with no release between them, each further one yields the thread once, both
++// locks gone, so the threads that give memory back get the processor.
++
++/// Releases since the start ([`free_map`]): a streak counts only while none comes.
++static RELEASES: AtomicU64 = AtomicU64::new(0);
++const REFUSAL_SPIN: u32 = 16;
++thread_local! {
++    /// This thread's refusals in a row and the release count they started at.
++    static STREAK: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) };
++}
++
++/// After a hand-out: a success ends the thread's streak, a refusal counts, and
++/// one past [`REFUSAL_SPIN`] with no release since the streak began yields.
++fn refusal_streak(done: bool) {
++    let releases = RELEASES.load(Relaxed);
++    let past = STREAK.with(|c| {
++        let next = streak_step(c.get(), done, releases);
++        c.set(next);
++        next.1 > REFUSAL_SPIN
++    });
++    if past {
++        std::thread::yield_now();
++    }
++}
++
++/// The streak `(releases at its start, refusals)` after a hand-out.
++fn streak_step((at, n): (u64, u32), done: bool, releases: u64) -> (u64, u32) {
++    match (done, at == releases) {
++        (true, _) => (releases, 0),
++        (false, true) => (releases, n.saturating_add(1)),
++        (false, false) => (releases, 1),
++    }
++}
++
+ /// [`alloc_map`] under the title's lock, `t`.
+ ///
+ /// # Safety
+@@ -1204,6 +1245,7 @@ fn slots_for(size: u64) -> u32 {
+ /// # Safety
+ /// As [`alloc_map`].
+ pub unsafe fn free_map(map: *mut u8) {
++    RELEASES.fetch_add(1, Relaxed);
+     let t = Locked::take();
+     // SAFETY: the map's header, by the contract.
+     let (mut virtuals, physicals, kept) =
+@@ -1346,6 +1388,9 @@ static COMMITTED: AtomicU64 = AtomicU64::new(0);
  
  fn add(i: usize, n: u64) {
      FRAME[i].fetch_add(n, Relaxed);
@@ -32,7 +90,7 @@ index 864e7da..79c84b6 100644
  }
  
  /// The allocator's frame line, in every build, beside the line of changes
-@@ -1452,8 +1456,180 @@ fn loan_past_room() -> bool {
+@@ -1452,8 +1497,193 @@ fn loan_past_room() -> bool {
      }
  }
  
@@ -185,6 +243,19 @@ index 864e7da..79c84b6 100644
 +
  #[cfg(test)]
  mod tests {
++    #[test]
++    fn a_refusal_streak_grows_without_releases_and_a_release_or_success_ends_it() {
++        let mut st = (5, 0);
++        for _ in 0..=REFUSAL_SPIN {
++            st = streak_step(st, false, 5);
++        }
++        assert_eq!(st, (5, REFUSAL_SPIN + 1));
++        // A release since: a new streak of one.
++        assert_eq!(streak_step(st, false, 6), (6, 1));
++        // A success: none.
++        assert_eq!(streak_step(st, true, 5), (5, 0));
++    }
++
 +    #[test]
 +    fn the_elastic_budget_rises_on_refusals_with_room_and_falls_when_calm() {
 +        const M: u64 = 1 << 20;

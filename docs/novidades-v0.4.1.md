@@ -6,6 +6,10 @@
 **Mapa e streaming**
 - Streaming elástico: quando o jogo pede muita memória de uma vez (abrir ou fechar o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao normal
 - O streaming volta ao tamanho do próprio jogo nas placas de 8 GB (era 2000 MB, o mínimo), que deixava a rua carregando aos poucos e o mapa lento
+- Quando o jogo é recusado muitas vezes seguidas, ele cede a vez para o que libera memória, em vez de girar em vão
+
+**Placas com pouca memória de vídeo**
+- Abaixo de 10 GB, as texturas ficam em blocos de 32 MB em vez de 64 MB: sobra menos espaço vazio na placa
 
 **Gráfico**
 - Placas de 8 GB: texturas 1 nível abaixo (eram 2), distância 80% (era 50%), pedestres e trânsito 65%, como o perfil Desempenho do Vodka
