@@ -21,7 +21,7 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
 | Linha | Situação |
 |---|---|
 | AMD RX 5700 XT | ✅ Testada |
-| AMD RX 5000 (RDNA 1) | Deve funcionar (a de 4 GB sofre com a memória de vídeo) |
+| AMD RX 5500 / 5600 (4 a 6 GB) | Roda, mas com FPS baixo na v0.3.0. Use **Qualidade > Placa leve** (v0.3.1, ainda sem medição nessas placas) |
 | AMD RX 6000 / 7000 / 9000 | Deve funcionar, e melhor |
 | NVIDIA RTX 20 a 50 | Deve funcionar (com DLSS) |
 | GTX 16 / RX 500 / Vega e mais antigas | Provavelmente não |
@@ -52,11 +52,17 @@ cache de shaders ficam como estão.
 | Resolução | 1920x1080, tela cheia sem bordas |
 | Upscaler | FSR Qualidade, nitidez 0,6 |
 | Texturas | 2 níveis abaixo (cabe nos 8 GB) |
+| Distância, pedestres e trânsito | 50% cada (a partir da v0.3.1 o launcher já aplica) |
 | Geração de quadros | desligada (na RX 5700 XT ela tira FPS real) |
 | Luz de interiores | ligada (sem ray tracing os interiores ficariam escuros) |
 
 Resultado medido na RX 5700 XT + Ryzen 7 5700X: **17 a 25 FPS reais na cidade**, sem estouro de
 memória de vídeo numa partida de 49 minutos.
+
+## Placa leve (RX 5500, RX 5600 e parecidas)
+Em **Qualidade**, clique em **Placa leve**: FSR Desempenho, texturas 2 níveis abaixo, distância em
+40%, pedestres e trânsito em 25%. A imagem fica mais simples em troca de menos peso na placa, no
+processador e na memória de vídeo.
 
 ## Teclas no jogo
 | Tecla | O que faz |

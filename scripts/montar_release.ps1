@@ -1,4 +1,4 @@
-# Monta os dois zips de uma versão do AURIX RX para subir numa release do GitHub:
+﻿# Monta os dois zips de uma versão do AURIX RX para subir numa release do GitHub:
 #   AURIX-RX-vX.Y.Z.zip     pacote completo (primeira instalação)
 #   AURIX-RX-update.zip     só o que muda (o launcher baixa este para se atualizar)
 #
@@ -43,7 +43,9 @@ if ($Repo) { Set-Content -Path (Join-Path $Pasta "update.txt") -Value "# De onde
 # Atualização: tudo o que está acima, sem configuração de quem joga.
 $Update = Join-Path $Saida "AURIX-RX-update.zip"
 if (Test-Path $Update) { Remove-Item $Update }
-tar.exe -a -cf $Update -C $Pasta *
+# Sem o vcruntime140.dll da raiz: o launcher aberto o usa, e o Windows não deixa trocá-lo.
+$Itens = Get-ChildItem $Pasta | Where-Object Name -ne "vcruntime140.dll" | ForEach-Object Name
+tar.exe -a -cf $Update -C $Pasta @Itens
 if ($LASTEXITCODE) { throw "tar falhou" }
 
 # Completo: o mesmo, dentro de uma pasta AURIX-RX, com a configuração AURIX de fábrica.
