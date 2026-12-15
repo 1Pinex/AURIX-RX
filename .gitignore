@@ -1,0 +1,6 @@
+dist/
+target/
+*.zip
+*.log
+dist/
+POSTAR_NO_GITHUB.txt

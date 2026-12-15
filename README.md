@@ -1,0 +1,83 @@
+<p align="center"><img src="launcher/assets/icone.png" width="96" alt="AURIX RX"></p>
+
+<h1 align="center">AURIX RX</h1>
+<p align="center"><b>by Pinex</b> · launcher e camada gráfica ajustados para placas <b>AMD Radeon (RDNA)</b></p>
+
+<p align="center"><img src="docs/tela-jogo.png" width="720" alt="Tela do launcher"></p>
+
+---
+
+O AURIX RX deixa o jogo jogável numa **AMD Radeon RX 5700 XT (8 GB)**, placa sem mesh shaders e sem
+ray tracing, com uma configuração já testada: imagem limpa, sem estourar a memória de vídeo e sem
+travar. É um projeto em andamento: novas versões saem aqui e o próprio launcher se atualiza.
+
+> Nenhum arquivo do jogo vem neste projeto. Você precisa da sua própria cópia.
+
+## Requisitos
+- Windows 10 ou 11, 64 bits, driver de vídeo recente
+- RAM: **mínimo 16 GB**, recomendado **32 GB** (de preferência em dois pentes)
+
+### Placas
+| Linha | Situação |
+|---|---|
+| AMD RX 5700 XT | ✅ Testada |
+| AMD RX 5000 (RDNA 1) | Deve funcionar (a de 4 GB sofre com a memória de vídeo) |
+| AMD RX 6000 / 7000 / 9000 | Deve funcionar, e melhor |
+| NVIDIA RTX 20 a 50 | Deve funcionar (com DLSS) |
+| GTX 16 / RX 500 / Vega e mais antigas | Provavelmente não |
+
+Testou noutra placa? Abra uma [issue](../../issues) com a placa e o resultado.
+- A pasta do jogo (a que tem `game_scarlett_master.exe`)
+
+## Instalação
+1. Baixe o `AURIX-RX-vX.Y.Z.zip` da [última versão](../../releases/latest).
+2. Extraia num SSD, **fora** do OneDrive (ex.: `C:\Jogos\AURIX-RX`).
+3. Abra o `AURIX Launcher.exe`.
+4. Na primeira abertura ele oferece baixar o DirectX 12 Agility SDK e o FSR das fontes oficiais
+   (uns 95 MB, uma vez só). Aceite.
+5. Em **Jogo > Pasta do jogo**, aponte para a pasta do jogo.
+6. Aperte **JOGAR**. A primeira partida demora mais, enquanto os shaders são preparados.
+
+Feche programas de papel de parede animado e o navegador com vídeo antes de jogar: eles ocupam
+memória de vídeo que faz falta numa placa de 8 GB.
+
+## Atualizações
+O launcher procura uma versão nova ao abrir. Quando houver, aparece **Atualizar para vX.Y.Z** na
+página Jogo: ele baixa, instala por cima da pasta e abre de novo. Suas configurações, saves e o
+cache de shaders ficam como estão.
+
+## Configuração AURIX (padrão)
+| Opção | Valor |
+|---|---|
+| Resolução | 1920x1080, tela cheia sem bordas |
+| Upscaler | FSR Qualidade, nitidez 0,6 |
+| Texturas | 2 níveis abaixo (cabe nos 8 GB) |
+| Geração de quadros | desligada (na RX 5700 XT ela tira FPS real) |
+| Luz de interiores | ligada (sem ray tracing os interiores ficariam escuros) |
+
+Resultado medido na RX 5700 XT + Ryzen 7 5700X: **17 a 25 FPS reais na cidade**, sem estouro de
+memória de vídeo numa partida de 49 minutos.
+
+## Teclas no jogo
+| Tecla | O que faz |
+|---|---|
+| **F9** | 1º toque: só FPS · 2º toque: painel completo (VRAM, RAM, GPU, upscaler) · 3º toque: esconde |
+| **F10** | Menu da camada (gráficos, upscaler, desempenho), com o jogo aberto |
+
+## Problemas comuns
+- **Chão embaçado ou rua piscando:** memória de vídeo cheia. Deixe as texturas em "2 níveis abaixo"
+  e feche outros programas.
+- **O jogo fechou com erro:** o launcher oferece um zip com os logs (sem o seu usuário do Windows)
+  para você anexar numa [issue](../../issues).
+
+## Compilar (para quem quer mexer)
+O AURIX RX é uma versão modificada de uma camada de compatibilidade de código aberto
+(LumeGX-RDNA1, versão `1.0.8-beta.2`).
+- `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
+  adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
+- `patches/larp-f9-overlay.patch`: o painel do F9 em três estados. `git apply` no código-base e
+  `cargo build --release --locked -p larp`.
+- `scripts/montar_release.ps1`: monta os zips de uma versão nova.
+
+## Licença
+GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).

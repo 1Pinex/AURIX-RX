@@ -1,0 +1,247 @@
+//! `launcher.ini`: the launcher's choices, as `launcher.ps1` kept them (the same keys, order and
+//! format as the LumeGX launcher's, so that a folder moves between the two keeping every choice).
+//! A line `key = value`; unknown keys are dropped, a key missing takes its default.
+//!
+//! AURIX's defaults are its "Visual nativo" preset (the game's own upscaler and TAA at 100%,
+//! 60 FPS, borderless, full textures, the performance panel on), not the base's; and the
+//! update check is off (AURIX does not install the official release over its folder).
+
+use std::path::Path;
+
+/// Every key with its default, in the order they are written.
+pub const DEFAULTS: &[(&str, &str)] = &[
+    ("ui_language", ""),
+    ("game_dir", ""),
+    ("console", "series-s"),
+    ("language", "auto"),
+    ("skip_intro", "off"),
+    ("window_mode", "borderless"),
+    ("resolution", "1920x1080"),
+    ("screen_size", "on"),
+    ("frame_rate", "60"),
+    ("hdr", "off"),
+    ("exposure", "0"),
+    ("upscaler", "game native"),
+    ("fsr_version", "newest"),
+    ("dlss_model", "e"),
+    ("sharpening", "1"),
+    ("frame_generation", "off"),
+    ("texture_detail", "full"),
+    ("stream_budget", "2500"),
+    ("input", "auto"),
+    ("keyboard", "classic"),
+    ("darner_mouse", "off"),
+    ("mouse_sens", "1.0"),
+    ("invert_y", "off"),
+    ("prompts", "auto"),
+    ("ds_triggers", "off"),
+    ("first_person", "off"),
+    ("perf_panel", "on"),
+    ("audio_lock", "auto"),
+    ("metrics", "off"),
+    ("pipelines_all", "on"),
+    ("pipeline_wait", "off"),
+    ("mesh_batch", "32"),
+    ("extra", ""),
+    ("close_on_play", "on"),
+    ("last_tab", "game"),
+    ("nv_heap", "ask"),
+    ("nv_heap_crash", "0"),
+    ("update_check", "off"),
+    ("saves_import", "ask"),
+    ("crash_seen", "0"),
+];
+
+/// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
+/// kept by the caller); the language of the launcher and the hidden keys are not touched.
+pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    values: Vec<(&'static str, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { values: DEFAULTS.iter().map(|&(k, v)| (k, v.to_owned())).collect() }
+    }
+}
+
+impl Settings {
+    pub fn get(&self, key: &str) -> &str {
+        self.values.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v.as_str())
+    }
+
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        if let Some(slot) = self.values.iter_mut().find(|(k, _)| *k == key) {
+            slot.1 = value.into();
+        }
+    }
+
+    pub fn on(&self, key: &str) -> bool {
+        self.get(key) == "on"
+    }
+
+    /// The defaults with every line of `text` that names a known key (`key = value`).
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        let mut keyboard = false;
+        for line in text.lines() {
+            let line = line.trim_start_matches('\u{feff}');
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let key = key.trim();
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                continue;
+            }
+            keyboard |= key == "keyboard";
+            s.set(key, value.trim());
+        }
+        // A file from before the keyboard's scheme was chosen: Darner's where its switch was on.
+        if !keyboard && !text.trim().is_empty() {
+            s.set("keyboard", if s.on("darner_mouse") { "darner" } else { "classic" });
+        }
+        s
+    }
+
+    pub fn load(path: &Path) -> Settings {
+        std::fs::read_to_string(path).map(|t| Settings::parse(&t)).unwrap_or_default()
+    }
+
+    pub fn text(&self) -> String {
+        let mut out = String::from("; AURIX launcher settings (written by the AURIX Launcher)\r\n");
+        for (k, v) in &self.values {
+            out.push_str(k);
+            out.push_str(" = ");
+            out.push_str(v);
+            out.push_str("\r\n");
+        }
+        out
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::write(path, self.text())
+    }
+
+    /// The file at `path`, when another program changed its choices since the launcher last read
+    /// or wrote it (`saved`): a preset applied while the launcher was open. None while it holds
+    /// what the launcher knows (in any layout), or when it cannot be read.
+    pub fn changed_on_disk(path: &Path, saved: &Settings) -> Option<Settings> {
+        let text = std::fs::read_to_string(path).ok()?;
+        if text == saved.text() {
+            return None;
+        }
+        let read = Settings::parse(&text);
+        (read != *saved).then_some(read)
+    }
+
+    /// A folder that ran AURIX's preset through the LumeGX launcher (FSR native, with
+    /// `LARP_UPSCALER=dlss` in `extra` asking the game for DLSS over it): the same as AURIX's own
+    /// choice, `game native`, with that piece taken out of `extra` (the others stay). Whether it
+    /// changed anything. Only the native mode: another mode under that variable was the title's
+    /// own at that mode's size, which AURIX has no choice for.
+    pub fn adopt_lumegx_preset(&mut self) -> bool {
+        if !matches!(self.get("upscaler"), "fsr native" | "dlss native") {
+            return false;
+        }
+        let pieces: Vec<&str> = self.get("extra").split(';').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let is_preset = |p: &&str| {
+            p.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("LARP_UPSCALER") && v.trim().eq_ignore_ascii_case("dlss"))
+        };
+        if !pieces.iter().any(is_preset) {
+            return false;
+        }
+        let rest: Vec<&str> = pieces.into_iter().filter(|p| !is_preset(p)).collect();
+        let extra = rest.join("; ");
+        self.set("upscaler", crate::play::GAME_NATIVE);
+        self.set("extra", extra);
+        true
+    }
+
+    /// The choices back to their defaults, but the game folder (`game_dir`) and what
+    /// [`RESET_KEEPS`] names.
+    pub fn reset(&mut self, game_dir: &str) {
+        for (k, v) in DEFAULTS {
+            if !RESET_KEEPS.contains(k) {
+                self.set(k, *v);
+            }
+        }
+        self.set("game_dir", game_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_keys_are_read_unknown_ones_dropped_and_missing_ones_defaulted() {
+        let s = Settings::parse("; comment\r\ngame_dir = D:\\Games\\x \r\nupscaler=dlss quality\nbogus = 1\nKEY = 2\n");
+        assert_eq!(s.get("game_dir"), "D:\\Games\\x");
+        assert_eq!(s.get("upscaler"), "dlss quality");
+        assert_eq!(s.get("console"), "series-s");
+        assert_eq!(s.get("bogus"), "");
+        let back = Settings::parse(&s.text());
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_lumegx_launchers_preset_becomes_game_native() {
+        let mut s = Settings::default();
+        s.set("upscaler", "fsr native");
+        s.set("extra", "LARP_UPSCALER=dlss");
+        assert!(s.adopt_lumegx_preset());
+        assert_eq!(s.get("upscaler"), "game native");
+        assert_eq!(s.get("extra"), "");
+        // The other variables stay; a second time changes nothing.
+        s.set("upscaler", "fsr native");
+        s.set("extra", "LARP_X=1; larp_upscaler = DLSS ;LARP_Y=2");
+        assert!(s.adopt_lumegx_preset());
+        assert_eq!(s.get("extra"), "LARP_X=1; LARP_Y=2");
+        assert!(!s.adopt_lumegx_preset());
+        // Another mode, or no such variable: left as it is.
+        s.set("upscaler", "fsr quality");
+        s.set("extra", "LARP_UPSCALER=dlss");
+        assert!(!s.adopt_lumegx_preset());
+        s.set("upscaler", "fsr native");
+        s.set("extra", "LARP_UPSCALER=fsr");
+        assert!(!s.adopt_lumegx_preset());
+        assert_eq!(s.get("upscaler"), "fsr native");
+    }
+
+    #[test]
+    fn reset_keeps_the_folder_and_the_hidden_keys() {
+        let mut s = Settings::default();
+        s.set("upscaler", "game taa");
+        s.set("crash_seen", "42");
+        s.set("ui_language", "pt");
+        s.reset("C:\\g");
+        assert_eq!(s.get("upscaler"), "game native");
+        assert_eq!(s.get("crash_seen"), "42");
+        assert_eq!(s.get("ui_language"), "pt");
+        assert_eq!(s.get("game_dir"), "C:\\g");
+    }
+
+    #[test]
+    fn a_file_changed_by_another_program_is_read_back_and_its_own_is_not() {
+        let dir = std::env::temp_dir().join(format!("larp-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.ini");
+        let mut saved = Settings::default();
+        saved.set("resolution", "default");
+        // Nothing there: nothing to take.
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(Settings::changed_on_disk(&path, &saved), None);
+        // What the launcher wrote.
+        saved.save(&path).unwrap();
+        assert_eq!(Settings::changed_on_disk(&path, &saved), None);
+        // The same choices in another layout (a script's LF lines, no header).
+        let other_layout = saved.text().replace("\r\n", "\n").replacen("; AURIX launcher settings (written by the AURIX Launcher)\n", "", 1);
+        std::fs::write(&path, &other_layout).unwrap();
+        assert_eq!(Settings::changed_on_disk(&path, &saved), None);
+        // A preset applied while the launcher was open.
+        std::fs::write(&path, other_layout.replace("resolution = default", "resolution = 2560x1440")).unwrap();
+        let read = Settings::changed_on_disk(&path, &saved).expect("the preset is seen");
+        assert_eq!(read.get("resolution"), "2560x1440");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

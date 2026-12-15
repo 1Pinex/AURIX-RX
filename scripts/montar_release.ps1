@@ -1,0 +1,58 @@
+# Monta os dois zips de uma versão do AURIX RX para subir numa release do GitHub:
+#   AURIX-RX-vX.Y.Z.zip     pacote completo (primeira instalação)
+#   AURIX-RX-update.zip     só o que muda (o launcher baixa este para se atualizar)
+#
+# Uso:
+#   .\scripts\montar_release.ps1 -Repo usuario/AURIX-RX -Launcher <AURIX Launcher.exe> -Larp <larp.exe> -Base <pasta da release da camada>
+#
+# -Base é uma pasta da release oficial da camada (a que tem bin\shader-replace, as DLLs do
+# Visual C++, VERSION e LICENSE). Nada do jogo entra nos zips, nem launcher.ini, saves ou cache
+# de quem joga.
+param(
+    [string]$Repo = "",
+    [Parameter(Mandatory)] [string]$Launcher,
+    [Parameter(Mandatory)] [string]$Larp,
+    [Parameter(Mandatory)] [string]$Base,
+    [string]$Saida = (Join-Path $PSScriptRoot "..\dist")
+)
+$ErrorActionPreference = "Stop"
+if ($Repo -and $Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') { throw "Repo deve ser usuario/nome" }
+$Raiz = Resolve-Path (Join-Path $PSScriptRoot "..")
+$Versao = (Select-String -Path (Join-Path $Raiz "launcher\Cargo.toml") -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+
+$Saida = New-Item -ItemType Directory -Force $Saida
+$Tmp = Join-Path $Saida "_montagem"
+if (Test-Path $Tmp) { Remove-Item -Recurse -Force $Tmp }
+$Pasta = New-Item -ItemType Directory -Force (Join-Path $Tmp "AURIX-RX")
+New-Item -ItemType Directory -Force (Join-Path $Pasta "bin") | Out-Null
+
+Copy-Item $Launcher (Join-Path $Pasta "AURIX Launcher.exe")
+Copy-Item $Larp (Join-Path $Pasta "bin\larp.exe")
+foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+    $f = Join-Path $Base "bin\$d"; if (Test-Path $f) { Copy-Item $f (Join-Path $Pasta "bin") }
+}
+$f = Join-Path $Base "vcruntime140.dll"; if (Test-Path $f) { Copy-Item $f $Pasta }
+Copy-Item -Recurse (Join-Path $Base "bin\shader-replace") (Join-Path $Pasta "bin\shader-replace")
+foreach ($a in "VERSION", "controls.example.ini") {
+    $f = Join-Path $Base $a; if (Test-Path $f) { Copy-Item $f $Pasta }
+}
+Copy-Item (Join-Path $Raiz "LICENSE") $Pasta
+Copy-Item (Join-Path $Raiz "LEIA-ME.txt") $Pasta
+if ($Repo) { Set-Content -Path (Join-Path $Pasta "update.txt") -Value "# De onde o launcher baixa as versões novas`r`n$Repo" -Encoding utf8 }
+
+# Atualização: tudo o que está acima, sem configuração de quem joga.
+$Update = Join-Path $Saida "AURIX-RX-update.zip"
+if (Test-Path $Update) { Remove-Item $Update }
+tar.exe -a -cf $Update -C $Pasta *
+if ($LASTEXITCODE) { throw "tar falhou" }
+
+# Completo: o mesmo, dentro de uma pasta AURIX-RX, com a configuração AURIX de fábrica.
+Copy-Item (Join-Path $Raiz "config\launcher.ini") $Pasta
+$Full = Join-Path $Saida "AURIX-RX-v$Versao.zip"
+if (Test-Path $Full) { Remove-Item $Full }
+tar.exe -a -cf $Full -C $Tmp AURIX-RX
+if ($LASTEXITCODE) { throw "tar falhou" }
+
+Remove-Item -Recurse -Force $Tmp
+Get-Item $Full, $Update | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) } }
+"Release: crie a tag v$Versao em https://github.com/$Repo/releases/new e anexe os dois zips."

@@ -1,0 +1,166 @@
+//! The AURIX RX Launcher (`AURIX Launcher.exe`), by Pinex, for AMD Radeon (RDNA) cards.
+//!
+//! A modified version of an open-source GPL-3.0-or-later launcher (`apps/larp-launcher` of the
+//! layer this ships with); this file and the others here keep that license.
+//!
+//! Arguments: `--lang en|pt` (the launcher's language, over `launcher.ini`); `--page 0..5` (the
+//! page it opens on); `--dry-run` (no window: prints what PLAY would write and start, to the
+//! console it was started from); `--update` (no window: whether a newer base is out; AURIX
+//! installs nothing over its folder); `--get-deps` (no window: the DLLs a new folder is offered, fetched and checked).
+//! `--screenshot <file>` (the window off the screen, its picture written to `<file>` as raw
+//! RGBA, then closed: the AURIX kit's previews of the look).
+#![windows_subsystem = "windows"]
+
+mod deps;
+mod paths;
+mod play;
+mod services;
+mod settings;
+mod system;
+mod texts;
+mod ui;
+mod update;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let lang = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
+    let page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<usize>().ok());
+    let root = paths::Root::find();
+    if args.iter().any(|a| a == "--dry-run") {
+        std::process::exit(dry_run(&root));
+    }
+    if args.iter().any(|a| a == "--update") {
+        std::process::exit(update_now(&root));
+    }
+    if args.iter().any(|a| a == "--get-deps") {
+        std::process::exit(get_deps(&root));
+    }
+    // `--screenshot <file>`: a picture of the window for the AURIX kit's previews, taken off the
+    // screen and without taking the focus (see `ui::Shot`).
+    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(|f| ui::Shot::new(f.into()));
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([1040.0, 720.0])
+        .with_min_inner_size([820.0, 520.0])
+        .with_title("AURIX RX · by Pinex")
+        .with_icon(std::sync::Arc::new(ui::window_icon()));
+    if shot.is_some() {
+        viewport = viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
+    }
+    let options = eframe::NativeOptions { viewport, centered: shot.is_none(), ..Default::default() };
+    eframe::run_native(
+        "AURIX",
+        options,
+        Box::new(move |cc| {
+            ui::fonts(&cc.egui_ctx);
+            ui::style(&cc.egui_ctx);
+            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot)))
+        }),
+    )
+}
+
+/// `--dry-run`: the files and the environment PLAY would write and the command it would start,
+/// printed to the console this was started from; 1 when there is no layer or no game folder.
+fn dry_run(root: &paths::Root) -> i32 {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: the parent's console, if it has one.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    let mut s = settings::Settings::load(&root.ini());
+    // What the F10 menu changed, as the window takes it at its start.
+    play::sync_from_game(&mut s, root.layer.as_ref());
+    s.adopt_lumegx_preset();
+    let Some(layer) = &root.layer else {
+        println!("larp.exe not found (bin\\larp.exe, or larp.exe beside the launcher)");
+        return 1;
+    };
+    if paths::game_exe(s.get("game_dir")) != paths::GameExe::Ok {
+        println!("game folder not set or wrong in {}", root.ini().display());
+        return 1;
+    }
+    if let Some(id) = paths::title_id(s.get("game_dir")) {
+        let (file, menu) = play::menu_choices(&s, Some(layer));
+        let data = layer.home.join("data").join(&id);
+        for (name, values) in [("settings.ini", &file), ("menu_style.ini", &menu)] {
+            for (k, v) in values {
+                println!("{}: {k} = {v}", data.join(name).display());
+            }
+        }
+    }
+    let id = paths::title_id(s.get("game_dir"));
+    for (k, v) in play::environment(&s, layer, id.is_some(), &paths::stamp_now()) {
+        println!("{k}={v}");
+    }
+    println!("{} {}", layer.exe.display(), play::arguments(&s).join(" "));
+    println!("log: {}", layer.home.join("logs").join("play.log").display());
+    0
+}
+
+/// `--update`: the base's latest release checked, as the window's check does; AURIX installs
+/// nothing over its folder (the official zip would put the base's `larp.exe` and launcher in
+/// place of AURIX's). 0 when the base is the newest, 2 when a newer one is out.
+fn update_now(root: &paths::Root) -> i32 {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: the parent's console, if it has one.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    if !root.packaged {
+        println!("not a release folder (no bin\\larp.exe beside the launcher)");
+        return 1;
+    }
+    let Some(repo) = update::repo(&root.dir) else {
+        println!("no update.txt (owner/name) beside the launcher");
+        return 1;
+    };
+    let release = match update::latest(&repo) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            println!("no release found");
+            return 1;
+        }
+        Err(e) => {
+            println!("check failed: {e:#}");
+            return 1;
+        }
+    };
+    let mine = update::version_of(paths::AURIX_VERSION);
+    println!("AURIX RX {}, latest {}", paths::AURIX_VERSION, release.version_text());
+    if !mine.is_some_and(|m| release.version > m) {
+        println!("this is the newest");
+        return 0;
+    }
+    let progress: update::Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    match update::install(&root.dir, &release, &progress) {
+        Ok(lines) => lines.iter().for_each(|l| println!("installed {l}")),
+        Err(e) => {
+            println!("update failed: {e:#}");
+            return 1;
+        }
+    }
+    0
+}
+
+/// `--get-deps`: the Agility SDK, FSR and (with an NVIDIA card) DLSS into the layer's `bin`, as
+/// a new folder is offered them; 0 when every one is in place.
+fn get_deps(root: &paths::Root) -> i32 {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: the parent's console, if it has one.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    let Some(layer) = &root.layer else {
+        println!("larp.exe not found");
+        return 1;
+    };
+    let mut sets = vec![deps::Set::Agility, deps::Set::Fsr];
+    if system::has_nvidia() {
+        sets.push(deps::Set::Dlss);
+    }
+    let progress: update::Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mut failed = 0;
+    for set in sets {
+        match deps::install(&layer.bin, set, &progress) {
+            Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+            Err(e) => {
+                failed += 1;
+                println!("{set:?}: FAILED - {e:#}");
+            }
+        }
+    }
+    i32::from(failed > 0)
+}

@@ -1,0 +1,17 @@
+AURIX RX - by Pinex
+Feito para AMD Radeon (RDNA). Testado na RX 5700 XT 8 GB.
+
+COMO JOGAR
+1. Abra o "AURIX Launcher.exe".
+2. Aceite baixar o DirectX 12 Agility SDK e o FSR (uma vez só).
+3. Em Jogo > Pasta do jogo, escolha a pasta que tem game_scarlett_master.exe.
+4. Aperte JOGAR. A primeira partida demora mais (preparo dos shaders).
+
+TECLAS
+F9  - 1o toque: FPS | 2o toque: painel completo (VRAM, RAM, GPU) | 3o toque: esconde
+F10 - menu da camada (com o jogo aberto)
+
+ATUALIZAR
+O launcher avisa quando sai versao nova: aperte "Atualizar". Configuracoes e saves ficam.
+
+Nenhum arquivo do jogo vem neste pacote. Licenca: GPL-3.0-or-later (arquivo LICENSE).

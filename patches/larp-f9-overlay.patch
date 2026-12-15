@@ -1,0 +1,64 @@
+diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
+index 22cff1f..3dbd9a6 100644
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -25,7 +25,7 @@
+ 
+ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+ 
+-/// Toggles of the panel so far, odd while it shows; [`UNREAD`] until the
++/// Toggles of the panel so far: by threes, hidden, the rate alone (AURIX), the whole panel; [`UNREAD`] until the
+ /// environment was read.
+ static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
+ const UNREAD: u32 = u32::MAX;
+@@ -47,7 +47,7 @@ pub fn toggle() {
+     // Under the sampler's lock, so that a panel being made as it is hidden
+     // is not shown after.
+     let _sampler = sampler::lock();
+-    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 2 == 0 {
++    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 3 == 0 {
+         super::hide_corner();
+     }
+ }
+@@ -156,16 +156,16 @@ mod sampler {
+     /// One of the title's frames reached the host's present (on either
+     /// path).
+     pub(crate) fn frame() {
+-        if toggles() % 2 == 0 {
++        if toggles() % 3 == 0 {
+             return;
+         }
+         let mut held = lock();
+         let t = TOGGLES.load(Ordering::Acquire);
+-        if t % 2 == 0 {
++        if t % 3 == 0 {
+             return;
+         }
+         let now = Instant::now();
+-        if held.as_ref().is_none_or(|s| s.toggles != t) {
++        if held.as_ref().is_none_or(|s| s.toggles / 3 != t / 3) {
+             *held = Some(Sampler {
+                 toggles: t,
+                 last: now,
+@@ -516,6 +516,21 @@ mod sampler {
+                 }
+                 (n, sum) = (n + 1, sum + ms);
+             }
++            // AURIX: the first press shows the rate alone, the second the whole panel.
++            if TOGGLES.load(Ordering::Acquire) % 3 == 1 {
++                let mut spans = Vec::new();
++                if n > 0 {
++                    let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
++                    let after = rate.chars().count() as u16 * 2 + 1;
++                    spans.push(span(0, rate, Tone::Heading));
++                    spans.push(span(after, "fps", Tone::Dim));
++                    spans.push(span(after + 4, format!("{:.1} ms", sum / n as f32), Tone::Value));
++                } else {
++                    spans.push(span(0, "-", Tone::Dim));
++                    spans.push(span(3, "fps", Tone::Dim));
++                }
++                return Panel { columns: 20, rows: vec![Row { band: Band::Head, spans }] };
++            }
+             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
+             let mut head = Vec::new();
+             if n > 0 {
