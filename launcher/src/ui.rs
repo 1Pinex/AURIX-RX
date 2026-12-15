@@ -492,6 +492,14 @@ impl App {
             Then::Reset => {
                 let dir = self.s.get("game_dir").to_owned();
                 self.s.reset(&dir);
+                // AURIX: back to the settings for this card, not to the defaults alone (full
+                // textures, which overflow a card of 8 GB).
+                if let Some(hw) = self.hw.clone() {
+                    let helixsr = play::helixsr_dll(self.root.layer.as_ref()).is_some();
+                    for (k, v) in system::recommendation(&hw, helixsr) {
+                        self.s.set(k, v);
+                    }
+                }
             }
         }
     }
@@ -621,6 +629,10 @@ impl App {
                     "resolution" => self.t("resolution"),
                     "upscaler" => self.t("upscaler"),
                     "frame_rate" => self.t("rate"),
+                    "stream_budget" => self.t("budget"),
+                    "draw_scale" => self.t("draw_scale"),
+                    "crowd_density" => self.t("crowd"),
+                    "traffic_density" => self.t("traffic"),
                     _ => self.t("texture"),
                 };
                 lines.push(format!("{name}: {}  ->  {}", self.label_of(key, &now), self.label_of(key, &want)));
