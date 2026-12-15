@@ -1,0 +1,75 @@
+# Monta uma versão de teste do AURIX (launcher + larp.exe) a partir do código-base
+# LumeGX-RDNA1 v1.0.8-beta.2 com os patches deste repositório. O resultado sai como
+# artefato da execução (Actions > a execução > Artifacts), não como release.
+name: Build de teste
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aurix
+
+      - name: Código-base (LumeGX-RDNA1 v1.0.8-beta.2)
+        run: git clone --depth 1 --branch v1.0.8-beta.2 https://github.com/gabztoo/LumeGX-RDNA1 base
+
+      - name: Aplicar os patches do AURIX
+        working-directory: base
+        shell: pwsh
+        run: |
+          Get-ChildItem ..\aurix\patches\*.patch | Sort-Object Name | ForEach-Object {
+            Write-Host "patch: $($_.Name)"
+            git apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE) { throw "o patch $($_.Name) não se aplicou" }
+          }
+
+      - name: Rust do código-base
+        working-directory: base
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: base
+
+      - name: Compilar larp.exe
+        working-directory: base
+        run: cargo build --release --locked -p larp
+
+      - name: Compilar o AURIX Launcher
+        working-directory: base
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse ..\aurix\launcher apps\aurix-launcher
+          cargo build --release -p aurix-launcher
+          if ($LASTEXITCODE) { throw "o launcher não compilou" }
+
+      - name: Montar o pacote de teste
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force teste\bin | Out-Null
+          Copy-Item base\target\release\larp.exe teste\bin\larp.exe
+          Copy-Item base\target\release\aurix-launcher.exe "teste\AURIX Launcher.exe"
+          Copy-Item aurix\LICENSE teste\
+          $sha = (git -C aurix rev-parse --short HEAD)
+          Set-Content -Encoding utf8 teste\LEIA-TESTE.txt @"
+          AURIX RX - versão de teste ($sha), não é release.
+          Copie por cima da sua pasta do AURIX (faça uma cópia da pasta antes):
+            AURIX Launcher.exe  -> na pasta principal
+            bin\larp.exe        -> na pasta bin
+          Para voltar, use a cópia da pasta.
+          "@
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AURIX-teste
+          path: teste
+          retention-days: 14
