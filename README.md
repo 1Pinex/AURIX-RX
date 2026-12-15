@@ -13,6 +13,21 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
 
 > Nenhum arquivo do jogo vem neste projeto. Você precisa da sua própria cópia.
 
+## O que o AURIX traz
+- **Ajuste por placa:** o launcher lê a placa e a RAM e sugere a configuração que cabe nelas,
+  com a memória de vídeo em cerca de 6 GB numa placa de 8 GB e menos em placas menores.
+- **Texturas mais rápidas:** a descompressão das texturas usa AVX2 no processador, de 2,5 a 3,4
+  vezes mais rápida, e volta sozinha ao caminho antigo em processador sem AVX2.
+- **Envio leve para a placa:** cópias que já chegam em ordem vão direto, e a memória de envio
+  parada volta ao sistema.
+- **Quadro preparado mais rápido:** o motor descarta de cara as buscas de descritores que não
+  podem bater e deixa vários núcleos lerem os descritores guardados ao mesmo tempo.
+- **Compilação otimizada:** o motor é compilado como um programa só (LTO completo).
+- **Painel F9 em três toques:** só FPS, painel completo ou escondido.
+- Sombras, luz e shaders são os do código-base, sem mudança.
+
+Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh, ambos software livre GPL-3.0.
+
 ## Requisitos
 - Windows 10 ou 11, 64 bits, driver de vídeo recente
 - RAM: **mínimo 16 GB**, recomendado **32 GB** (de preferência em dois pentes)
@@ -106,6 +121,12 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   em ordem vão direto para a fila de cópia, sem reordenar, e a memória de envio que ficou parada
   por 5 segundos é devolvida (no máximo 4 blocos sobrando). Adaptado do Vodka NoMesh
   (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
+- `patches/larp-quadro-rapido.patch`: cada conjunto de descritores do quadro guarda um filtro dos
+  endereços que usa, e uma mudança de memória que não pode tocar nele pula o conjunto sem trancar.
+  Os descritores guardados entre quadros são lidos com trava de leitura, então vários núcleos leem
+  juntos. Adaptado do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
+- `patches/larp-compilacao-otimizada.patch`: o perfil `release` passa a LTO completo com uma unidade
+  de código (como o perfil `vodka-perf` do Vodka NoMesh). Compila mais devagar.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
