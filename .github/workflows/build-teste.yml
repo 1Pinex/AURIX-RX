@@ -57,6 +57,13 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -Recurse ..\aurix\launcher apps\aurix-launcher
+          # Um ramo de teste da atualização (nome com "atualiz"): o launcher se diz 0.0.1, para
+          # que a release publicada apareça como versão nova e a atualização possa ser testada.
+          if ("${{ github.head_ref }}" -like "*atualiz*") {
+            $toml = "apps\aurix-launcher\Cargo.toml"
+            (Get-Content $toml) -replace '^version = ".*"$', 'version = "0.0.1"' | Set-Content $toml
+            Write-Host "launcher de teste: versão 0.0.1"
+          }
           cargo build --release -p aurix-launcher
           if ($LASTEXITCODE) { throw "o launcher não compilou" }
 
