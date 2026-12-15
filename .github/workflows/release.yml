@@ -1,0 +1,98 @@
+# Publica uma versão do AURIX RX: compila o larp.exe (LumeGX-RDNA1 v1.0.8-beta.2 com os
+# patches deste repositório) e o launcher, monta os dois zips com scripts/montar_release.ps1
+# e cria a release vX.Y.Z (versão de launcher/Cargo.toml) com as notas de
+# docs/novidades-vX.Y.Z.md. Só roda quando alguém aciona (Actions > Publicar versão).
+name: Publicar versão
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aurix
+
+      - name: Versão e notas
+        id: versao
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path aurix\launcher\Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $notas = "aurix\docs\novidades-v$v.md"
+          if (-not (Test-Path $notas)) { throw "faltam as notas $notas" }
+          gh release view "v$v" -R $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "a release v$v já existe" }
+          $global:LASTEXITCODE = 0
+          "versao=$v" >> $env:GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Código-base (LumeGX-RDNA1 v1.0.8-beta.2)
+        run: git clone --depth 1 --branch v1.0.8-beta.2 https://github.com/gabztoo/LumeGX-RDNA1 base
+
+      - name: Pacote da camada (shaders e DLLs da release v1.0.8-beta.2)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force camada | Out-Null
+          gh release download v1.0.8-beta.2 -R gabztoo/LumeGX-RDNA1 -p "*.zip" -D camada
+          if ($LASTEXITCODE) { throw "não baixou a release da camada" }
+          Get-ChildItem camada\*.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath (Join-Path camada $_.BaseName) }
+          $sr = Get-ChildItem camada -Recurse -Directory -Filter shader-replace | Where-Object { $_.Parent.Name -eq "bin" } | Select-Object -First 1
+          if (-not $sr) { throw "a release da camada não tem bin\shader-replace" }
+          $base = $sr.Parent.Parent.FullName
+          Write-Host "camada: $base"
+          "CAMADA=$base" >> $env:GITHUB_ENV
+
+      - name: Aplicar os patches do AURIX
+        working-directory: base
+        shell: pwsh
+        run: |
+          Get-ChildItem ..\aurix\patches\*.patch | Sort-Object Name | ForEach-Object {
+            Write-Host "patch: $($_.Name)"
+            git apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE) { throw "o patch $($_.Name) não se aplicou" }
+          }
+
+      - name: Rust do código-base
+        working-directory: base
+        run: rustup show
+
+      - name: Compilar larp.exe
+        working-directory: base
+        run: cargo build --release --locked -p larp
+
+      - name: Compilar o AURIX Launcher
+        working-directory: base
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse ..\aurix\launcher apps\aurix-launcher
+          cargo build --release -p aurix-launcher
+          if ($LASTEXITCODE) { throw "o launcher não compilou" }
+
+      - name: Montar os zips
+        shell: pwsh
+        run: |
+          .\aurix\scripts\montar_release.ps1 -Repo $env:GITHUB_REPOSITORY `
+            -Launcher base\target\release\aurix-launcher.exe `
+            -Larp base\target\release\larp.exe `
+            -Base $env:CAMADA -Saida dist
+          Get-ChildItem dist
+
+      - name: Publicar a release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.versao.outputs.versao }}"
+          gh release create "v$v" "dist\AURIX-RX-v$v.zip" "dist\AURIX-RX-update.zip" `
+            -R $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+            --title "AURIX RX v$v" --notes-file "aurix\docs\novidades-v$v.md"
+          if ($LASTEXITCODE) { throw "não publicou a release" }
