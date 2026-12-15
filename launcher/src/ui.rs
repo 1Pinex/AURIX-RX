@@ -264,8 +264,6 @@ enum Then {
     EndGame(Vec<u32>),
     /// NVIDIA's shader heap: its file shown (true) or declined; then PLAY goes on.
     NvHeap(bool),
-    /// A newer AURIX RX installed over this folder.
-    Update(Release),
     ClearCache(paths::Layer),
     Reset,
 }
@@ -312,6 +310,9 @@ pub struct App {
     adopt_unwritten: bool,
     /// `--screenshot`: the picture asked for, if any.
     shot: Option<Shot>,
+    /// The window of a newer AURIX RX (opened from the version card, the home page or
+    /// Tools): "Update and restart", then the download's progress.
+    upd_open: bool,
 }
 
 impl App {
@@ -356,6 +357,7 @@ impl App {
             folder_rx: None,
             share_rx: None,
             shot: None,
+            upd_open: false,
             root,
         }
     }
@@ -484,7 +486,6 @@ impl App {
                 }
                 self.play(ctx, 5);
             }
-            Then::Update(rel) => self.start_task(Work::Update(rel)),
             Then::ClearCache(layer) => {
                 services::clear_cache(&layer);
                 self.cache_mb = None;
@@ -984,7 +985,10 @@ impl App {
                 (Some(Work::Deps(_)), Err(e)) => {
                     self.say(e, Kind::Warning);
                 }
-                (Some(Work::Update(_)), Err(e)) => self.say(fmt(self.t("m_update_failed"), &[&e]), Kind::Warning),
+                (Some(Work::Update(_)), Err(e)) => {
+                    self.upd_open = false;
+                    self.say(fmt(self.t("m_update_failed"), &[&e]), Kind::Warning);
+                }
                 (Some(Work::Update(_)), Ok(_)) => {
                     // The new launcher takes over; this one closes.
                     let _ = std::process::Command::new(self.root.dir.join(paths::LAUNCHER_EXE)).current_dir(&self.root.dir).spawn();
@@ -1031,16 +1035,94 @@ impl App {
         }
     }
 
-    /// A newer base: told of, its page offered. AURIX installs nothing over its folder (the
-    /// official zip would put the base's `larp.exe` and launcher in place of AURIX's).
+    /// A newer AURIX RX: its window ("Update and restart"); none known yet, a look for one.
     fn on_update(&mut self) {
-        let Check::New(rel) = &self.check else {
+        if matches!(self.check, Check::New(_)) {
+            self.upd_open = true;
+        } else {
             self.start_check();
+        }
+    }
+
+    /// The window of a newer AURIX RX, while open: the version, what updating does, "Update
+    /// and restart" (the download, installed over this folder; the new launcher then opens by
+    /// itself, see [`App::poll`]) and "Not now". While it runs, its progress and no buttons.
+    fn show_update(&mut self, ctx: &egui::Context) {
+        if !self.upd_open || !self.dialogs.is_empty() {
+            return;
+        }
+        let Check::New(rel) = &self.check else {
+            self.upd_open = false;
             return;
         };
-        let ask = fmt(self.t("m_update_aurix"), &[paths::AURIX_VERSION, &rel.version_text()]);
         let rel = rel.clone();
-        self.ask(ask, Kind::Question, Then::Update(rel));
+        let busy = self.task.as_ref().map(|t| match &t.work {
+            Work::Update(_) => t.progress.lock().map(|p| p.clone()).unwrap_or_default(),
+            Work::Deps(_) => String::new(),
+        });
+        let updating = matches!(self.task.as_ref().map(|t| &t.work), Some(Work::Update(_)));
+        let game = self.game_was_running;
+        let (mut go, mut later, mut notes) = (false, false, false);
+        let frame = egui::Frame::new().fill(c::RAISE).stroke(Stroke::new(1.0, c::LINE)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(22));
+        let shown = egui::Modal::new(egui::Id::unique("aurix_update")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            let w = (ctx.content_rect().width() - 120.0).clamp(300.0, 520.0);
+            ui.set_width(w);
+            ui.horizontal_top(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(9), c::ACCENT_SOFT);
+                paint_text(ui, r.center(), Align2::CENTER_CENTER, "\u{E896}", icon(17.0), c::ACCENT);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(RichText::new(fmt(self.t("home_upd"), &[&rel.version_text()])).font(head_font(16.0)).color(c::TEXT));
+                    ui.label(RichText::new(fmt(self.t("upd_win_have"), &[paths::AURIX_VERSION])).font(small()).color(c::MUTED));
+                });
+            });
+            ui.add_space(14.0);
+            ui.add(egui::Label::new(RichText::new(self.t("upd_win_note")).font(body()).color(c::TEXT)).wrap());
+            if let Some(p) = &busy {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(c::ACCENT));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(fmt(self.t("upd_win_busy"), &[p.as_str()])).font(body()).color(c::MUTED));
+                });
+            } else if game {
+                ui.add_space(12.0);
+                ui.label(RichText::new(self.t("upd_win_game")).font(body()).color(c::WARN));
+            }
+            ui.add_space(18.0);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(busy.is_none(), |ui| {
+                    later = button(ui, self.t("b_later"), false, 96.0, 32.0).clicked();
+                    ui.add_space(8.0);
+                    ui.add_enabled_ui(!game, |ui| {
+                        go = button(ui, self.t("b_upd_restart"), true, 170.0, 32.0).clicked();
+                    });
+                    ui.add_space(8.0);
+                    notes = button(ui, self.t("b_upd_notes"), false, 96.0, 32.0).clicked();
+                });
+            });
+        });
+        if busy.is_none() {
+            if !go && !game && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+                go = true;
+            }
+            if shown.should_close() && !shown.backdrop_response.clicked() {
+                later = true;
+            }
+        }
+        if notes {
+            paths::open(&format!("https://github.com/{}/releases/tag/{}", rel.repo, rel.tag));
+        }
+        if later && !updating {
+            self.upd_open = false;
+        } else if go && !updating && !game {
+            self.start_task(Work::Update(rel));
+        }
+        if updating {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 
     fn keys(&mut self, ctx: &egui::Context) -> bool {
@@ -1372,9 +1454,14 @@ impl App {
         }
         // The version card above it: AURIX's version, by Pinex, the base's (a newer one told of).
         let card = Rect::from_min_size(pos2(rect.left() + 12.0, lang_y - 12.0 - 70.0), vec2(rect.width() - 24.0, 70.0));
-        let resp = ui.interact(card, ui.scope_id().with("version"), Sense::click()).on_hover_text(self.t("ver_tip"));
+        let newer = matches!(self.check, Check::New(_));
+        let tip = if newer { self.t("ver_tip_new") } else { self.t("ver_tip") };
+        let resp = ui.interact(card, ui.scope_id().with("version"), Sense::click()).on_hover_text(tip);
+        if newer {
+            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
         let (light, base, base_ink) = match &self.check {
-            Check::New(r) => (c::WARN, fmt(self.t("upd_banner"), &[&r.version_text()]), c::WARN),
+            Check::New(r) => (c::WARN, fmt(self.t("upd_banner_click"), &[&r.version_text()]), c::WARN),
             Check::Checking(_) => (c::MUTED, self.t("upd_checking").trim().to_owned(), c::MUTED),
             _ => (c::ACCENT, fmt(self.t("ver_base"), &[paths::AURIX_VERSION]), c::MUTED),
         };
@@ -1391,7 +1478,11 @@ impl App {
         ui.painter().galley(pos2(tx, card.top() + 47.0), galley, base_ink);
         paint_text(ui, pos2(card.right() - 14.0, card.center().y), Align2::CENTER_CENTER, "\u{E76C}", icon(10.0), if resp.hovered() { c::TEXT } else { c::SUBTLE });
         if resp.clicked() {
-            self.page = PAGES.len() - 1;
+            if newer {
+                self.upd_open = true;
+            } else {
+                self.page = PAGES.len() - 1;
+            }
         }
     }
 
@@ -2036,6 +2127,7 @@ impl eframe::App for App {
         if enter && self.root.layer.is_some() {
             self.play(&ctx, 0);
         }
+        self.show_update(&ctx);
         if let Some(then) = self.show_dialog(&ctx) {
             self.run(then, &ctx);
             ctx.request_repaint();
