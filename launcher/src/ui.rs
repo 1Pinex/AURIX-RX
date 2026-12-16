@@ -1578,7 +1578,7 @@ impl App {
                 c::TEXT,
             ),
             (
-                if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta a camada (bin\\larp.exe)" } else { "● Layer missing (bin\\larp.exe)" }.to_owned(),
+                if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta o bin\\aurix.exe" } else { "● bin\\aurix.exe missing" }.to_owned(),
                 if ready { Color32::from_rgb(18, 52, 34) } else { c::WARN_SOFT },
                 if ready { c::GOOD } else { c::WARN },
             ),

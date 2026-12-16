@@ -30,7 +30,8 @@ $Pasta = New-Item -ItemType Directory -Force (Join-Path $Tmp "AURIX-RX")
 New-Item -ItemType Directory -Force (Join-Path $Pasta "bin") | Out-Null
 
 Copy-Item $Launcher (Join-Path $Pasta "AURIX Launcher.exe")
-Copy-Item $Larp (Join-Path $Pasta "bin\larp.exe")
+# O larp.exe da camada vai com o nome do AURIX (janela, barra de tarefas e Gerenciador de Tarefas).
+Copy-Item $Larp (Join-Path $Pasta "bin\aurix.exe")
 foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
     $f = Join-Path $Base "bin\$d"; if (Test-Path $f) { Copy-Item $f (Join-Path $Pasta "bin") }
 }
