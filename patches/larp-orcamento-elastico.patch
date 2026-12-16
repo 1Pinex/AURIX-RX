@@ -1,0 +1,286 @@
+diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
+index 1767f1a..0d86c67 100644
+--- a/crates/larp-gpu/src/frame.rs
++++ b/crates/larp-gpu/src/frame.rs
+@@ -207,6 +207,7 @@ pub(crate) extern "system" fn wait(
+         // The title's frame as it begins one: the origin event's new token.
+         larp_tracy::frame_mark_named!("title frame (origin event)");
+         crate::host::tick();
++        crate::pager::elastic_frame(frame);
+         crate::stall::start();
+         crate::reflex::submit_begin();
+         if !token.is_null() {
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index 864e7da..596bf11 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -309,6 +309,7 @@ pub fn open(base: usize, len: usize) {
+     ARENA[1].store(pages as usize * PAGE, Relaxed);
+     *state() = Some(State::new(base, pages));
+     lower_budget();
++    elastic_arm(pages as u64 * PAGE as u64);
+     tracing::debug!(
+         base = format_args!("{base:#x}"),
+         len = format_args!("{:#x}", pages as usize * PAGE),
+@@ -1097,9 +1098,49 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
+     // look or a change of the pause that came while it ran, or loans taken
+     // back, are not left to the next hand-out or release (review on #2203).
+     t.settle();
++    drop(t);
++    refusal_streak(done);
+     done
+ }
+ 
++// A refused hand-out the title retries at once (AURIX, after RussianSanta12's
++// larpcity/larp#6659 as VODKA has it; GPL-3.0-or-later). On a scene change
++// (the map opened or closed) the title's thread can be refused thousands of
++// times while nothing is given back; past [`REFUSAL_SPIN`] refusals in a row
++// with no release between them, each further one yields the thread once, both
++// locks gone, so the threads that give memory back get the processor.
++
++/// Releases since the start ([`free_map`]): a streak counts only while none comes.
++static RELEASES: AtomicU64 = AtomicU64::new(0);
++const REFUSAL_SPIN: u32 = 16;
++thread_local! {
++    /// This thread's refusals in a row and the release count they started at.
++    static STREAK: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) };
++}
++
++/// After a hand-out: a success ends the thread's streak, a refusal counts, and
++/// one past [`REFUSAL_SPIN`] with no release since the streak began yields.
++fn refusal_streak(done: bool) {
++    let releases = RELEASES.load(Relaxed);
++    let past = STREAK.with(|c| {
++        let next = streak_step(c.get(), done, releases);
++        c.set(next);
++        next.1 > REFUSAL_SPIN
++    });
++    if past {
++        std::thread::yield_now();
++    }
++}
++
++/// The streak `(releases at its start, refusals)` after a hand-out.
++fn streak_step((at, n): (u64, u32), done: bool, releases: u64) -> (u64, u32) {
++    match (done, at == releases) {
++        (true, _) => (releases, 0),
++        (false, true) => (releases, n.saturating_add(1)),
++        (false, false) => (releases, 1),
++    }
++}
++
+ /// [`alloc_map`] under the title's lock, `t`.
+ ///
+ /// # Safety
+@@ -1204,6 +1245,7 @@ fn slots_for(size: u64) -> u32 {
+ /// # Safety
+ /// As [`alloc_map`].
+ pub unsafe fn free_map(map: *mut u8) {
++    RELEASES.fetch_add(1, Relaxed);
+     let t = Locked::take();
+     // SAFETY: the map's header, by the contract.
+     let (mut virtuals, physicals, kept) =
+@@ -1346,6 +1388,9 @@ static COMMITTED: AtomicU64 = AtomicU64::new(0);
+ 
+ fn add(i: usize, n: u64) {
+     FRAME[i].fetch_add(n, Relaxed);
++    if i == REFUSED_BUDGET {
++        REFUSED_FOR_BUDGET.fetch_add(n, Relaxed);
++    }
+ }
+ 
+ /// The allocator's frame line, in every build, beside the line of changes
+@@ -1452,8 +1497,193 @@ fn loan_past_room() -> bool {
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// The elastic budget (AURIX, adapted from VODKA's, after LarpCity PR #5691;
++// GPL-3.0-or-later).
++//
++// The pool budget the title runs with is its own; a new scene (the map
++// opened or closed, a fast turn back down a street) asks for more at once,
++// while the old one's memory is still held. At the budget the title's pager
++// refuses, and the title retries until its own fit has let the old scene go:
++// the street fills in piece by piece, the map is slow to open and close. So
++// while the title is refused for the budget and the card has room under its
++// target, the budget rises by [`ELASTIC_STEP`] a frame, up to the arena; once
++// the refusals have stopped for [`ELASTIC_CALM`] frames, or the card is past
++// its target, it goes back down by a step a frame toward the title's own,
++// never under what the pool holds then.
++//
++// Only where the budget is the title's own: a budget lowered by the launch
++// (`--stream-budget`) keeps its loan in the streaming pause and nothing
++// else. `LARP_STREAM_ELASTIC=0` leaves the title's budget fixed.
++
++/// Budget refusals since the start (never reset; read as differences).
++static REFUSED_FOR_BUDGET: AtomicU64 = AtomicU64::new(0);
++/// The title's own pool budget and the most the elastic one rises to; 0:
++/// nothing moves.
++static ELASTIC_BASE: AtomicU64 = AtomicU64::new(0);
++static ELASTIC_MOST: AtomicU64 = AtomicU64::new(0);
++/// Frames since a budget refusal, the last frame stepped and the refusals
++/// counted then.
++static ELASTIC_CALM_FRAMES: AtomicU64 = AtomicU64::new(0);
++static ELASTIC_FRAME: AtomicU64 = AtomicU64::new(0);
++static ELASTIC_SEEN: AtomicU64 = AtomicU64::new(0);
++/// Whether the first rise was said.
++static ELASTIC_SAID: AtomicU8 = AtomicU8::new(0);
++const ELASTIC_STEP: u64 = 32 << 20;
++const ELASTIC_CALM: u64 = 300;
++
++fn elastic_on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let off = std::env::var("LARP_STREAM_ELASTIC").ok().is_some_and(|v| {
++            let v = v.trim();
++            v == "0" || v.eq_ignore_ascii_case("off")
++        });
++        !off
++    })
++}
++
++/// Arms the elastic budget as the arena of `arena` bytes opens, when the
++/// title's own budget stands: it is the floor, the arena the ceiling.
++fn elastic_arm(arena: u64) {
++    if !elastic_on() || LOWERED.load(Relaxed) != 0 {
++        return;
++    }
++    let Some(t) = TITLE.get() else { return };
++    // SAFETY: the title's pool budget, eight bytes in its image.
++    let own = unsafe { (t.budget as *const u64).read_volatile() };
++    let most = arena & !0xFFFF;
++    if own == 0 || most <= own {
++        return;
++    }
++    ELASTIC_BASE.store(own, Relaxed);
++    ELASTIC_MOST.store(most, Relaxed);
++    tracing::info!(
++        title_mb = own >> 20,
++        most_mb = most >> 20,
++        "streamed memory: elastic budget armed; the pool may grow past the title's own while it is \
++         refused and the card has room (LARP_STREAM_ELASTIC=0 leaves it fixed)"
++    );
++}
++
++/// The elastic budget's next value: `budget` now, `base` and `most` its
++/// bounds, the pool's use `used`, refusals for the budget this frame,
++/// `calm` frames without any, and the card's use against its target, of it
++/// `room` free in the texture heaps for the pool's next textures.
++#[allow(clippy::too_many_arguments)]
++fn elastic_next(
++    budget: u64,
++    base: u64,
++    most: u64,
++    used: u64,
++    refused: u64,
++    calm: u64,
++    card: u64,
++    room: u64,
++    target: u64,
++) -> u64 {
++    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most {
++        return (budget + ELASTIC_STEP).min(most);
++    }
++    if budget > base && refused == 0 && (calm >= ELASTIC_CALM || card > target) {
++        // Never under the pool's use, rounded up to a step.
++        let floor = base.max(used.div_ceil(ELASTIC_STEP) * ELASTIC_STEP);
++        return budget.saturating_sub(ELASTIC_STEP).max(floor).min(budget);
++    }
++    budget
++}
++
++/// One step of the elastic budget for the title's frame `frame`, as it
++/// begins (`crate::frame`); a second call for the same frame does nothing.
++pub(crate) fn elastic_frame(frame: u64) {
++    let base = ELASTIC_BASE.load(Relaxed);
++    if base == 0 || ARENA[1].load(Relaxed) == 0 {
++        return;
++    }
++    let last = ELASTIC_FRAME.load(Relaxed);
++    if last == frame || ELASTIC_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
++        return;
++    }
++    let total = REFUSED_FOR_BUDGET.load(Relaxed);
++    let refused = total.saturating_sub(ELASTIC_SEEN.swap(total, Relaxed));
++    let calm = if refused > 0 {
++        ELASTIC_CALM_FRAMES.store(0, Relaxed);
++        0
++    } else {
++        ELASTIC_CALM_FRAMES.fetch_add(1, Relaxed) + 1
++    };
++    let Some(f) = crate::cardmem::figures() else { return };
++    let room = crate::texheap::bytes().map_or(0, |[heaps, taken]| {
++        heaps.saturating_sub(taken).saturating_sub(crate::texheap::BLOCK)
++    });
++    let (most, target) = (ELASTIC_MOST.load(Relaxed), f.target());
++    let next = |used, budget| {
++        elastic_next(budget, base, most, used, refused, calm, f.used, room, target)
++    };
++    let t = title();
++    // SAFETY: the title's counters, eight bytes each in its image; read
++    // without its lock only to skip steady frames.
++    let (used, budget) = unsafe {
++        ((t.used as *const u64).read_volatile(), (t.budget as *const u64).read_volatile())
++    };
++    if next(used, budget) == budget {
++        return;
++    }
++    let l = Locked::take();
++    let (used, budget) = (l.used(), l.budget());
++    let to = next(used, budget);
++    if to != budget {
++        l.set_budget(to);
++        if to > budget && ELASTIC_SAID.swap(1, Relaxed) == 0 {
++            tracing::info!(
++                from_mb = budget >> 20,
++                to_mb = to >> 20,
++                "streamed memory: the pool was refused with room on the card; elastic budget rising"
++            );
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn a_refusal_streak_grows_without_releases_and_a_release_or_success_ends_it() {
++        let mut st = (5, 0);
++        for _ in 0..=REFUSAL_SPIN {
++            st = streak_step(st, false, 5);
++        }
++        assert_eq!(st, (5, REFUSAL_SPIN + 1));
++        // A release since: a new streak of one.
++        assert_eq!(streak_step(st, false, 6), (6, 1));
++        // A success: none.
++        assert_eq!(streak_step(st, true, 5), (5, 0));
++    }
++
++    #[test]
++    fn the_elastic_budget_rises_on_refusals_with_room_and_falls_when_calm() {
++        const M: u64 = 1 << 20;
++        let (base, most, target) = (2000 * M, 3000 * M, 7000 * M);
++        let card = 5000 * M;
++        // Refused with room: one step up, never past the arena.
++        assert_eq!(elastic_next(base, base, most, base, 3, 0, card, 0, target), base + ELASTIC_STEP);
++        assert_eq!(elastic_next(most - M, base, most, base, 3, 0, card, 0, target), most);
++        // Refused with the card at its target: stays; free heap room counts as room.
++        assert_eq!(elastic_next(base, base, most, base, 3, 0, target, 0, target), base);
++        let up1 = base + ELASTIC_STEP;
++        assert_eq!(elastic_next(base, base, most, base, 3, 0, target, 512 * M, target), up1);
++        // Calm long enough: a step down, never under the use nor the title's own.
++        let up = base + 4 * ELASTIC_STEP;
++        let down = up - ELASTIC_STEP;
++        assert_eq!(elastic_next(up, base, most, base, 0, ELASTIC_CALM, card, 0, target), down);
++        assert_eq!(elastic_next(up, base, most, up, 0, ELASTIC_CALM, card, 0, target), up);
++        assert_eq!(elastic_next(base + M, base, most, 0, 0, ELASTIC_CALM, card, 0, target), base);
++        // Not calm yet, card under its target: stays; card past it: down.
++        assert_eq!(elastic_next(up, base, most, base, 0, 10, card, 0, target), up);
++        assert_eq!(elastic_next(up, base, most, base, 0, 10, target + M, 0, target), down);
++        // At the title's own with no refusals: stays.
++        assert_eq!(elastic_next(base, base, most, base, 0, ELASTIC_CALM, card, 0, target), base);
++    }
++
+     use super::*;
+ 
+     thread_local! {

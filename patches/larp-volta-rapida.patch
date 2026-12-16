@@ -1,0 +1,710 @@
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index 596bf11..7ed6ef2 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -120,7 +120,7 @@
+ //! slots all handed out), and one that does not match is refused and said
+ //! loudly ([`breach`]).
+ 
+-use std::collections::{BTreeMap, BTreeSet};
++use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+ use std::sync::{Mutex, OnceLock};
+ 
+@@ -776,6 +776,145 @@ struct State {
+     /// What is handed out, by the allocator's own count: blocks of chunks
+     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
+     counted: u64,
++    /// Blocks given back that keep their pages committed for the next
++    /// hand-out of their size ([`Kept`]).
++    kept: Kept,
++}
++
++// ---------------------------------------------------------------------------
++// Blocks kept committed (AURIX, adapted from VODKA's warm pool, after
++// ExzoTikStyle's larpcity/larp#6758; GPL-3.0-or-later).
++//
++// The map, the pause menu and a loaded save give back much of the world's
++// streamed memory and ask for as much again at once. Each block given back
++// was decommitted under the title's lock and each new one committed, its
++// pages zeroed by the system at their first write, while the title waited on
++// a grey screen. Now a block given back keeps its committed pages, up to
++// [`KEEP_MB`] of them, and the next hand-out of its size (its buddy order)
++// takes the newest such block; past the cap the oldest go back as before.
++// The cap falls to [`KEEP_LOW_MB`] when the system's commit has under
++// [`HEADROOM_LOW`] free, and to nothing under [`HEADROOM_CRITICAL`] or on a
++// PC with under 12 GiB of RAM. A block kept is not free for the buddy: a
++// hand-out that finds no room gives every kept block back first. A title
++// access to memory given back reads old bytes instead of faulting, as on the
++// console once its pager mapped the pages again.
++//
++// Off unless `LARP_ARENA_KEEP` (MB) asks for it: a block taken again holds
++// its last owner's bytes where a newly committed one reads zeros, and the
++// layer makes a buffer's piece from its bytes when the title places it,
++// before the title may have written all of it. With the pool on, parts of
++// the world flickered while moving on an RX 5700 XT (AURIX 0.4.1 test).
++
++/// The most the kept blocks hold with room in the system's commit.
++const KEEP_MB: u64 = 512;
++/// The most with little room.
++const KEEP_LOW_MB: u64 = 128;
++const HEADROOM_LOW: u64 = 6 << 30;
++const HEADROOM_CRITICAL: u64 = 3 << 30;
++/// How often the system's commit is asked for.
++const KEEP_REFRESH: std::time::Duration = std::time::Duration::from_millis(250);
++
++/// Blocks kept committed, by order: (first page, committed pages, age).
++struct Kept {
++    by_order: Vec<VecDeque<(u32, u32, u64)>>,
++    bytes: u64,
++    age: u64,
++    /// The cap now, and when it was last asked for (`None`: fixed).
++    cap: u64,
++    checked: Option<std::time::Instant>,
++}
++
++impl Kept {
++    fn new() -> Kept {
++        #[cfg(test)]
++        let (cap, checked) = (TEST_KEEP.with(|k| k.get()), None);
++        #[cfg(not(test))]
++        let (cap, checked) = (keep_cap(), Some(std::time::Instant::now()));
++        Kept { by_order: vec![VecDeque::new(); MAX_ORDER + 1], bytes: 0, age: 0, cap, checked }
++    }
++
++    /// The cap, asked for again at most every [`KEEP_REFRESH`].
++    fn cap(&mut self) -> u64 {
++        if let Some(at) = self.checked
++            && at.elapsed() >= KEEP_REFRESH
++        {
++            self.cap = keep_cap();
++            self.checked = Some(std::time::Instant::now());
++        }
++        self.cap
++    }
++
++    fn push(&mut self, page: u32, order: usize, committed: u32) {
++        self.by_order[order].push_back((page, committed, self.age));
++        self.age += 1;
++        self.bytes += u64::from(committed) * PAGE as u64;
++    }
++
++    /// The newest block kept of `order`: its first page and committed pages.
++    fn take(&mut self, order: usize) -> Option<(u32, u32)> {
++        let (page, committed, _) = self.by_order[order].pop_back()?;
++        self.bytes -= u64::from(committed) * PAGE as u64;
++        Some((page, committed))
++    }
++
++    /// The oldest block kept, of any order: first page, order, committed pages.
++    fn oldest(&mut self) -> Option<(u32, usize, u32)> {
++        let (_, order) =
++            self.by_order.iter().enumerate().filter_map(|(order, q)| Some((q.front()?.2, order))).min()?;
++        let (page, committed, _) = self.by_order[order].pop_front()?;
++        self.bytes -= u64::from(committed) * PAGE as u64;
++        Some((page, order, committed))
++    }
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The cap of an allocator made on this thread, in bytes (tests).
++    static TEST_KEEP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++}
++
++/// The cap for the system as it stands, in bytes (0: off, the default).
++fn keep_cap() -> u64 {
++    static LIMIT: OnceLock<u64> = OnceLock::new();
++    let limit = *LIMIT.get_or_init(|| {
++        let limit = std::env::var("LARP_ARENA_KEEP")
++            .ok()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .unwrap_or(0)
++            .min(4096);
++        if limit != 0 {
++            tracing::info!(
++                mb = limit,
++                "streamed memory: blocks given back stay committed for the next ones, up to this much (AURIX, \
++                 LARP_ARENA_KEEP)"
++            );
++        }
++        limit << 20
++    });
++    if limit == 0 {
++        return 0;
++    }
++    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
++    // SAFETY: plain data the call fills in.
++    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
++    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
++    // SAFETY: a sized structure.
++    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
++        return limit.min(KEEP_LOW_MB << 20);
++    }
++    limit.min(keep_for(m.ullTotalPhys, m.ullAvailPageFile))
++}
++
++/// The cap for `total` bytes of RAM and `headroom` bytes free in the
++/// system's commit.
++fn keep_for(total: u64, headroom: u64) -> u64 {
++    if total < 12 << 30 || headroom < HEADROOM_CRITICAL {
++        0
++    } else if headroom < HEADROOM_LOW {
++        KEEP_LOW_MB << 20
++    } else {
++        KEEP_MB << 20
++    }
+ }
+ 
+ static STATE: Mutex<Option<State>> = Mutex::new(None);
+@@ -795,6 +934,7 @@ impl State {
+             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
+             resting: Vec::new(),
+             counted: 0,
++            kept: Kept::new(),
+         }
+     }
+ 
+@@ -829,11 +969,54 @@ impl State {
+             self.resting.push((page, order, committed));
+             add(RESTED, 1);
+         } else {
++            self.keep(page, order, committed);
++        }
++    }
++
++    /// A block nothing holds or writes any more: kept committed while the
++    /// kept ones stay under their cap ([`Kept`]), the oldest past it back to
++    /// the system and the free ones.
++    fn keep(&mut self, page: u32, order: usize, committed: u32) {
++        let cap = self.kept.cap();
++        if cap == 0 || u64::from(committed) * PAGE as u64 > cap {
++            self.decommit(page, committed);
++            self.buddy.give(page, order);
++            return;
++        }
++        self.kept.push(page, order, committed);
++        while self.kept.bytes > cap {
++            let Some((page, order, committed)) = self.kept.oldest() else { break };
+             self.decommit(page, committed);
+             self.buddy.give(page, order);
+         }
+     }
+ 
++    /// Every kept block back to the system and the free ones: a hand-out
++    /// found no room. Whether there were any.
++    fn unkeep_all(&mut self) -> bool {
++        let mut any = false;
++        while let Some((page, order, committed)) = self.kept.oldest() {
++            self.decommit(page, committed);
++            self.buddy.give(page, order);
++            any = true;
++        }
++        any
++    }
++
++    /// Free pages for a block of `order`: a kept one with its committed
++    /// pages, else from the free ones (none committed), giving the kept
++    /// blocks back if they leave no room.
++    fn take_pages(&mut self, order: usize) -> Option<(u32, u32)> {
++        if let Some(found) = self.kept.take(order) {
++            add(KEPT_REUSED, 1);
++            return Some(found);
++        }
++        if let Some(page) = self.buddy.take(order) {
++            return Some((page, 0));
++        }
++        self.unkeep_all().then(|| self.buddy.take(order)).flatten().map(|page| (page, 0))
++    }
++
+     /// The resting blocks whose reads are done go back to the free ones.
+     fn settle(&mut self) {
+         if self.resting.is_empty() {
+@@ -844,8 +1027,7 @@ impl State {
+             if self.written(page, order) {
+                 self.resting.push((page, order, committed));
+             } else {
+-                self.decommit(page, committed);
+-                self.buddy.give(page, order);
++                self.keep(page, order, committed);
+             }
+         }
+     }
+@@ -880,6 +1062,9 @@ impl State {
+     /// the count of committed bytes runs high by them from then on.
+     fn decommit(&self, page: u32, pages: u32) {
+         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
++        if pages == 0 {
++            return;
++        }
+         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
+         let started = std::time::Instant::now();
+         let (at, len) = (self.address(page), pages as usize * PAGE);
+@@ -905,16 +1090,21 @@ impl State {
+     fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
+         let order = order_for(bytes);
+         self.settle();
+-        let Some(page) = self.buddy.take(order) else {
++        let Some((page, have)) = self.take_pages(order) else {
+             add(REFUSED_ROOM, 1);
+             return None;
+         };
+         let committed = (round64k(bytes) / PAGE as u64) as u32;
+-        if !self.commit(page, committed) {
++        // A kept block has its first `have` pages committed already.
++        if committed > have && !self.commit(page + have, committed - have) {
++            if have != 0 {
++                self.decommit(page, have);
++            }
+             self.buddy.give(page, order);
+             add(REFUSED_ROOM, 1);
+             return None;
+         }
++        let committed = committed.max(have);
+         self.blocks.insert(page, Block { order: order as u8, kind, committed });
+         self.counted += round64k(bytes);
+         Some(self.address(page))
+@@ -991,11 +1181,11 @@ impl State {
+             return None;
+         }
+         self.settle();
+-        let Some(page) = self.buddy.take(0) else {
++        let Some((page, have)) = self.take_pages(0) else {
+             add(REFUSED_ROOM, 1);
+             return None;
+         };
+-        if !self.commit(page, 1) {
++        if have == 0 && !self.commit(page, 1) {
+             self.buddy.give(page, 0);
+             add(REFUSED_ROOM, 1);
+             return None;
+@@ -1379,7 +1569,9 @@ const SYSTEM_NS: usize = 24;
+ /// the nanoseconds in them.
+ const IN_FLIGHT_ASKS: usize = 25;
+ const IN_FLIGHT_NS: usize = 26;
+-const COUNTS: usize = 27;
++/// Hand-outs that took a block kept committed ([`Kept`]).
++const KEPT_REUSED: usize = 27;
++const COUNTS: usize = 28;
+ 
+ static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
+ static BREACHES: AtomicU64 = AtomicU64::new(0);
+@@ -1868,6 +2060,60 @@ mod tests {
+         assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
+     }
+ 
++    #[test]
++    fn the_kept_cap_follows_the_ram_and_the_systems_commit() {
++        const GIB: u64 = 1 << 30;
++        assert_eq!(keep_for(32 * GIB, 20 * GIB), KEEP_MB << 20);
++        assert_eq!(keep_for(16 * GIB, 5 * GIB), KEEP_LOW_MB << 20);
++        assert_eq!(keep_for(16 * GIB, 2 * GIB), 0);
++        assert_eq!(keep_for(8 * GIB, 20 * GIB), 0);
++    }
++
++    /// A block given back stays committed with its bytes and the next of its
++    /// size takes it; past the cap the oldest go back; a hand-out with no
++    /// room gives every kept block back first.
++    #[test]
++    fn blocks_given_back_are_kept_committed_and_taken_again() {
++        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
++        let page = PAGE as u64;
++        TEST_KEEP.with(|k| k.set(4 * page));
++        // SAFETY: a new reservation, the test's own.
++        let base = unsafe { VirtualAlloc(std::ptr::null(), 8 * PAGE, MEM_RESERVE, PAGE_READWRITE) } as usize;
++        assert_ne!(base, 0, "the test's arena was reserved");
++        let mut st = State::new(base, 8);
++        TEST_KEEP.with(|k| k.set(0));
++
++        let a = st.block(2 * page, Kind::Gpu).expect("room for two pages");
++        // SAFETY: a committed page of the block just handed out.
++        unsafe { (a as *mut u8).write(0xAB) };
++        st.unblock(a, 2 * page, Kind::Gpu, "a test").expect("the block was handed out");
++        assert_eq!(st.kept.bytes, 2 * page);
++        let again = st.block(2 * page, Kind::Gpu).expect("the kept block");
++        assert_eq!(again, a, "the same block, taken from the kept ones");
++        // SAFETY: as above; still committed, never decommitted between.
++        assert_eq!(unsafe { (a as *const u8).read() }, 0xAB, "its pages were kept as they were");
++        assert_eq!(st.kept.bytes, 0);
++
++        // Three blocks of two pages given back: the cap of four keeps the newest two.
++        let b = st.block(2 * page, Kind::Gpu).unwrap();
++        let c = st.block(2 * page, Kind::Gpu).unwrap();
++        for at in [a, b, c] {
++            st.unblock(at, 2 * page, Kind::Gpu, "a test").unwrap();
++        }
++        assert_eq!(st.kept.bytes, 4 * page);
++        assert_eq!(st.kept.by_order[1].len(), 2);
++
++        // The whole arena for one block: the kept blocks go back first.
++        let all = st.block(8 * page, Kind::Cpu).expect("the kept blocks gave the arena back");
++        assert_eq!(all, base);
++        assert_eq!(st.kept.bytes, 0);
++        st.unblock(all, 8 * page, Kind::Cpu, "a test").unwrap();
++
++        drop(st);
++        // SAFETY: the test's reservation; nothing in it is handed out now.
++        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
++    }
++
+     /// A resource map of `sizes`, all virtual chunks, as the title lays one
+     /// out: the counts at +0 and +1, the chunks' `{source, destination,
+     /// size}` from +16.
+diff --git a/crates/larp-hle/src/modules/dstorage.rs b/crates/larp-hle/src/modules/dstorage.rs
+index 98c55f4..e9d0b4a 100644
+--- a/crates/larp-hle/src/modules/dstorage.rs
++++ b/crates/larp-hle/src/modules/dstorage.rs
+@@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
+ use larp_gpu::mips::Destination;
+ 
+ mod destinations;
++mod inflate_cache;
+ mod stats;
+ mod store;
+ 
+@@ -296,13 +297,24 @@ struct File {
+     /// What the decoded-result store knows it by (`None`: its size and
+     /// time could not be read; nothing of it is stored).
+     id: Option<store::FileId>,
++    /// This open's number, new for every open ([`inflate_cache`]).
++    generation: u64,
+ }
+ 
++/// The next open's [`File::generation`].
++static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++
+ impl File {
+     /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
+     /// host can't tell). Reads go side by side only where it's known not to.
+     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
+-        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(seeks != Some(false)), id }
++        File {
++            file,
++            readers: Mutex::new(Vec::new()),
++            no_readers: AtomicBool::new(seeks != Some(false)),
++            id,
++            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
++        }
+     }
+ 
+     /// A handle of its own for one read: a returned one, else `file`
+@@ -564,6 +576,13 @@ fn scheduler() -> Option<&'static Scheduler> {
+             })
+             .count();
+         tracing::debug!(workers = started, "dstorage: workers");
++        if let Some(steady) = steady_workers().filter(|&n| n < started) {
++            tracing::info!(
++                workers = started,
++                steady,
++                "dstorage: the workers past the steady ones take reads only in a burst (AURIX, LARP_DSTORAGE_STEADY)"
++            );
++        }
+         #[cfg(feature = "diagnostics")]
+         larp_gpu::on_report(stats::report);
+     });
+@@ -610,6 +629,14 @@ fn work(scheduler: &'static Scheduler, index: usize) {
+                 .map_or_else(|e| e.into_inner().0, |(lanes, _)| lanes);
+             continue;
+         }
++        // A worker past the steady ones waits for a burst (AURIX).
++        if steady_workers().is_some_and(|steady| index >= steady && !lanes.burst(steady)) {
++            lanes = scheduler
++                .work
++                .wait_timeout(lanes, std::time::Duration::from_millis(50))
++                .map_or_else(|e| e.into_inner().0, |(lanes, _)| lanes);
++            continue;
++        }
+         let Some(mut job) = lanes.start() else {
+             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+             continue;
+@@ -641,7 +668,34 @@ fn work(scheduler: &'static Scheduler, index: usize) {
+     }
+ }
+ 
++// The steady workers (AURIX). On a processor of 16 threads the layer runs 16
++// workers, which in a street's steady streaming take processors the title's
++// own threads want; with 8 the map, the pause menu and a loaded save waited
++// longer on their burst of reads (one per thread is what VODKA runs on a PC
++// with more than 16 GB of RAM). `LARP_DSTORAGE_STEADY=<n>`: the first `n`
++// workers always take reads, the rest only while more than twice `n` reads
++// wait for a worker (a burst), looking again at each wake or within 50 ms.
++// Unset: every worker always takes reads, as before.
++
++/// The steady workers asked for (`LARP_DSTORAGE_STEADY`).
++fn steady_workers() -> Option<usize> {
++    static STEADY: OnceLock<Option<usize>> = OnceLock::new();
++    *STEADY.get_or_init(|| {
++        std::env::var("LARP_DSTORAGE_STEADY").ok().and_then(|s| s.trim().parse::<usize>().ok()).map(|n| n.max(1))
++    })
++}
++
++/// Whether `waiting` reads waiting for a worker are a burst for `steady` workers.
++fn is_burst(waiting: usize, steady: usize) -> bool {
++    waiting > 2 * steady
++}
++
+ impl Lanes {
++    /// Whether the reads waiting for a worker are a burst ([`is_burst`]).
++    fn burst(&self, steady: usize) -> bool {
++        is_burst(self.lanes.values().map(|l| l.reads.len()).sum(), steady)
++    }
++
+     /// Starts the next read of the class with the least virtual time, from
+     /// its lane that has started the fewest bytes, if the staging buffer
+     /// has room for it (or nothing else holds any).
+@@ -1103,6 +1157,28 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+         })?;
+         return Ok(Served::Stored);
+     }
++    // A plain zlib request from a file: decoded once and kept in memory, the
++    // next same request copied from there (AURIX, [`inflate_cache`]). A
++    // decode that fails goes the usual way below, which says so.
++    if let Some(key) = cache_key(request, bc) {
++        let decoded = inflate_cache::get(&key).or_else(|| {
++            let source = unpacked_source(request, 0).ok()?;
++            let mut data = vec![0; size];
++            let n = inflate(&source, &mut data).ok()?;
++            data.truncate(n);
++            Some(inflate_cache::put(key, data))
++        });
++        if let Some(bytes) = decoded {
++            let n = bytes.len().min(size);
++            stats::timed(Phase::Write, || {
++                into_destination(request, into, size, |out| {
++                    out[..n].copy_from_slice(&bytes[..n]);
++                    Ok(n)
++                })
++            })?;
++            return Ok(Served::Decoded);
++        }
++    }
+     let source = unpacked_source(request, bc)?;
+     let mut kept = None;
+     stats::timed(Phase::Write, || {
+@@ -1126,6 +1202,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+     Ok(Served::Decoded)
+ }
+ 
++/// The [`inflate_cache`] key of a plain zlib request from a file.
++fn cache_key(request: &Request, bc: u8) -> Option<inflate_cache::Key> {
++    if bc != 0 || request.options != ZLIB {
++        return None;
++    }
++    // SAFETY: a file object we created; the title keeps it open until the
++    // request completes.
++    let generation = unsafe { &*request.source.cast::<Instance<File>>() }.state.generation;
++    inflate_cache::Key::of(request, generation)
++}
++
+ /// The store's name for a request's file (none for a memory source).
+ fn file_id(request: &Request) -> Option<&store::FileId> {
+     if request.options & MEMORY_SOURCE != 0 {
+@@ -1362,6 +1449,14 @@ pub(crate) fn module() -> HleModule {
+ 
+ #[cfg(test)]
+ mod queue_tests {
++    #[test]
++    fn the_workers_past_the_steady_ones_wait_for_a_burst() {
++        assert!(!super::is_burst(16, 8));
++        assert!(super::is_burst(17, 8));
++        assert!(!super::is_burst(0, 1));
++        assert!(super::is_burst(3, 1));
++    }
++
+     use super::*;
+ 
+     /// The queue's table has spare slots past the 2020 ones, each its own
+@@ -1389,6 +1484,7 @@ mod queue_tests {
+             readers: Mutex::new(Vec::new()),
+             no_readers: AtomicBool::new(false),
+             id: None,
++            generation: 0,
+         };
+         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
+         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
+@@ -1469,6 +1565,7 @@ mod queue_tests {
+             readers: Mutex::new(Vec::new()),
+             no_readers: AtomicBool::new(false),
+             id: None,
++            generation: 0,
+         };
+         assert!(state.reader().is_none());
+         assert!(state.no_readers.load(Ordering::Relaxed));
+diff --git a/crates/larp-hle/src/modules/dstorage/inflate_cache.rs b/crates/larp-hle/src/modules/dstorage/inflate_cache.rs
+new file mode 100644
+index 0000000..748b3f8
+--- /dev/null
++++ b/crates/larp-hle/src/modules/dstorage/inflate_cache.rs
+@@ -0,0 +1,172 @@
++//! Decoded zlib blocks kept in memory (AURIX, adapted from VODKA's
++//! `inflate_cache`, skuza-oss; GPL-3.0-or-later).
++//!
++//! The map, the pause menu and a loaded save ask again for blocks the title
++//! read moments before, and each ask read the compressed bytes and inflated
++//! them anew while the title waited on a grey screen. A zlib request from a
++//! file (no BCPack, which the store keeps) whose result is 4 KiB to 4 MiB
++//! keeps its decoded bytes here; the same request on the same open file
++//! takes them. A file's bytes do not change while the title holds it open
++//! (read-only, shared for reading), and each open gets a generation of its
++//! own, so a file opened again never takes an older open's bytes. Only a
++//! successful decode is kept. The budget follows the PC's RAM (none under
++//! 15 GiB); `LARP_INFLATE_CACHE_MB` sets it, 0 turns it off. Sixteen shards,
++//! each evicting its oldest blocks with a second chance for those taken
++//! again.
++
++use super::Request;
++use std::collections::{HashMap, VecDeque};
++use std::sync::{Arc, Mutex, OnceLock};
++
++const SHARDS: usize = 16;
++const MIB: usize = 1 << 20;
++/// The most blocks a shard keeps, whatever their size.
++const MAX_ENTRIES: usize = 4096;
++/// The smallest and largest decoded block kept.
++const MIN_BYTES: u32 = 4096;
++const MAX_BYTES: u32 = 4 << 20;
++
++/// A request's block: its file's open, where and how much it reads, and its
++/// decoded size.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub(super) struct Key {
++    generation: u64,
++    offset: u64,
++    source: u32,
++    size: u32,
++}
++
++impl Key {
++    /// The key of a plain zlib request from a file, if its block may be kept.
++    pub(super) fn of(request: &Request, generation: u64) -> Option<Key> {
++        let size = request.destination_size;
++        if !(MIN_BYTES..=MAX_BYTES).contains(&size) || request.source_size == 0 || budget() == 0 {
++            return None;
++        }
++        Some(Key { generation, offset: request.offset, source: request.source_size, size })
++    }
++}
++
++#[derive(Default)]
++struct Shard {
++    used: usize,
++    order: VecDeque<Key>,
++    data: HashMap<Key, (Arc<Vec<u8>>, bool)>,
++}
++
++impl Shard {
++    fn get(&mut self, key: &Key) -> Option<Arc<Vec<u8>>> {
++        let (value, taken) = self.data.get_mut(key)?;
++        *taken = true;
++        Some(value.clone())
++    }
++
++    /// Keeps `value`; the oldest go first, those taken since they came in
++    /// move to the back once instead.
++    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) {
++        let cost = value.len();
++        if cost > budget || self.data.contains_key(&key) {
++            return;
++        }
++        while self.used + cost > budget || self.order.len() >= MAX_ENTRIES {
++            let Some(old) = self.order.pop_front() else {
++                return;
++            };
++            if let Some((_, taken)) = self.data.get_mut(&old)
++                && std::mem::take(taken)
++            {
++                self.order.push_back(old);
++                continue;
++            }
++            if let Some((old, _)) = self.data.remove(&old) {
++                self.used -= old.len();
++            }
++        }
++        self.order.push_back(key);
++        self.used += cost;
++        self.data.insert(key, (value, false));
++    }
++}
++
++/// The budget in MB for `ram` GiB of RAM.
++fn budget_mb(ram: Option<u64>) -> usize {
++    match ram {
++        Some(48..) => 768,
++        Some(24..) => 512,
++        Some(15..) => 192,
++        _ => 0,
++    }
++}
++
++/// Each shard's budget in bytes.
++fn budget() -> usize {
++    static BYTES: OnceLock<usize> = OnceLock::new();
++    *BYTES.get_or_init(|| {
++        let mb = std::env::var("LARP_INFLATE_CACHE_MB")
++            .ok()
++            .and_then(|s| s.trim().parse::<usize>().ok())
++            .unwrap_or_else(|| budget_mb(ram_gib()))
++            .min(2048);
++        tracing::info!(mb, "dstorage: decoded zlib blocks kept in memory, up to this much (AURIX)");
++        mb * MIB / SHARDS
++    })
++}
++
++/// The PC's RAM in GiB, rounded.
++fn ram_gib() -> Option<u64> {
++    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
++    // SAFETY: plain data the call fills in.
++    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
++    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
++    // SAFETY: a sized structure.
++    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then(|| (m.ullTotalPhys + (1 << 29)) >> 30)
++}
++
++static CACHE: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
++
++fn shard(key: &Key) -> &'static Mutex<Shard> {
++    let shards = CACHE.get_or_init(|| std::array::from_fn(|_| Mutex::default()));
++    let seed = key.offset ^ key.generation.wrapping_mul(0x9e37_79b9_7f4a_7c15);
++    &shards[(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60) as usize]
++}
++
++/// The decoded bytes kept for `key`.
++pub(super) fn get(key: &Key) -> Option<Arc<Vec<u8>>> {
++    shard(key).lock().unwrap_or_else(|e| e.into_inner()).get(key)
++}
++
++/// Keeps the decoded bytes of `key`, and gives them back to copy.
++pub(super) fn put(key: Key, bytes: Vec<u8>) -> Arc<Vec<u8>> {
++    let bytes = Arc::new(bytes);
++    shard(&key).lock().unwrap_or_else(|e| e.into_inner()).insert(key, bytes.clone(), budget());
++    bytes
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn key(offset: u64) -> Key {
++        Key { generation: 1, offset, source: 100, size: 4096 }
++    }
++
++    #[test]
++    fn a_shard_keeps_to_its_budget_and_gives_a_taken_block_a_second_chance() {
++        let mut s = Shard::default();
++        let block = || Arc::new(vec![7u8; 4096]);
++        s.insert(key(0), block(), 8192);
++        s.insert(key(1), block(), 8192);
++        assert!(s.get(&key(0)).is_some());
++        // Full: the oldest not taken since goes, the taken one stays.
++        s.insert(key(2), block(), 8192);
++        assert!(s.get(&key(0)).is_some());
++        assert!(s.get(&key(1)).is_none());
++        assert!(s.get(&key(2)).is_some());
++        assert_eq!(s.used, 8192);
++        // Bigger than the budget: never kept.
++        s.insert(key(3), Arc::new(vec![0u8; 16384]), 8192);
++        assert!(s.get(&key(3)).is_none());
++        assert_eq!(budget_mb(Some(32)), 512);
++        assert_eq!(budget_mb(Some(8)), 0);
++    }
++}
