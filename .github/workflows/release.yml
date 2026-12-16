@@ -1,4 +1,4 @@
-# Publica uma versão do AURIX RX: compila o larp.exe e os shaders (LumeGX-RDNA1 main, com o
+# Publica uma versão do AURIX RX: compila o larp.exe (que vai como bin\aurix.exe) e os shaders (LumeGX-RDNA1 main, com o
 # rdna1-speed, e os patches deste repositório) e o launcher, monta os dois zips com scripts/montar_release.ps1
 # e cria a release vX.Y.Z (versão de launcher/Cargo.toml) com as notas de
 # docs/novidades-vX.Y.Z.md. Só roda quando alguém aciona (Actions > Publicar versão).

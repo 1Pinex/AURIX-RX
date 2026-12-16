@@ -102,7 +102,7 @@ pub fn other_saves(root: &Root) -> Option<(PathBuf, usize, i64)> {
     let mut best: Option<(PathBuf, usize, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(parent).ok()?.flatten() {
         let p = e.path();
-        if p == root.dir || !p.join("bin").join("larp.exe").is_file() {
+        if p == root.dir || crate::paths::packaged_layer_exe(&p.join("bin")).is_none() {
             continue;
         }
         let (n, newest) = saves_in(&p.join("data"));

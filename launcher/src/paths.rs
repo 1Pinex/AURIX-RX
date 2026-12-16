@@ -12,9 +12,25 @@ pub const DLSS_PAGE: &str = "https://github.com/NVIDIA/DLSS";
 pub const XESS_PAGE: &str = "https://github.com/intel/xess/releases/tag/v3.0.2";
 pub const HELIXSR_PAGE: &str = "https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1";
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
-/// The launcher's own file name in a packaged folder (not `larp.exe`: a process of that name
+/// The launcher's own file name in a packaged folder (not the game's: a process of that name
 /// is the game to [`game_running`]).
 pub const LAUNCHER_EXE: &str = "AURIX Launcher.exe";
+/// AURIX 0.4.2: the game's program in a release folder's `bin` (the layer's `larp.exe`, under
+/// AURIX's name, so the window, the taskbar and the Task Manager say AURIX).
+pub const GAME_LAYER_EXE: &str = "aurix.exe";
+/// Its name up to 0.4.1, still found in a folder that was copied over by hand, and removed by
+/// [`crate::update::tidy`] once `aurix.exe` is beside it.
+pub const OLD_LAYER_EXE: &str = "larp.exe";
+
+/// Whether a process's file name is the game's, under either name.
+pub fn is_game_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(GAME_LAYER_EXE) || name.eq_ignore_ascii_case(OLD_LAYER_EXE)
+}
+
+/// The game's program in a release folder's `bin`: `aurix.exe`, else the `larp.exe` of 0.4.1.
+pub fn packaged_layer_exe(bin: &Path) -> Option<PathBuf> {
+    [GAME_LAYER_EXE, OLD_LAYER_EXE].iter().map(|n| bin.join(n)).find(|p| p.is_file())
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -25,7 +41,7 @@ pub fn wide_path(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// The layer: `larp.exe`, the folder its DLLs go to (`bin`), the replacement shaders of a
+/// The layer: `aurix.exe` (`larp.exe` in a build tree), the folder its DLLs go to (`bin`), the replacement shaders of a
 /// build tree, and the folder of its data, cache and logs.
 #[derive(Clone, Debug)]
 pub struct Layer {
@@ -40,7 +56,7 @@ pub struct Layer {
 pub struct Root {
     pub dir: PathBuf,
     pub layer: Option<Layer>,
-    /// A release folder (`bin\larp.exe` beside the launcher): updates are offered.
+    /// A release folder (`bin\aurix.exe` beside the launcher): updates are offered.
     pub packaged: bool,
     #[allow(dead_code)]
     pub version: String,
@@ -53,9 +69,8 @@ impl Root {
     }
 
     pub fn at(dir: &Path) -> Root {
-        let packaged_exe = dir.join("bin").join("larp.exe");
-        let (layer, packaged) = if packaged_exe.is_file() {
-            // AURIX 0.4.2: the replacement shaders built with this larp.exe, in a folder of their
+        let (layer, packaged) = if let Some(packaged_exe) = packaged_layer_exe(&dir.join("bin")) {
+            // AURIX 0.4.2: the replacement shaders built with this program, in a folder of their
             // own (`bin\shader-replace-aurix`): an update unpacked over an older one leaves the
             // older `bin\shader-replace` with files this build no longer has, which the layer
             // would read. Without it, the layer finds `bin\shader-replace` by itself.
@@ -173,7 +188,7 @@ pub fn folder_mb(dir: &Path) -> u64 {
     (walk(dir) + (1 << 19)) >> 20
 }
 
-/// Whether a process named `larp.exe` (the game) runs.
+/// Whether a process named `aurix.exe` or `larp.exe` (the game) runs.
 pub fn game_running() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -190,7 +205,7 @@ pub fn game_running() -> bool {
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("larp.exe") {
+            if is_game_name(&String::from_utf16_lossy(&entry.szExeFile[..len])) {
                 found = true;
                 break;
             }
@@ -201,7 +216,7 @@ pub fn game_running() -> bool {
     }
 }
 
-/// The process ids of the running `larp.exe` processes whose program is `exe` (this folder's
+/// The process ids of the running game processes (`aurix.exe`, `larp.exe`) whose program is `exe` (this folder's
 /// game): a session that did not close keeps its files open, and a second game started over it
 /// fails (the files in use).
 pub fn game_processes_of(exe: &Path) -> Vec<u32> {
@@ -223,7 +238,7 @@ pub fn game_processes_of(exe: &Path) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("larp.exe") {
+            if is_game_name(&String::from_utf16_lossy(&entry.szExeFile[..len])) {
                 let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
                 if !h.is_null() {
                     let mut buf = [0u16; 1024];
