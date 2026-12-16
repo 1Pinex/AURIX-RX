@@ -111,6 +111,10 @@ impl Settings {
             keyboard |= key == "keyboard";
             s.set(key, value.trim());
         }
+        // AURIX 0.4.3: MVFG, which the layer has no generator for, is FSR 2x (what it ran).
+        if s.get("frame_generation").starts_with("mvfg") {
+            s.set("frame_generation", "fsr 2x");
+        }
         // A file from before the keyboard's scheme was chosen: Darner's where its switch was on.
         if !keyboard && !text.trim().is_empty() {
             s.set("keyboard", if s.on("darner_mouse") { "darner" } else { "classic" });

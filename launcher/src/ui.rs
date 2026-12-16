@@ -763,9 +763,6 @@ impl App {
                 let mut v = vec![
                     ("off".to_owned(), t("v_off_f")),
                     ("fsr 2x".to_owned(), "FSR 2×".to_owned()),
-                    ("mvfg 2x".to_owned(), "MVFG 2×".to_owned()),
-                    ("mvfg 3x".to_owned(), "MVFG 3×".to_owned()),
-                    ("mvfg 4x".to_owned(), "MVFG 4×".to_owned()),
                 ];
                 if self.has_nvidia {
                     v.push(("dlss 2x".into(), "DLSS 2×".into()));
@@ -1971,7 +1968,7 @@ impl App {
         let _ = uses_fsr;
         self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", true);
         self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", true);
-        // Frame generation runs over AURIX's game native too (FSR's or MVFG).
+        // Frame generation runs over AURIX's game native too (FSR's or Intel XeSS's).
         let game_native = self.s.get("upscaler") == play::GAME_NATIVE;
         let _ = game_native;
         self.picker_card(ui, "frame_generation", "framegen", "framegen_note", true);

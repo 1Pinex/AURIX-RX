@@ -180,6 +180,9 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   título da janela, título do menu F10 e textos que citam o programa. Numa instalação, o
   `larp.exe` compilado vai como `bin\aurix.exe` (o launcher ainda aceita o `larp.exe` da 0.4.1 e o
   apaga depois de atualizar). O código, os créditos e a licença continuam os do LumeGX-RDNA1.
+- `patches/larp-xess-no-menu.patch`: no menu F10, a geração de quadros Intel XeSS (2x a 4x) em
+  Quadros e a versão do FSR em Upscaling, guardadas no arquivo do menu e lidas pelo launcher, que
+  mostra o mesmo que o F10.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova (`bin\aurix.exe`).
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com

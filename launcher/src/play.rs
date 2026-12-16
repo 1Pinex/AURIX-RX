@@ -80,10 +80,9 @@ fn frame_generation(file: &mut Values, choice: &str, layer: Option<&Layer>) {
         // upscaler's DLSS choice falls back to FSR.
         "dlss 2x" if !dlss_runs(layer) && has_fsr(layer) => ("fsr", "2x"),
         "dlss 2x" => ("dlss", "2x"),
-        "fsr 2x" => ("fsr", "2x"),
-        "mvfg 2x" => ("mvfg", "2x"),
-        "mvfg 3x" => ("mvfg", "3x"),
-        "mvfg 4x" => ("mvfg", "4x"),
+        // AURIX 0.4.3: MVFG, which the layer has no generator for (it ran FSR's, one frame),
+        // is FSR 2x by name.
+        "fsr 2x" | "mvfg 2x" | "mvfg 3x" | "mvfg 4x" => ("fsr", "2x"),
         _ => {
             file.push(("frame_generation", "off".into()));
             return;
@@ -136,7 +135,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     }
     if up == GAME_NATIVE {
         // DLSS asked with none given to the layer ([`environment`]): the title's own at 100%.
-        // Frame generation as chosen: FSR's and MVFG run beside any upscaler. FSR 2x showed a
+        // Frame generation as chosen: FSR's runs beside any upscaler. FSR 2x showed a
         // median of 31.5 pictures a second in AURIX's first run (11/12/2026), over FSR at
         // 1120x624; over the title's own at 100% it is still to be measured.
         file.push(("upscaler", "dlss".into()));
@@ -177,6 +176,12 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     // fix it in F10 (shown locked) and bring the launcher's value back at every start.
     let budget = s.get("stream_budget");
     menu.push(("stream_budget", if budget.parse::<u64>().is_ok() { budget.to_owned() } else { String::new() }));
+    // AURIX 0.4.3: Intel's frame generation and the FSR version go in the menu's file too (F10 >
+    // Frames and Upscaling), not as variables, which would fix them in F10. Kept at their
+    // default too, so F10's off reads back as off.
+    let xess = xess_factor(s.get("frame_generation")).filter(|_| has_xess(layer)).unwrap_or("0");
+    menu.push(("xess_fg", xess.to_owned()));
+    menu.push(("fsr_version", if s.get("fsr_version") == "3.1" { "3.1" } else { "newest" }.to_owned()));
     (file, menu)
 }
 
@@ -308,11 +313,24 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
     if let Some(v) = get(&file, "upscaler_sharpening").filter(|v| matches!(*v, "default" | "off" | "0.2" | "0.4" | "0.6" | "0.8" | "1")) {
         put(s, "sharpening", v.to_owned());
     }
-    match (get(&file, "frame_generation"), get(&file, "frame_generator")) {
-        (Some("off"), _) if !s.get("frame_generation").starts_with("xess") => put(s, "frame_generation", "off".to_owned()),
-        (Some(n @ ("2x" | "3x" | "4x")), Some(g @ ("fsr" | "dlss" | "mvfg"))) if g == "mvfg" || n == "2x" => {
-            put(s, "frame_generation", format!("{g} {n}"));
-        }
+    // AURIX 0.4.3: Intel's frame generation as F10 keeps it (the menu's file); with no line
+    // (a file from before), kept while the game's files say their own is off.
+    let xess_fg = get(&menu, "xess_fg");
+    match xess_fg {
+        Some(n @ ("2" | "3" | "4")) if has_xess(Some(layer)) => put(s, "frame_generation", format!("xess {n}x")),
+        _ => match (get(&file, "frame_generation"), get(&file, "frame_generator")) {
+            (Some("off"), _) if xess_fg.is_some() || !s.get("frame_generation").starts_with("xess") => {
+                put(s, "frame_generation", "off".to_owned())
+            }
+            // FSR makes one frame: 3x and 4x of FSR's are 2x.
+            (Some("2x" | "3x" | "4x"), Some("fsr")) => put(s, "frame_generation", "fsr 2x".to_owned()),
+            (Some("2x"), Some("dlss")) => put(s, "frame_generation", "dlss 2x".to_owned()),
+            _ => {}
+        },
+    }
+    match get(&menu, "fsr_version") {
+        Some("3.1") => put(s, "fsr_version", "3.1".to_owned()),
+        Some("newest") => put(s, "fsr_version", "newest".to_owned()),
         _ => {}
     }
     if let Some(v) = get(&file, "exposure") {
@@ -536,15 +554,17 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     }
     // Intel's frame generation is a swap chain of its own, asked for by variable; the game's
     // own frame generation stays off with it (`frame_generation`'s `_` arm).
-    if let Some(factor) = xess_factor(s.get("frame_generation"))
-        && has_xess(Some(layer))
-    {
-        set(&mut e, "LARP_XESS_FG", factor.into());
+    // AURIX 0.4.3: its folder always, so that F10 can turn it on; the multiplier and the FSR
+    // version from the menu's file ([`menu_choices`]), or as variables with no files written.
+    if has_xess(Some(layer)) {
         set(&mut e, "LARP_XESS_PATH", bin.join("xess").display().to_string());
+        if !files_written && let Some(factor) = xess_factor(s.get("frame_generation")) {
+            set(&mut e, "LARP_XESS_FG", factor.into());
+        }
     }
     if has_fsr(Some(layer)) {
         set(&mut e, "LARP_FSR_PATH", bin.join("fsr").display().to_string());
-        if s.get("fsr_version") == "3.1" {
+        if !files_written && s.get("fsr_version") == "3.1" {
             set(&mut e, "LARP_FSR_VERSION", "3".into());
         }
     }
@@ -799,13 +819,14 @@ mod tests {
         // AURIX's default is borderless; this test is about a window with its frame.
         s.set("window_mode", "windowed");
         s.set("upscaler", "dlss quality");
+        // An MVFG choice from before 0.4.3 is FSR 2x.
         s.set("frame_generation", "mvfg 3x");
         let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
         let get = |k: &str| file.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("upscaler"), Some("fsr"));
         assert_eq!(get("upscaler_mode"), Some("quality"));
-        assert_eq!(get("frame_generator"), Some("mvfg"));
-        assert_eq!(get("frame_generation"), Some("3x"));
+        assert_eq!(get("frame_generator"), Some("fsr"));
+        assert_eq!(get("frame_generation"), Some("2x"));
         let d2 = scratch("nofsr");
         let (file, menu) = menu_choices(&s, Some(&layer_in(&d2, false, false)));
         assert!(file.contains(&("upscaler", "off".into())));
@@ -1011,10 +1032,51 @@ mod tests {
         std::fs::create_dir_all(&xess).unwrap();
         std::fs::write(xess.join("libxess_fg.dll"), b"x").unwrap();
         std::fs::write(xess.join("libxell.dll"), b"x").unwrap();
-        let e = environment(&s, &layer_in(&d, true, false), true, "20260101-000000");
+        // Got, files written: its folder as a variable, the multiplier in the menu's file (F10
+        // changes it there), not as a variable, which would fix it in F10.
+        let layer = layer_in(&d, true, false);
+        let e = environment(&s, &layer, true, "20260101-000000");
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("LARP_XESS_FG"), Some("3"));
+        assert_eq!(get("LARP_XESS_FG"), None);
         assert_eq!(get("LARP_XESS_PATH"), Some(xess.display().to_string().as_str()));
+        let (_, menu) = menu_choices(&s, Some(&layer));
+        assert!(menu.contains(&("xess_fg", "3".to_owned())));
+        // No files written: the multiplier as a variable.
+        let e = environment(&s, &layer, false, "20260101-000000");
+        assert!(e.iter().any(|(n, v)| n == "LARP_XESS_FG" && v == "3"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn f10s_intel_frame_generation_and_fsr_version_read_back() {
+        let d = scratch("xess-sync");
+        let layer = layer_in(&d, true, false);
+        let xess = d.join("bin").join("xess");
+        std::fs::create_dir_all(&xess).unwrap();
+        std::fs::write(xess.join("libxess_fg.dll"), b"x").unwrap();
+        std::fs::write(xess.join("libxell.dll"), b"x").unwrap();
+        let game = d.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), r#"<Game><StoreId>x</StoreId><TitleId>7952987A</TitleId></Game>"#).unwrap();
+        let mut s = Settings::default();
+        s.set("game_dir", game.display().to_string());
+        s.set("frame_generation", "fsr 2x");
+        let data = layer.home.join("data").join("7952987A");
+        let (file, menu) = menu_choices(&s, Some(&layer));
+        assert!(menu.contains(&("xess_fg", "0".to_owned())) && menu.contains(&("fsr_version", "newest".to_owned())));
+        set_ini_values(&data.join("settings.ini"), &file).unwrap();
+        set_ini_values(&data.join("menu_style.ini"), &menu).unwrap();
+        assert!(sync_from_game(&mut s.clone(), Some(&layer)).is_empty());
+        // F10 turns Intel's on at 4x and picks FSR 3.1.
+        set_ini_values(&data.join("menu_style.ini"), &vec![("xess_fg", "4".into()), ("fsr_version", "3.1".into())]).unwrap();
+        sync_from_game(&mut s, Some(&layer));
+        assert_eq!(s.get("frame_generation"), "xess 4x");
+        assert_eq!(s.get("fsr_version"), "3.1");
+        // F10 turns it off, the game's own off too: off.
+        set_ini_values(&data.join("menu_style.ini"), &vec![("xess_fg", "0".into())]).unwrap();
+        set_ini_values(&data.join("settings.ini"), &vec![("frame_generation", "off".into())]).unwrap();
+        sync_from_game(&mut s, Some(&layer));
+        assert_eq!(s.get("frame_generation"), "off");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1123,8 +1185,13 @@ mod tests {
         assert_eq!(s.get("perf_panel"), "small");
         assert_eq!(s.get("prompts"), "xbox");
         assert!(changed.contains(&"upscaler") && !changed.contains(&"sharpening"));
-        // Intel's frame generation is not in the game's files: kept while they say off.
+        // Intel's frame generation with no line for it in the menu's file (a file from before
+        // 0.4.3): kept while the game's files say their own is off.
         s.set("frame_generation", "xess 2x");
+        let menu_file = data.join("menu_style.ini");
+        let text = std::fs::read_to_string(&menu_file).unwrap();
+        let kept: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("xess_fg")).collect();
+        std::fs::write(&menu_file, kept.join("\r\n")).unwrap();
         sync_from_game(&mut s, Some(&layer));
         assert_eq!(s.get("frame_generation"), "xess 2x");
         let _ = std::fs::remove_dir_all(&d);
