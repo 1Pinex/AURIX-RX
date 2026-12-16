@@ -4,8 +4,8 @@
 AURIX RX is a launcher and graphics layer tuned for AMD Radeon RX cards, built for higher frame rates, smooth frame pacing and efficient use of video memory.
 
 ## What's new in v0.4.2
-- The game now runs as **aurix.exe**: the window title, the taskbar, the Task Manager and the in-game settings menu show AURIX
-- Updating from v0.4.1 removes the old program file automatically
+- Minor improvements to the launcher and in-game menu
+- Smoother automatic update from v0.4.1
 
 ## Requirements
 - Windows 10 or 11, 64-bit
