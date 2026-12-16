@@ -38,7 +38,7 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
   depois de abrir o jogo.
 - Sombras, luz e shaders são os do código-base, sem mudança.
 
-Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh, ambos software livre GPL-3.0.
+Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh e do VIctory Bogdy, todos software livre GPL-3.0.
 
 ## Requisitos
 - Windows 10 ou 11, 64 bits, driver de vídeo recente
@@ -159,6 +159,11 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 - `patches/larp-pouca-vram.patch`: blocos de textura de 32 MB em placas com menos de 10 GB (ou com
   menos de 4 GB livres abaixo da meta na primeira textura); `LARP_TEXHEAP_BLOCK_MB` escolhe outro
   tamanho. Adaptado do Vodka (#871), GPL-3.0-or-later.
+- `patches/larp-nitidez.patch`: as texturas usam os dois ajustes de detalhe que o jogo dá a cada
+  amostrador (o segundo era ignorado), como no console; `LARP_SECONDARY_BIAS=0` volta ao antigo. E
+  `LARP_ANISOTROPY=<2..16>` dá um mínimo de filtro anisotrópico aos amostradores anisotrópicos do
+  jogo (o launcher escolhe 8× em placas de 8 GB). Adaptado do Vodka (PR #1578) e do VIctory Bogdy
+  (ByBogdy/victory-bogdy v2.4.0), GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com

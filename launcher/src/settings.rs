@@ -28,6 +28,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("frame_generation", "off"),
     ("texture_detail", "1 level down"),
     ("stream_budget", "default"),
+    // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game` is the title's own.
+    ("anisotropy", "8"),
     // AURIX: the world's load for an 8 GB card (VODKA's Performance). The layer's own is 100%.
     ("draw_scale", "80%"),
     ("crowd_density", "65%"),

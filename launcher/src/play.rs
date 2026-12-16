@@ -470,8 +470,17 @@ pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
 /// time, with shorter waits for a worker and fewer slow frames (run ds1, 11/12/2026, measured
 /// with `LARP_DSTORAGE_WORKERS_ALTERNATE`); VODKA runs 4 on PCs with 16 GB or less. A bigger
 /// processor keeps the layer's choice: nothing was measured there. `extra` still overrides it.
+///
+/// AURIX 0.4.2: 8 on 9 to 16 (a Ryzen 7 5700X's 16 threads took 16 workers), one per core, so
+/// a street's burst of reads no longer takes every processor from the title's threads. Not yet
+/// measured on such a processor; VIctory Bogdy keeps more than 2 on AMD after textures came late
+/// with 2, and 8 is well above that.
 fn storage_workers(logical: usize) -> Option<usize> {
-    (5..=8).contains(&logical).then_some(4)
+    match logical {
+        5..=8 => Some(4),
+        9..=16 => Some(8),
+        _ => None,
+    }
 }
 
 /// The environment `larp.exe` starts with, in order (a later name replaces an earlier one, the
@@ -578,6 +587,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     set(&mut e, "LARP_PIPELINE_BACKGROUND_THREADS", "2".into());
     if let Some(n) = storage_workers(std::thread::available_parallelism().map_or(0, |n| n.get())) {
         set(&mut e, "LARP_DSTORAGE_WORKERS", n.to_string());
+    }
+    // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game`: the title's own.
+    if matches!(s.get("anisotropy"), "4" | "8" | "16") {
+        set(&mut e, "LARP_ANISOTROPY", s.get("anisotropy").into());
     }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "LARP_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
@@ -974,7 +987,9 @@ mod tests {
         assert_eq!(storage_workers(5), Some(4));
         // As many as the layer's own, or more processors than were measured: the layer's choice.
         assert_eq!(storage_workers(4), None);
-        assert_eq!(storage_workers(12), None);
+        assert_eq!(storage_workers(12), Some(8));
+        assert_eq!(storage_workers(16), Some(8));
+        assert_eq!(storage_workers(24), None);
         assert_eq!(storage_workers(0), None);
     }
 

@@ -636,6 +636,7 @@ impl App {
                     "upscaler" => self.t("upscaler"),
                     "frame_rate" => self.t("rate"),
                     "stream_budget" => self.t("budget"),
+                    "anisotropy" => self.t("aniso"),
                     "draw_scale" => self.t("draw_scale"),
                     "crowd_density" => self.t("crowd"),
                     "traffic_density" => self.t("traffic"),
@@ -753,6 +754,7 @@ impl App {
             "perf_panel" => vec![("off".into(), t("off")), ("small".into(), t("v_perf_small")), ("on".into(), t("v_perf_medium"))],
             "texture_detail" => vec![("full".into(), t("v_full")), ("1 level down".into(), t("v_1down")), ("2 levels down".into(), t("v_2down"))],
             "stream_budget" => vec![("default".into(), t("v_default")), ("3000".into(), "3000 MB".into()), ("2500".into(), "2500 MB".into()), ("2000".into(), "2000 MB".into()), ("4000".into(), "4000 MB".into()), ("5000".into(), "5000 MB".into()), ("6000".into(), "6000 MB".into())],
+            "anisotropy" => vec![("game".into(), t("v_aniso_game")), ("4".into(), "4×".into()), ("8".into(), "8×".into()), ("16".into(), "16×".into())],
             "draw_scale" | "crowd_density" | "traffic_density" => {
                 let steps = if key == "draw_scale" { play::DRAW_SCALES } else { play::DENSITIES };
                 steps.iter().enumerate().map(|(n, v)| ((*v).to_owned(), if n == 0 { format!("{v} ({})", t("v_default")) } else { (*v).to_owned() })).collect()
@@ -1886,6 +1888,7 @@ impl App {
             ("frame_generation", "off"),
             ("texture_detail", "2 levels down"),
             ("stream_budget", "2000"),
+            ("anisotropy", "4"),
             ("draw_scale", "40%"),
             ("crowd_density", "25%"),
             ("traffic_density", "25%"),
@@ -1936,6 +1939,7 @@ impl App {
         head(ui, self.t("grp_memory"), false);
         self.picker_card(ui, "texture_detail", "texture", "texture_note", true);
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
+        self.picker_card(ui, "anisotropy", "aniso", "aniso_note", true);
         head(ui, self.t("grp_world"), false);
         self.picker_card(ui, "draw_scale", "draw_scale", "draw_scale_note", true);
         self.picker_card(ui, "crowd_density", "crowd", "crowd_note", true);

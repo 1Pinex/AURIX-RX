@@ -10,10 +10,14 @@
 
 **Placas com pouca memória de vídeo**
 - Abaixo de 10 GB, as texturas ficam em blocos de 32 MB em vez de 64 MB: sobra menos espaço vazio na placa
+- RX 5500 XT, RX 5300 e RX 400/500: a recomendação dá mundo mais leve, um passo a mais de FSR e filtro 4×, mesmo com 8 GB
+- Processadores de 9 a 16 threads (como o Ryzen 7 5700X): 8 tarefas de leitura de disco em vez de uma por thread, para sobrar processador para o jogo
 
 **Gráfico**
 - Placas de 8 GB: texturas 1 nível abaixo (eram 2), distância 80% (era 50%), pedestres e trânsito 65%, como o perfil Desempenho do Vodka
 - Se a placa encher, a camada baixa mais um nível de textura sozinha
+- Texturas com os dois ajustes de detalhe que o jogo pede, como no console (antes um era ignorado)
+- Novo **Filtro de textura** (4×, 8×, 16× ou o do jogo): chão e ruas mais nítidos vistos de lado. 8× por padrão
 - Quem estava com a configuração de fábrica da 0.4.0 passa para a nova sozinho, uma vez. Quem mudou esses valores mantém os seus
 
 **Launcher**
@@ -35,4 +39,4 @@ Sombras, luz e shaders continuam os mesmos.
 
 ---
 Projeto em desenvolvimento. Testou em outra placa? Abra uma issue com a placa, o processador e o FPS do F9.
-Código aberto (GPL-3.0), baseado no LumeGX-RDNA1 e com partes do Vodka.
+Código aberto (GPL-3.0), baseado no LumeGX-RDNA1 e com partes do Vodka e do VIctory Bogdy.
