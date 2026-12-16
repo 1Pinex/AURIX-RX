@@ -16,7 +16,7 @@
 - Mapa, menu de pausa e carregar jogo mais rápidos (a tela preta e cinza antes de abrir), como no Vodka:
   - a memória que o jogo devolve fica pronta para o próximo uso (até 512 MB), em vez de ir ao Windows e voltar zerada
   - o que o jogo já descompactou fica guardado na RAM (até 512 MB com 32 GB), e abrir o mapa de novo não refaz o trabalho
-  - processadores de 9 a 16 threads voltam a ler o disco com uma tarefa por thread, como o Vodka faz em PCs com mais de 16 GB de RAM
+  - processadores de 9 a 16 threads (como o Ryzen 7 5700X): 8 tarefas de leitura de disco na rua, como no teste da 0.4.1, e uma por thread quando o jogo pede muito de uma vez (mapa, menu, carregar jogo), como no Vodka
 
 **Placas com pouca memória de vídeo**
 - Abaixo de 10 GB, as texturas ficam em blocos de 32 MB em vez de 64 MB: sobra menos espaço vazio na placa

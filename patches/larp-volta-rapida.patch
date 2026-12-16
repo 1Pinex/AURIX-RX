@@ -339,7 +339,7 @@ index 596bf11..cc74e9d 100644
      /// out: the counts at +0 and +1, the chunks' `{source, destination,
      /// size}` from +16.
 diff --git a/crates/larp-hle/src/modules/dstorage.rs b/crates/larp-hle/src/modules/dstorage.rs
-index 98c55f4..f87775c 100644
+index 98c55f4..e9d0b4a 100644
 --- a/crates/larp-hle/src/modules/dstorage.rs
 +++ b/crates/larp-hle/src/modules/dstorage.rs
 @@ -35,6 +35,7 @@ use larp_formats::bcpack::{self, Tables};
@@ -376,7 +376,71 @@ index 98c55f4..f87775c 100644
      }
  
      /// A handle of its own for one read: a returned one, else `file`
-@@ -1103,6 +1115,28 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+@@ -564,6 +576,13 @@ fn scheduler() -> Option<&'static Scheduler> {
+             })
+             .count();
+         tracing::debug!(workers = started, "dstorage: workers");
++        if let Some(steady) = steady_workers().filter(|&n| n < started) {
++            tracing::info!(
++                workers = started,
++                steady,
++                "dstorage: the workers past the steady ones take reads only in a burst (AURIX, LARP_DSTORAGE_STEADY)"
++            );
++        }
+         #[cfg(feature = "diagnostics")]
+         larp_gpu::on_report(stats::report);
+     });
+@@ -610,6 +629,14 @@ fn work(scheduler: &'static Scheduler, index: usize) {
+                 .map_or_else(|e| e.into_inner().0, |(lanes, _)| lanes);
+             continue;
+         }
++        // A worker past the steady ones waits for a burst (AURIX).
++        if steady_workers().is_some_and(|steady| index >= steady && !lanes.burst(steady)) {
++            lanes = scheduler
++                .work
++                .wait_timeout(lanes, std::time::Duration::from_millis(50))
++                .map_or_else(|e| e.into_inner().0, |(lanes, _)| lanes);
++            continue;
++        }
+         let Some(mut job) = lanes.start() else {
+             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+             continue;
+@@ -641,7 +668,34 @@ fn work(scheduler: &'static Scheduler, index: usize) {
+     }
+ }
+ 
++// The steady workers (AURIX). On a processor of 16 threads the layer runs 16
++// workers, which in a street's steady streaming take processors the title's
++// own threads want; with 8 the map, the pause menu and a loaded save waited
++// longer on their burst of reads (one per thread is what VODKA runs on a PC
++// with more than 16 GB of RAM). `LARP_DSTORAGE_STEADY=<n>`: the first `n`
++// workers always take reads, the rest only while more than twice `n` reads
++// wait for a worker (a burst), looking again at each wake or within 50 ms.
++// Unset: every worker always takes reads, as before.
++
++/// The steady workers asked for (`LARP_DSTORAGE_STEADY`).
++fn steady_workers() -> Option<usize> {
++    static STEADY: OnceLock<Option<usize>> = OnceLock::new();
++    *STEADY.get_or_init(|| {
++        std::env::var("LARP_DSTORAGE_STEADY").ok().and_then(|s| s.trim().parse::<usize>().ok()).map(|n| n.max(1))
++    })
++}
++
++/// Whether `waiting` reads waiting for a worker are a burst for `steady` workers.
++fn is_burst(waiting: usize, steady: usize) -> bool {
++    waiting > 2 * steady
++}
++
+ impl Lanes {
++    /// Whether the reads waiting for a worker are a burst ([`is_burst`]).
++    fn burst(&self, steady: usize) -> bool {
++        is_burst(self.lanes.values().map(|l| l.reads.len()).sum(), steady)
++    }
++
+     /// Starts the next read of the class with the least virtual time, from
+     /// its lane that has started the fewest bytes, if the staging buffer
+     /// has room for it (or nothing else holds any).
+@@ -1103,6 +1157,28 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
          })?;
          return Ok(Served::Stored);
      }
@@ -405,7 +469,7 @@ index 98c55f4..f87775c 100644
      let source = unpacked_source(request, bc)?;
      let mut kept = None;
      stats::timed(Phase::Write, || {
-@@ -1126,6 +1160,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+@@ -1126,6 +1202,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
      Ok(Served::Decoded)
  }
  
@@ -423,7 +487,22 @@ index 98c55f4..f87775c 100644
  /// The store's name for a request's file (none for a memory source).
  fn file_id(request: &Request) -> Option<&store::FileId> {
      if request.options & MEMORY_SOURCE != 0 {
-@@ -1389,6 +1434,7 @@ mod queue_tests {
+@@ -1362,6 +1449,14 @@ pub(crate) fn module() -> HleModule {
+ 
+ #[cfg(test)]
+ mod queue_tests {
++    #[test]
++    fn the_workers_past_the_steady_ones_wait_for_a_burst() {
++        assert!(!super::is_burst(16, 8));
++        assert!(super::is_burst(17, 8));
++        assert!(!super::is_burst(0, 1));
++        assert!(super::is_burst(3, 1));
++    }
++
+     use super::*;
+ 
+     /// The queue's table has spare slots past the 2020 ones, each its own
+@@ -1389,6 +1484,7 @@ mod queue_tests {
              readers: Mutex::new(Vec::new()),
              no_readers: AtomicBool::new(false),
              id: None,
@@ -431,7 +510,7 @@ index 98c55f4..f87775c 100644
          };
          let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
          let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
-@@ -1469,6 +1515,7 @@ mod queue_tests {
+@@ -1469,6 +1565,7 @@ mod queue_tests {
              readers: Mutex::new(Vec::new()),
              no_readers: AtomicBool::new(false),
              id: None,
