@@ -1,7 +1,7 @@
 //! AURIX RX's own updates, from the GitHub releases of the repository named in `update.txt`
 //! (one line, `owner/name`) beside the launcher. Without that file nothing is checked.
 //!
-//! A release carries `AURIX-RX-update.zip`: the launcher, `bin\larp.exe` and what ships with
+//! A release carries `AURIX-RX-update.zip`: the launcher, `bin\aurix.exe` and what ships with
 //! them, never the player's `launcher.ini`, saves or the game's settings. Installing renames the
 //! running launcher to `.old` (Windows lets a running exe be renamed, not written), unpacks the
 //! zip over the folder and starts the new launcher; the `.old` is removed at its next start.
@@ -121,6 +121,14 @@ pub fn tidy(root: &Root) {
         for leftover in ["launcher.ps1", "install-deps.ps1", "install-deps.cmd"] {
             let _ = std::fs::remove_file(root.dir.join(leftover));
         }
+        // 0.4.2: the game is `bin\aurix.exe`; the `larp.exe` an older version left beside it
+        // goes (not while it runs: Windows keeps a running program's file).
+        let bin = root.dir.join("bin");
+        if bin.join(crate::paths::GAME_LAYER_EXE).is_file() {
+            for old in [crate::paths::OLD_LAYER_EXE, "larp.pdb"] {
+                let _ = std::fs::remove_file(bin.join(old));
+            }
+        }
     }
 }
 
@@ -147,5 +155,30 @@ mod tests {
         assert_eq!(repo(&d).as_deref(), Some("some-one/AURIX-RX"));
         std::fs::write(d.join("update.txt"), "bad repo name/x").unwrap();
         assert_eq!(repo(&d), None);
+    }
+
+    #[test]
+    fn an_update_from_0_4_1_runs_aurix_exe_and_drops_larp_exe() {
+        let d = std::env::temp_dir().join(format!("aurix-rename-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::fs::write(d.join(LAUNCHER_EXE), b"launcher").unwrap();
+        // 0.4.1's folder: only larp.exe, still the game.
+        std::fs::write(d.join("bin").join("larp.exe"), b"old").unwrap();
+        let root = Root::at(&d);
+        assert!(root.packaged);
+        assert!(root.layer.as_ref().unwrap().exe.ends_with("larp.exe"));
+        tidy(&root);
+        assert!(d.join("bin").join("larp.exe").is_file(), "kept while it is the only game");
+        // The update put aurix.exe beside it: aurix.exe is the game, larp.exe goes.
+        std::fs::write(d.join("bin").join("aurix.exe"), b"new").unwrap();
+        let root = Root::at(&d);
+        assert!(root.layer.as_ref().unwrap().exe.ends_with("aurix.exe"));
+        tidy(&root);
+        assert!(!d.join("bin").join("larp.exe").exists());
+        assert!(d.join("bin").join("aurix.exe").is_file());
+        assert!(crate::paths::is_game_name("AURIX.EXE") && crate::paths::is_game_name("larp.exe"));
+        assert!(!crate::paths::is_game_name("AURIX Launcher.exe"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -1,4 +1,4 @@
-# Monta uma versão de teste do AURIX (launcher + larp.exe + shaders) a partir do código-base
+# Monta uma versão de teste do AURIX (launcher + aurix.exe + shaders) a partir do código-base
 # LumeGX-RDNA1 (main de 15/12/2026, com o rdna1-speed) com os patches deste repositório. O resultado sai como
 # artefato da execução (Actions > a execução > Artifacts), não como release.
 name: Build de teste
@@ -80,7 +80,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force teste\bin | Out-Null
-          Copy-Item base\target\release\larp.exe teste\bin\larp.exe
+          Copy-Item base\target\release\larp.exe teste\bin\aurix.exe
           # Os shaders de substituição compilados com este larp.exe, numa pasta só deles: o
           # launcher usa esta no lugar da bin\shader-replace antiga.
           if (-not (Test-Path base\target\shader-replace)) { throw "o build não deixou target\shader-replace" }
@@ -92,7 +92,7 @@ jobs:
           AURIX RX - versão de teste ($sha), não é release.
           Copie por cima da sua pasta do AURIX (faça uma cópia da pasta antes):
             AURIX Launcher.exe            -> na pasta principal
-            bin\larp.exe                  -> na pasta bin
+            bin\aurix.exe                 -> na pasta bin (o launcher apaga o larp.exe antigo)
             bin\shader-replace-aurix      -> na pasta bin (pasta nova)
           Para voltar, use a cópia da pasta.
           "@
