@@ -14,8 +14,13 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
 > Nenhum arquivo do jogo vem neste projeto. Você precisa da sua própria cópia.
 
 ## O que o AURIX traz
-- **Ajuste por placa:** o launcher lê a placa e a RAM e sugere a configuração que cabe nelas,
-  com a memória de vídeo em cerca de 6 GB numa placa de 8 GB e menos em placas menores.
+- **Ajuste por placa:** o launcher lê a placa e a RAM e sugere a configuração que cabe nelas.
+- **Streaming elástico:** quando o jogo pede mais memória de streaming de uma vez (abrir ou fechar
+  o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao do
+  jogo. Ruas carregam inteiras e o mapa abre e fecha sem ficar esperando. Se o jogo for recusado
+  muitas vezes seguidas, ele cede a vez para as tarefas que liberam memória, em vez de girar em vão.
+- **Menos memória perdida em placas pequenas:** abaixo de 10 GB, as texturas ficam em blocos de
+  32 MB em vez de 64 MB, o que sobra menos espaço vazio na placa.
 - **Texturas mais rápidas:** a descompressão das texturas usa AVX2 no processador, de 2,5 a 3,4
   vezes mais rápida, e volta sozinha ao caminho antigo em processador sem AVX2.
 - **Envio leve para a placa:** cópias que já chegam em ordem vão direto, e a memória de envio
@@ -24,6 +29,8 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
   podem bater e deixa vários núcleos lerem os descritores guardados ao mesmo tempo.
 - **Compilação otimizada:** o motor é compilado como um programa só (LTO completo).
 - **Painel F9 em três toques:** só FPS, painel completo ou escondido.
+- **Atualizar pelo aviso:** clique no aviso de versão nova no canto e depois em **Atualizar e
+  reiniciar**.
 - **Menu F10 e painel F9 nas cores do AURIX:** fundo escuro, vermelho do AURIX como destaque,
   barra vermelha na opção escolhida e linha vermelha sob o título.
 - **Botões que trocam na hora:** com os ícones em Automático, os botões na tela mudam para
@@ -31,7 +38,7 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
   depois de abrir o jogo.
 - Sombras, luz e shaders são os do código-base, sem mudança.
 
-Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh, ambos software livre GPL-3.0.
+Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh e do VIctory Bogdy, todos software livre GPL-3.0.
 
 ## Requisitos
 - Windows 10 ou 11, 64 bits, driver de vídeo recente
@@ -62,8 +69,9 @@ Feche programas de papel de parede animado e o navegador com vídeo antes de jog
 memória de vídeo que faz falta numa placa de 8 GB.
 
 ## Atualizações
-O launcher procura uma versão nova ao abrir. Quando houver, aparece **Atualizar para vX.Y.Z** na
-página Jogo: ele baixa, instala por cima da pasta e abre de novo. Suas configurações, saves e o
+O launcher procura uma versão nova ao abrir. Quando houver, o aviso no canto mostra **vX.Y.Z
+disponível · clique para atualizar**: clique nele e em **Atualizar e reiniciar**. Ele baixa,
+instala por cima da pasta e abre de novo. Suas configurações, saves e o
 cache de shaders ficam como estão.
 
 ## Configuração AURIX (padrão)
@@ -71,27 +79,32 @@ cache de shaders ficam como estão.
 |---|---|
 | Resolução | 1920x1080, tela cheia sem bordas |
 | Upscaler | FSR Qualidade, nitidez 0,6 |
-| Texturas | 2 níveis abaixo (cabe nos 8 GB) |
-| Distância, pedestres e trânsito | 50% cada (a partir da v0.3.1 o launcher já aplica) |
+| Texturas | 1 nível abaixo (a camada baixa mais um sozinha se a placa encher) |
+| Streaming | padrão do jogo, elástico |
+| Distância | 80% |
+| Pedestres e trânsito | 65% cada |
 | Geração de quadros | desligada (na RX 5700 XT ela tira FPS real) |
 | Luz de interiores | ligada (sem ray tracing os interiores ficariam escuros) |
 
-Resultado medido na RX 5700 XT + Ryzen 7 5700X: **17 a 25 FPS reais na cidade**, sem estouro de
-memória de vídeo numa partida de 49 minutos.
+Na v0.4.0 (streaming em 2000 MB, texturas 2 níveis abaixo, distância 50%) a RX 5700 XT + Ryzen 7
+5700X fez **17 a 25 FPS reais na cidade** com uns 6 GB de memória de vídeo, mas com ruas carregando
+aos poucos e o mapa lento. A v0.4.1 volta o streaming ao do jogo e a distância perto da do Vodka;
+quem estava com a configuração de fábrica da 0.4.0 passa para a nova sozinho, uma vez. Quem mudou
+algum desses valores mantém os seus.
 
 ## Ajuste automático por placa
 Na primeira abertura, e no botão **Configurações recomendadas** da página Jogo, o launcher lê a
 placa, a tela e a RAM e propõe as opções. A ideia é o jogo ocupar no máximo uns 3/4 da memória
-de vídeo (uns 6 GB numa placa de 8 GB). **Restaurar padrão** volta para essa mesma configuração.
+de vídeo. **Restaurar padrão** volta para a configuração de 8 GB.
 
 | Memória da placa | Texturas | Streaming | Distância / pedestres / trânsito |
 |---|---|---|---|
-| 9 GB ou mais | completas | padrão da camada | 50% / 50% / 50% |
-| 7 a 9 GB (8 GB) | 2 níveis abaixo | 2000 MB | 50% / 50% / 50% |
-| 5 a 7 GB (6 GB) | 2 níveis abaixo | 2000 MB | 40% / 25% / 25% |
-| menos de 5 GB (4 GB) | 2 níveis abaixo | 2000 MB | 30% / 25% / 25% |
+| 9 GB ou mais | completas | padrão do jogo, elástico | 100% / 75% / 75% |
+| 7 a 9 GB (8 GB) | 1 nível abaixo | padrão do jogo, elástico | 80% / 65% / 65% |
+| 5 a 7 GB (6 GB) | 2 níveis abaixo | 2500 MB | 60% / 40% / 40% |
+| menos de 5 GB (4 GB) | 2 níveis abaixo | 2000 MB | 40% / 25% / 25% |
 
-Com menos de 24 GB de RAM, a distância fica em no máximo 40% e pedestres e trânsito em 25%.
+Com menos de 24 GB de RAM, a distância fica em no máximo 60% e pedestres e trânsito em 40%.
 Placas sem mesh shaders (RX 5000, Vega, GTX) não usam o modo nativo: no máximo FSR Qualidade.
 Só a linha de 8 GB foi medida (RX 5700 XT); as outras ainda precisam de teste.
 
@@ -114,9 +127,12 @@ processador e na memória de vídeo.
 
 ## Compilar (para quem quer mexer)
 O AURIX RX é uma versão modificada de uma camada de compatibilidade de código aberto
-(LumeGX-RDNA1, versão `1.0.8-beta.2`).
+(LumeGX-RDNA1, a `main` depois do PR #45, commit `e9e35c8`).
 - `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
   adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
+  O painel de desempenho do launcher (`launcher/src/perf.rs`: FPS medido no `logs\play.log`,
+  FPS estimado e uso de memória de vídeo com "Ajustar para caber") segue a ideia do medidor de
+  memória de vídeo do Vodka (skuza-oss, `budget.ts`), GPL-3.0-or-later.
 - `patches/larp-f9-overlay.patch`: o painel do F9 em três estados.
 - `patches/larp-bcpack-avx2.patch`: descompressão das texturas (BCPack) com AVX2, de 2,5 a 3,4
   vezes mais rápida no processador, com volta automática ao caminho antigo em CPU sem AVX2.
@@ -137,10 +153,34 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 - `patches/larp-botoes-ao-vivo.patch`: os ícones dos botões trocam na hora pelo último aparelho
   usado (teclado e mouse, controle PlayStation ou Xbox). Adaptado do Vodka (skuza-oss, 0.4.6),
   GPL-3.0-or-later.
+- `patches/larp-orcamento-elastico.patch`: o orçamento de streaming do jogo cresce em passos de
+  32 MB enquanto ele é recusado e a placa tem espaço abaixo da meta, e volta ao do jogo depois de
+  300 quadros calmos ou com a placa cheia. Só com o orçamento do próprio jogo (sem
+  `--stream-budget`); `LARP_STREAM_ELASTIC=0` desliga. Depois de 16 recusas seguidas sem nada
+  liberado, cada nova recusa cede a vez da thread (larpcity #6659). Adaptado do Vodka (LarpCity PR
+  #5691), GPL-3.0-or-later.
+- `patches/larp-pouca-vram.patch`: blocos de textura de 32 MB em placas com menos de 10 GB (ou com
+  menos de 4 GB livres abaixo da meta na primeira textura); `LARP_TEXHEAP_BLOCK_MB` escolhe outro
+  tamanho. Adaptado do Vodka (#871), GPL-3.0-or-later.
+- `patches/larp-nitidez.patch`: as texturas usam os dois ajustes de detalhe que o jogo dá a cada
+  amostrador (o segundo era ignorado), como no console; `LARP_SECONDARY_BIAS=0` volta ao antigo. E
+  `LARP_ANISOTROPY=<2..16>` dá um mínimo de filtro anisotrópico aos amostradores anisotrópicos do
+  jogo (o launcher escolhe 8× em placas de 8 GB). Adaptado do Vodka (PR #1578) e do VIctory Bogdy
+  (ByBogdy/victory-bogdy v2.4.0), GPL-3.0-or-later.
+- `patches/larp-volta-rapida.patch`: mapa, menu de pausa e carregar jogo mais rápidos. Os blocos
+  zlib já descompactados ficam na RAM para o mesmo pedido (até 512 MB com 32 GB;
+  `LARP_INFLATE_CACHE_MB`). Com `LARP_ARENA_KEEP=<MB>` (desligado por padrão: com ele, partes do
+  mundo piscaram em movimento numa RX 5700 XT), a memória de streaming devolvida fica reservada
+  para o próximo pedido do mesmo tamanho.
+  Com `LARP_DSTORAGE_STEADY=<n>`, só as `n` primeiras tarefas de leitura pegam pedidos sempre; as
+  outras entram quando mais de 2×`n` pedidos esperam (o launcher põe 8 em processadores de 9 a 16
+  threads). Adaptado do Vodka (skuza-oss: warm pool do larpcity #6758 e `inflate_cache`),
+  GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
-Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
-`cargo build --release --locked -p larp`.
+Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
+`cargo build --release --locked -p larp`. O build também compila os shaders de substituição em
+`target\shader-replace`; numa instalação, eles vão para `bin\shader-replace-aurix`.
 
 ## Licença
 GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).

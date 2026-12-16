@@ -114,7 +114,7 @@ fn exposure(value: &str) -> String {
 
 /// The layer's steps for the draw distance and for the pedestrians and traffic (`settings.rs` of
 /// `larp-game`), AURIX's own first: the one taken for a value not among them.
-pub const DRAW_SCALES: &[&str] = &["50%", "20%", "30%", "40%", "60%", "70%", "80%", "90%", "100%", "125%", "150%"];
+pub const DRAW_SCALES: &[&str] = &["60%", "20%", "30%", "40%", "50%", "70%", "80%", "90%", "100%", "125%", "150%"];
 pub const DENSITIES: &[&str] = &["50%", "0%", "10%", "25%", "40%", "65%", "75%", "85%", "100%", "125%", "150%"];
 /// The world's load: the keys, the same here and in the game's `settings.ini`, and their steps.
 pub const WORLD: &[(&str, &[&str])] = &[("draw_scale", DRAW_SCALES), ("crowd_density", DENSITIES), ("traffic_density", DENSITIES)];
@@ -424,6 +424,27 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The world's and the streaming's lines of the game's files as `s` chooses them, written now
+/// (not at PLAY), for AURIX 0.4.1's factory choices ([`Settings::adopt_aurix_041`]): the files
+/// hold 0.4.0's from the last PLAY, which [`sync_from_game`] would take back as F10's. Whether
+/// nothing is left that would (a file not there holds nothing).
+///
+/// [`Settings::adopt_aurix_041`]: crate::settings::Settings::adopt_aurix_041
+pub fn write_world(s: &Settings, layer: Option<&Layer>) -> bool {
+    let Some(layer) = layer else { return true };
+    let Some(id) = crate::paths::title_id(s.get("game_dir")) else { return true };
+    let data = layer.home.join("data").join(id);
+    let (file, menu) = menu_choices(s, Some(layer));
+    let keys = ["texture_detail", "draw_scale", "crowd_density", "traffic_density"];
+    let world: Values = file.into_iter().filter(|(k, _)| keys.contains(k)).collect();
+    let budget: Values = menu.into_iter().filter(|(k, _)| *k == "stream_budget").collect();
+    let write = |name: &str, values: &Values| {
+        let path = data.join(name);
+        !path.is_file() || set_ini_values(&path, values).is_ok()
+    };
+    write("settings.ini", &world) & write("menu_style.ini", &budget)
+}
+
 /// The upscaler's lines of the game's `settings.ini` as `s` chooses them, written now (not at
 /// PLAY). For AURIX's adoption of the LumeGX launcher's preset ([`Settings::adopt_lumegx_preset`]):
 /// that launcher left `upscaler = fsr` there, which [`sync_from_game`] would take back as a
@@ -449,8 +470,36 @@ pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
 /// time, with shorter waits for a worker and fewer slow frames (run ds1, 11/12/2026, measured
 /// with `LARP_DSTORAGE_WORKERS_ALTERNATE`); VODKA runs 4 on PCs with 16 GB or less. A bigger
 /// processor keeps the layer's choice: nothing was measured there. `extra` still overrides it.
+///
+/// AURIX 0.4.1: 9 to 16 threads keep the layer's one worker per thread again, as VODKA has it on
+/// a PC with more than 16 GB of RAM. Eight there (a Ryzen 7 5700X's 16 threads) left the map, the
+/// pause menu and a loaded save waiting longer on their burst of reads than in VODKA.
 fn storage_workers(logical: usize) -> Option<usize> {
-    (5..=8).contains(&logical).then_some(4)
+    match logical {
+        5..=8 => Some(4),
+        _ => None,
+    }
+}
+
+/// AURIX 0.4.1: the storage workers that always take reads (`LARP_DSTORAGE_STEADY`) on a PC with
+/// `logical` processors; the rest join only in a burst of reads (the map, the pause menu, a
+/// loaded save). 8 on 9 to 16 threads: the street streams as with the 8 workers of the 0.4.1
+/// test, whose FPS was good on a Ryzen 7 5700X, and a burst gets every thread as in VODKA.
+fn steady_workers(logical: usize) -> Option<usize> {
+    match logical {
+        9..=16 => Some(8),
+        _ => None,
+    }
+}
+
+/// AURIX 0.4.2: the ambient fill's floor and its occlusion's power for a choice of
+/// `interior_light`: `game` leaves the layer's own (0.1 and 2).
+pub fn interior_light(choice: &str) -> Option<(&'static str, &'static str)> {
+    match choice {
+        "soft" => Some(("0.15", "1.5")),
+        "bright" => Some(("0.25", "1.25")),
+        _ => None,
+    }
 }
 
 /// The environment `larp.exe` starts with, in order (a later name replaces an earlier one, the
@@ -555,15 +604,37 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     // the menu waits for every one of them.
     set(&mut e, "LARP_PIPELINE_HOLD", if s.on("pipelines_all") { "all" } else { "drawn" }.into());
     set(&mut e, "LARP_PIPELINE_BACKGROUND_THREADS", "2".into());
-    if let Some(n) = storage_workers(std::thread::available_parallelism().map_or(0, |n| n.get())) {
+    let logical = std::thread::available_parallelism().map_or(0, |n| n.get());
+    if let Some(n) = storage_workers(logical) {
         set(&mut e, "LARP_DSTORAGE_WORKERS", n.to_string());
+    }
+    if let Some(n) = steady_workers(logical) {
+        set(&mut e, "LARP_DSTORAGE_STEADY", n.to_string());
+    }
+    // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game`: the title's own.
+    if matches!(s.get("anisotropy"), "4" | "8" | "16") {
+        set(&mut e, "LARP_ANISOTROPY", s.get("anisotropy").into());
     }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "LARP_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
-    // Mesh records gathered into batches (`LARP_MESH_RECORDS_BATCH`; 32 is the layer's own).
-    if matches!(s.get("mesh_batch"), "64" | "128") {
+    // Mesh records gathered into batches (`LARP_MESH_RECORDS_BATCH`). AURIX 0.4.2: the layer's
+    // own is 128 now (about 1.5 to 2.5 more frames a second in the heaviest streets of an RX
+    // 5700 XT), so 32 and 64 are asked for by name too.
+    if matches!(s.get("mesh_batch"), "32" | "64" | "128") {
         set(&mut e, "LARP_MESH_RECORDS_BATCH", s.get("mesh_batch").into());
+    }
+    // AURIX 0.4.2, cards without mesh shaders (`play-rx5700xt.cmd`'s own): the records whose
+    // pixel program reads barycentrics take them from the vertex shader, with no geometry stage
+    // (about 0.7 ms less mesh drawing a frame on an RX 5700 XT).
+    set(&mut e, "LARP_RECORDS_CORNER_WEIGHTS", "1".into());
+    // AURIX 0.4.2: the indoor light at night (`interior_light`): the least light the ambient fill
+    // gives a room with no lamp on (`LARP_AMBIENT_FLOOR`, the layer's own 0.1), and how dark its
+    // corners and creases get (`LARP_AMBIENT_AO`, the layer's own 2: the dark rims along walls
+    // and under objects). Only on cards without ray tracing; the layer reads neither elsewhere.
+    if let Some((floor, ao)) = interior_light(s.get("interior_light")) {
+        set(&mut e, "LARP_AMBIENT_FLOOR", floor.into());
+        set(&mut e, "LARP_AMBIENT_AO", ao.into());
     }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
@@ -703,7 +774,7 @@ mod tests {
         let mut s = Settings::default();
         let (file, _) = menu_choices(&s, None);
         for &(key, steps) in WORLD {
-            assert!(file.contains(&(key, "50%".to_owned())), "{key}");
+            assert!(file.contains(&(key, steps[0].to_owned())), "{key}");
             assert!(steps.contains(&s.get(key)));
         }
         s.set("crowd_density", "25%");
@@ -954,7 +1025,33 @@ mod tests {
         // As many as the layer's own, or more processors than were measured: the layer's choice.
         assert_eq!(storage_workers(4), None);
         assert_eq!(storage_workers(12), None);
+        assert_eq!(storage_workers(16), None);
+        assert_eq!(storage_workers(24), None);
         assert_eq!(storage_workers(0), None);
+        assert_eq!(steady_workers(16), Some(8));
+        assert_eq!(steady_workers(12), Some(8));
+        assert_eq!(steady_workers(8), None);
+        assert_eq!(steady_workers(24), None);
+    }
+
+    #[test]
+    fn the_042_defaults_reach_the_layer() {
+        let d = scratch("env042");
+        let mut s = Settings::default();
+        s.set("game_dir", "D:\\G");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get(&e, "LARP_MESH_RECORDS_BATCH").as_deref(), Some("128"));
+        assert_eq!(get(&e, "LARP_RECORDS_CORNER_WEIGHTS").as_deref(), Some("1"));
+        assert_eq!(get(&e, "LARP_AMBIENT_FLOOR").as_deref(), Some("0.15"));
+        assert_eq!(get(&e, "LARP_AMBIENT_AO").as_deref(), Some("1.5"));
+        // The layer's own light, and 32 asked for by name (the layer's own is 128 now).
+        s.set("interior_light", "game");
+        s.set("mesh_batch", "32");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(get(&e, "LARP_AMBIENT_FLOOR").is_none() && get(&e, "LARP_AMBIENT_AO").is_none());
+        assert_eq!(get(&e, "LARP_MESH_RECORDS_BATCH").as_deref(), Some("32"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -13,6 +13,9 @@ param(
     [Parameter(Mandatory)] [string]$Launcher,
     [Parameter(Mandatory)] [string]$Larp,
     [Parameter(Mandatory)] [string]$Base,
+    # Os shaders de substituição compilados com este larp.exe (target\shader-replace do build):
+    # vão para bin\shader-replace-aurix, que o launcher prefere. Sem ele, os da camada.
+    [string]$Shaders = "",
     [string]$Saida = (Join-Path $PSScriptRoot "..\dist")
 )
 $ErrorActionPreference = "Stop"
@@ -32,7 +35,11 @@ foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
     $f = Join-Path $Base "bin\$d"; if (Test-Path $f) { Copy-Item $f (Join-Path $Pasta "bin") }
 }
 $f = Join-Path $Base "vcruntime140.dll"; if (Test-Path $f) { Copy-Item $f $Pasta }
-Copy-Item -Recurse (Join-Path $Base "bin\shader-replace") (Join-Path $Pasta "bin\shader-replace")
+if ($Shaders) {
+    Copy-Item -Recurse $Shaders (Join-Path $Pasta "bin\shader-replace-aurix")
+} else {
+    Copy-Item -Recurse (Join-Path $Base "bin\shader-replace") (Join-Path $Pasta "bin\shader-replace")
+}
 foreach ($a in "VERSION", "controls.example.ini") {
     $f = Join-Path $Base $a; if (Test-Path $f) { Copy-Item $f $Pasta }
 }

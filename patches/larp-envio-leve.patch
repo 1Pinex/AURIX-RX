@@ -20,7 +20,7 @@ index e1cdb66..7a8f0ec 100644
      FEED.lock().unwrap_or_else(|e| e.into_inner())
  }
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 1bda88f..d04e1aa 100644
+index 76e02a2..631c7e9 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -730,6 +730,10 @@ fn sweep() {
@@ -34,7 +34,7 @@ index 1bda88f..d04e1aa 100644
  }
  
  /// The number of the last submission finished (waited for, or landed).
-@@ -7084,56 +7088,27 @@ impl Host {
+@@ -7155,56 +7159,27 @@ impl Host {
              return;
          }
          let opt = crate::perf_flags::opt_copy_batch();
@@ -108,7 +108,7 @@ index 1bda88f..d04e1aa 100644
              let Some((lease, list)) = self.copy_list() else {
                  fail(format_args!("no list for the copy queue"));
              };
-@@ -7155,11 +7130,11 @@ impl Host {
+@@ -7226,11 +7201,11 @@ impl Host {
                  // enhanced barrier orders overlapping runs on a COPY queue.
                  let sent = unsafe {
                      crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -122,7 +122,7 @@ index 1bda88f..d04e1aa 100644
                          }
                          list.Close()?;
                          self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-@@ -7182,7 +7157,7 @@ impl Host {
+@@ -7253,7 +7228,7 @@ impl Host {
              // Reuse the already-open base list for the first fallback run.
              first_list = Some((lease, list));
          }
@@ -131,7 +131,7 @@ index 1bda88f..d04e1aa 100644
              let Some((lease, list)) = first_list.take().or_else(|| self.copy_list()) else {
                  fail(format_args!("no list for the copy queue"));
              };
-@@ -7191,7 +7166,7 @@ impl Host {
+@@ -7262,7 +7237,7 @@ impl Host {
              // caller keeps them until this one has).
              let sent = unsafe {
                  crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -140,14 +140,15 @@ index 1bda88f..d04e1aa 100644
                      list.Close()?;
                      self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                      Ok(())
-@@ -13189,6 +13164,7 @@ impl Plots {
+@@ -13391,6 +13366,8 @@ impl Plots {
      }
  }
  
 +mod copy_stream;
- mod window;
- 
++
  /// The frame rate, shown in the window's caption every second and logged
+ /// every few seconds.
+ struct Meter {
 diff --git a/crates/larp-gpu/src/host/copy_stream.rs b/crates/larp-gpu/src/host/copy_stream.rs
 new file mode 100644
 index 0000000..8aada3c
@@ -431,10 +432,10 @@ index 0000000..8aada3c
 +    }
 +}
 diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
-index 0f9c036..99b376c 100644
+index 9692d9a..28fc102 100644
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
-@@ -3835,6 +3835,16 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
+@@ -3836,6 +3836,16 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
      sends: Vec::new(),
      staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
  });
