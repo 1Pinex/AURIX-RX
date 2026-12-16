@@ -481,6 +481,17 @@ fn storage_workers(logical: usize) -> Option<usize> {
     }
 }
 
+/// AURIX 0.4.1: the storage workers that always take reads (`LARP_DSTORAGE_STEADY`) on a PC with
+/// `logical` processors; the rest join only in a burst of reads (the map, the pause menu, a
+/// loaded save). 8 on 9 to 16 threads: the street streams as with the 8 workers of the 0.4.1
+/// test, whose FPS was good on a Ryzen 7 5700X, and a burst gets every thread as in VODKA.
+fn steady_workers(logical: usize) -> Option<usize> {
+    match logical {
+        9..=16 => Some(8),
+        _ => None,
+    }
+}
+
 /// AURIX 0.4.2: the ambient fill's floor and its occlusion's power for a choice of
 /// `interior_light`: `game` leaves the layer's own (0.1 and 2).
 pub fn interior_light(choice: &str) -> Option<(&'static str, &'static str)> {
@@ -593,8 +604,12 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     // the menu waits for every one of them.
     set(&mut e, "LARP_PIPELINE_HOLD", if s.on("pipelines_all") { "all" } else { "drawn" }.into());
     set(&mut e, "LARP_PIPELINE_BACKGROUND_THREADS", "2".into());
-    if let Some(n) = storage_workers(std::thread::available_parallelism().map_or(0, |n| n.get())) {
+    let logical = std::thread::available_parallelism().map_or(0, |n| n.get());
+    if let Some(n) = storage_workers(logical) {
         set(&mut e, "LARP_DSTORAGE_WORKERS", n.to_string());
+    }
+    if let Some(n) = steady_workers(logical) {
+        set(&mut e, "LARP_DSTORAGE_STEADY", n.to_string());
     }
     // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game`: the title's own.
     if matches!(s.get("anisotropy"), "4" | "8" | "16") {
@@ -1013,6 +1028,10 @@ mod tests {
         assert_eq!(storage_workers(16), None);
         assert_eq!(storage_workers(24), None);
         assert_eq!(storage_workers(0), None);
+        assert_eq!(steady_workers(16), Some(8));
+        assert_eq!(steady_workers(12), Some(8));
+        assert_eq!(steady_workers(8), None);
+        assert_eq!(steady_workers(24), None);
     }
 
     #[test]

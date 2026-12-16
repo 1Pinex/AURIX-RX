@@ -171,7 +171,10 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   de streaming devolvida fica reservada para o próximo pedido do mesmo tamanho (até 512 MB, menos
   com pouca memória livre no Windows; `LARP_ARENA_KEEP` em MB, 0 desliga), e os blocos zlib já
   descompactados ficam na RAM para o mesmo pedido (até 512 MB com 32 GB; `LARP_INFLATE_CACHE_MB`).
-  Adaptado do Vodka (skuza-oss: warm pool do larpcity #6758 e `inflate_cache`), GPL-3.0-or-later.
+  Com `LARP_DSTORAGE_STEADY=<n>`, só as `n` primeiras tarefas de leitura pegam pedidos sempre; as
+  outras entram quando mais de 2×`n` pedidos esperam (o launcher põe 8 em processadores de 9 a 16
+  threads). Adaptado do Vodka (skuza-oss: warm pool do larpcity #6758 e `inflate_cache`),
+  GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
