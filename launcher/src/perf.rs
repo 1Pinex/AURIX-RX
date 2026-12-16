@@ -1,0 +1,588 @@
+//! AURIX RX's performance panel: the frame rate measured in the layer's log (`logs\play.log`,
+//! the last session, or live while the game runs), an estimate of the frame rate for the
+//! settings picked, and how much of the card's video memory they need.
+//!
+//! The video-memory fit (pieces against 88% of the card's memory, "tight" within 0.55 GB,
+//! trimming the settings until they fit) follows the idea of Vodka's launcher (skuza-oss/vodka,
+//! `budget.ts` and `vram-fit.ts`, GPL-3.0-or-later), with AURIX's own costs for its textures,
+//! streaming budget, world and upscalers. The estimates are rough: the frame rate one is
+//! calibrated by the player's own last session when there is one.
+
+use crate::settings::Settings;
+
+/// One session's frame rate, read from the layer's log.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measure {
+    /// Frames over time, without the first half minute (loading, shaders being made).
+    pub fps: f64,
+    /// The "1% low": 1000 over the 99th percentile of the times between presents, the median
+    /// over the five-second windows.
+    pub low: Option<f64>,
+    /// How long it was measured over.
+    pub seconds: f64,
+    /// The last window's frame rate and time per frame (live).
+    pub last: Option<f64>,
+    pub last_ms: Option<f64>,
+    /// The last windows' frame rates, oldest first (at most [`RECENT`]).
+    pub recent: Vec<f32>,
+}
+
+/// How many windows the live line keeps (five seconds each: five minutes).
+pub const RECENT: usize = 60;
+/// The first seconds left out of a session's average.
+pub const WARMUP_S: f64 = 30.0;
+
+/// The line without the terminal's colour codes (`ESC [ ... m`).
+fn plain(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\u{1b}') {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.into()
+}
+
+/// The number right after `key` in `line`, up to a space or a comma.
+fn number_after(line: &str, key: &str) -> Option<f64> {
+    let at = line.find(key)? + key.len();
+    let rest = &line[at..];
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// The frame line's window: (frames, milliseconds, fps, ms per frame).
+fn frame_window(line: &str) -> Option<(f64, f64, f64, f64)> {
+    let head = line.find(" fps, ")?;
+    let fps: f64 = line[..head].rsplit(|c: char| c.is_whitespace()).next()?.parse().ok()?;
+    let ms = number_after(line, " fps, ")?;
+    if !line[head..].contains("ms/frame") {
+        return None;
+    }
+    let frames = number_after(line, "fps window ")?;
+    let span = number_after(line, " frames in ")?;
+    (frames > 0.0 && span > 0.0 && fps.is_finite()).then_some((frames, span, fps, ms))
+}
+
+/// The 99th percentile of the times between presents, in milliseconds.
+fn present_p99(line: &str) -> Option<f64> {
+    if !line.contains("times between presents over ") {
+        return None;
+    }
+    number_after(line, "99th ").filter(|v| *v > 0.0)
+}
+
+/// A session's frame rate from the log's text; `warmup` seconds left out of the average.
+pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
+    let (mut frames, mut ms_total, mut elapsed) = (0.0f64, 0.0f64, 0.0f64);
+    let mut lows = Vec::new();
+    let mut m = Measure::default();
+    let mut seen = false;
+    for raw in text.lines() {
+        let line = plain(raw);
+        if let Some((n, span, fps, ms)) = frame_window(&line) {
+            seen = true;
+            elapsed += span / 1e3;
+            m.last = Some(fps);
+            m.last_ms = Some(ms);
+            m.recent.push(fps as f32);
+            if m.recent.len() > RECENT {
+                m.recent.remove(0);
+            }
+            if elapsed > warmup {
+                frames += n;
+                ms_total += span;
+            }
+        } else if let Some(p99) = present_p99(&line)
+            && elapsed > warmup
+        {
+            lows.push(1e3 / p99);
+        }
+    }
+    if !seen {
+        return None;
+    }
+    if ms_total > 0.0 {
+        m.fps = frames / (ms_total / 1e3);
+        m.seconds = ms_total / 1e3;
+    } else {
+        // A short session: everything there is.
+        m.fps = m.last.unwrap_or(0.0);
+        m.seconds = elapsed;
+    }
+    if !lows.is_empty() {
+        lows.sort_by(f64::total_cmp);
+        m.low = Some(lows[lows.len() / 2]);
+    }
+    Some(m)
+}
+
+/// The session's measure from the log file's last `keep` bytes.
+pub fn read_log(path: &std::path::Path, warmup: f64, keep: u64) -> Option<Measure> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > keep {
+        f.seek(SeekFrom::Start(len - keep)).ok()?;
+    }
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    parse(&String::from_utf8_lossy(&bytes), warmup)
+}
+
+/// The last session's measure as kept in `launcher.ini` (`perf_last`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Last {
+    pub fps: f64,
+    pub low: Option<f64>,
+    pub minutes: f64,
+    /// [`cost`] of the settings it was played with.
+    pub cost: f64,
+    pub gpu: String,
+    /// When the log was written (seconds since 1970), so that one log is read once.
+    pub stamp: u64,
+}
+
+impl Last {
+    pub fn to_text(&self) -> String {
+        let low = self.low.map_or(String::new(), |l| format!("{l:.1}"));
+        format!("fps={:.1};low={low};min={:.0};cost={:.3};stamp={};gpu={}", self.fps, self.minutes, self.cost, self.stamp, self.gpu.replace(';', ","))
+    }
+
+    pub fn from_text(text: &str) -> Option<Last> {
+        let mut l = Last::default();
+        for piece in text.split(';') {
+            let Some((k, v)) = piece.split_once('=') else { continue };
+            match k.trim() {
+                "fps" => l.fps = v.parse().ok()?,
+                "low" => l.low = v.parse().ok(),
+                "min" => l.minutes = v.parse().unwrap_or(0.0),
+                "cost" => l.cost = v.parse().ok()?,
+                "stamp" => l.stamp = v.parse().unwrap_or(0),
+                "gpu" => l.gpu = v.trim().to_owned(),
+                _ => {}
+            }
+        }
+        (l.fps > 0.0 && l.cost > 0.0).then_some(l)
+    }
+}
+
+/// The resolution the game draws at: the picked one, or the screen's.
+pub fn output_size(s: &Settings, screen: (u32, u32)) -> (u32, u32) {
+    s.get("resolution")
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
+        .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
+        .unwrap_or(if screen.0 > 0 && screen.1 > 0 { screen } else { (1920, 1080) })
+}
+
+/// The share of the output's width and height the game renders at before upscaling.
+pub fn render_scale(upscaler: &str) -> f64 {
+    match upscaler.rsplit(' ').next().unwrap_or("") {
+        "quality" => 1.0 / 1.5,
+        "balanced" => 1.0 / 1.7,
+        "performance" => 0.5,
+        _ => 1.0,
+    }
+}
+
+fn percent(s: &Settings, key: &str, default: f64) -> f64 {
+    s.get(key).trim_end_matches('%').trim().parse::<f64>().map_or(default, |v| v / 100.0)
+}
+
+/// Frame generation's multiplier (1 when off).
+pub fn framegen_mult(s: &Settings) -> f64 {
+    let v = s.get("frame_generation");
+    if v == "off" || v.is_empty() {
+        return 1.0;
+    }
+    v.rsplit(' ').next().and_then(|m| m.trim_end_matches('x').parse::<f64>().ok()).unwrap_or(1.0)
+}
+
+/// How long a frame takes with these settings, relative to AURIX's own defaults at 1080p on the
+/// same PC (1.0). Rough weights: most of the GPU's time grows with the pixels drawn, the world's
+/// distance and density weigh on both the GPU and the processor.
+pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f64 {
+    let (w, h) = output_size(s, screen);
+    let scale = render_scale(s.get("upscaler"));
+    let pixels = f64::from(w) * f64::from(h) * scale * scale / 2_073_600.0;
+    let mut c = 0.45 + 0.55 * pixels;
+    let up = s.get("upscaler");
+    if up.starts_with("fsr ") {
+        c += 0.03;
+    } else if up.starts_with("dlss ") {
+        c += if nvidia { 0.03 } else { 0.10 };
+    }
+    if s.get("console") == "series-x" {
+        c *= 1.12;
+    }
+    let draw = percent(s, "draw_scale", 0.6);
+    c *= 0.82 + 0.3 * draw;
+    let density = (percent(s, "crowd_density", 0.5) + percent(s, "traffic_density", 0.5)) / 2.0;
+    c *= 0.9 + 0.2 * density;
+    c *= match s.get("mesh_batch") {
+        "64" => 1.04,
+        "32" => 1.08,
+        _ => 1.0,
+    };
+    c *= match s.get("texture_detail") {
+        "full" => 1.03,
+        "2 levels down" => 0.98,
+        _ => 1.0,
+    };
+    if threads > 0 && threads < 8 {
+        c *= 1.2;
+    } else if threads > 0 && threads < 12 {
+        c *= 1.08;
+    }
+    c
+}
+
+/// The card's speed against an RX 5700 XT (1.0) in this game under the layer; `None` for a card
+/// not known. Rough, from public benchmarks of these cards; an estimate is calibrated by the
+/// player's own session as soon as there is one.
+pub fn gpu_speed(name: &str) -> Option<f64> {
+    let n = name.to_ascii_lowercase();
+    const TABLE: &[(&str, f64)] = &[
+        ("7900 xtx", 2.4),
+        ("7900 xt", 2.1),
+        ("7900 gre", 1.8),
+        ("7800 xt", 1.7),
+        ("7700 xt", 1.45),
+        ("7600 xt", 1.1),
+        ("7600", 1.05),
+        ("6950 xt", 2.0),
+        ("6900 xt", 1.9),
+        ("6800 xt", 1.8),
+        ("6800", 1.6),
+        ("6750 xt", 1.35),
+        ("6700 xt", 1.3),
+        ("6700", 1.15),
+        ("6650 xt", 1.1),
+        ("6600 xt", 1.05),
+        ("6600", 0.92),
+        ("6500 xt", 0.45),
+        ("5700 xt", 1.0),
+        ("5700", 0.9),
+        ("5600 xt", 0.82),
+        ("5600", 0.75),
+        ("5500 xt", 0.58),
+        ("5500", 0.5),
+        ("vega 64", 0.72),
+        ("vega 56", 0.65),
+        ("590", 0.55),
+        ("580", 0.5),
+        ("570", 0.44),
+        ("4090", 3.0),
+        ("4080", 2.4),
+        ("4070 ti", 1.9),
+        ("4070", 1.6),
+        ("4060 ti", 1.25),
+        ("4060", 1.1),
+        ("3090", 2.0),
+        ("3080", 1.8),
+        ("3070", 1.4),
+        ("3060 ti", 1.25),
+        ("3060", 1.0),
+        ("3050", 0.7),
+        ("2080", 1.25),
+        ("2070", 1.0),
+        ("2060", 0.85),
+        ("1660 super", 0.65),
+        ("1660 ti", 0.65),
+        ("1660", 0.58),
+        ("1650", 0.42),
+        ("1080 ti", 1.05),
+        ("1080", 0.85),
+        ("1070", 0.7),
+        ("a770", 1.05),
+        ("a750", 0.95),
+        ("b580", 1.15),
+    ];
+    TABLE.iter().find(|(k, _)| n.contains(k)).map(|&(_, v)| v)
+}
+
+/// The frame rate of an RX 5700 XT with AURIX's defaults at 1080p (cost 1.0), outside, from
+/// the reports so far. Only a starting point: a played session replaces it.
+const REF_FPS: f64 = 24.0;
+
+/// The frame rate expected with these settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estimate {
+    /// The game's own frames per second, a range.
+    pub lo: f64,
+    pub hi: f64,
+    /// Frame generation's multiplier on what reaches the screen (1 when off).
+    pub mult: f64,
+    /// From the player's last session on this card (true) or from the card's model.
+    pub calibrated: bool,
+    /// The game's frame-rate limit that cuts the range (`frame_rate`), if it does.
+    pub capped: Option<f64>,
+}
+
+impl Estimate {
+    /// What reaches the screen, with frame generation (a little of the game's frames goes to it).
+    pub fn shown(&self) -> (f64, f64) {
+        if self.mult > 1.0 { (self.lo * 0.92 * self.mult, self.hi * 0.92 * self.mult) } else { (self.lo, self.hi) }
+    }
+
+    /// The middle of the game's range.
+    pub fn mid(&self) -> f64 {
+        (self.lo + self.hi) / 2.0
+    }
+}
+
+/// The frame rate expected with these settings on this card: from the player's last session on
+/// it when there is one (its frame rate times the change in cost), else from the card's model.
+pub fn estimate(s: &Settings, gpu: &str, vram_gb: f64, screen: (u32, u32), threads: usize, last: Option<&Last>) -> Option<Estimate> {
+    let nvidia = gpu.to_ascii_lowercase().contains("nvidia") || gpu.contains("GeForce");
+    let mut now = cost(s, screen, threads, nvidia);
+    let fit = vram_fit(s, vram_gb, screen);
+    if fit.verdict == Verdict::Over {
+        // Textures spilled into the PC's memory: slower, and uneven.
+        now *= 1.3;
+    }
+    let (point, calibrated) = match last.filter(|l| !gpu.is_empty() && l.gpu == gpu && l.minutes >= 1.0) {
+        Some(l) => (l.fps * l.cost / now, true),
+        None => (REF_FPS * gpu_speed(gpu)? / now, false),
+    };
+    let spread = if calibrated { 0.08 } else { 0.14 };
+    let (mut lo, mut hi) = (point * (1.0 - spread), point * (1.0 + spread));
+    let cap: f64 = s.get("frame_rate").parse().unwrap_or(0.0);
+    let mut capped = None;
+    if cap > 0.0 && hi > cap {
+        hi = cap;
+        lo = lo.min(cap);
+        capped = Some(cap);
+    }
+    Some(Estimate { lo, hi, mult: framegen_mult(s), calibrated, capped })
+}
+
+/// Where the settings stand against the card's video memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Fits,
+    Tight,
+    Over,
+    /// The card's memory is not known yet.
+    Unknown,
+}
+
+/// The video memory the settings need, piece by piece (text key, GB).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    pub pieces: Vec<(&'static str, f64)>,
+    pub total: f64,
+    /// 88% of the card's memory: what the game can count on.
+    pub budget: f64,
+    pub vram: f64,
+    pub verdict: Verdict,
+}
+
+/// Within this much of the budget is tight (Vodka's margin).
+const TIGHT_GB: f64 = 0.55;
+
+/// The output's own cost above 1080p (Vodka's: up to 0.5 GB at 1440p, then 0.6 GB per 4.6 MP).
+fn output_cost(w: u32, h: u32) -> f64 {
+    let px = f64::from(w) * f64::from(h);
+    if px <= 3_686_400.0 { (px - 2_073_600.0).max(0.0) * 0.5 / 1_612_800.0 } else { 0.5 + (px - 3_686_400.0) * 0.6 / 4_608_000.0 }
+}
+
+/// The settings' video memory, piece by piece, against 88% of `vram_gb`.
+pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
+    let mut pieces = Vec::new();
+    pieces.push(("fit_game", if s.get("console") == "series-x" { 2.05 } else { 1.85 }));
+    let detail: f64 = match s.get("texture_detail") {
+        "full" => 3.2,
+        "2 levels down" => 1.0,
+        _ => 1.8,
+    };
+    let textures = s.get("stream_budget").parse::<f64>().map_or(detail, |mb| detail.min(mb / 1024.0));
+    pieces.push(("fit_textures", textures));
+    let (w, h) = output_size(s, screen);
+    let scale = render_scale(s.get("upscaler"));
+    let render = 0.3 * f64::from(w) * f64::from(h) * scale * scale / 2_073_600.0;
+    pieces.push(("fit_screen", render + output_cost(w, h)));
+    let world = 0.5 * percent(s, "draw_scale", 0.6) + 0.2 * (percent(s, "crowd_density", 0.5) + percent(s, "traffic_density", 0.5)) / 2.0;
+    pieces.push(("fit_world", world));
+    pieces.push(("fit_layer", 0.45));
+    let up = s.get("upscaler");
+    let upscaler = if up.starts_with("fsr ") {
+        0.1
+    } else if up.starts_with("dlss ") {
+        0.2
+    } else {
+        0.0
+    };
+    if upscaler > 0.0 {
+        pieces.push(("fit_upscaler", upscaler));
+    }
+    let fg = match framegen_mult(s) as u32 {
+        2 => 0.45,
+        3 => 0.6,
+        4 => 0.75,
+        _ => 0.0,
+    };
+    if fg > 0.0 {
+        pieces.push(("fit_framegen", fg));
+    }
+    let total: f64 = pieces.iter().map(|p| p.1).sum();
+    let budget = vram_gb * 0.88;
+    let verdict = if vram_gb <= 0.0 {
+        Verdict::Unknown
+    } else if total >= budget {
+        Verdict::Over
+    } else if total + TIGHT_GB >= budget {
+        Verdict::Tight
+    } else {
+        Verdict::Fits
+    };
+    Fit { pieces, total, budget, vram: vram_gb, verdict }
+}
+
+/// The changes, in order, that bring settings over the card's memory back inside it: frame
+/// generation off, lighter textures, Series S, a shorter distance, then FSR's quality mode.
+/// Each as (key, new value, old value); none when it already fits.
+pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Vec<(&'static str, String, String)> {
+    let mut t = s.clone();
+    let mut out = Vec::new();
+    type Step = (&'static str, fn(&str) -> Option<&'static str>);
+    let steps: [Step; 7] = [
+        ("frame_generation", |v| (v != "off").then_some("off")),
+        ("texture_detail", |v| match v {
+            "full" => Some("1 level down"),
+            "1 level down" => Some("2 levels down"),
+            _ => None,
+        }),
+        ("texture_detail", |v| (v == "1 level down").then_some("2 levels down")),
+        ("console", |v| (v == "series-x").then_some("series-s")),
+        ("draw_scale", |v| match v {
+            "100%" | "80%" | "75%" => Some("60%"),
+            "60%" => Some("50%"),
+            _ => None,
+        }),
+        ("stream_budget", |v| (v == "default").then_some("2000")),
+        ("upscaler", |v| matches!(v, "game native" | "game taa" | "fsr native").then_some("fsr quality")),
+    ];
+    for (key, next) in steps {
+        if vram_fit(&t, vram_gb, screen).verdict != Verdict::Over {
+            break;
+        }
+        let old = t.get(key).to_owned();
+        if let Some(new) = next(&old) {
+            t.set(key, new);
+            match out.iter_mut().find(|(k, _, _): &&mut (&str, String, String)| *k == key) {
+                Some(entry) => entry.1 = new.to_owned(),
+                None => out.push((key, new.to_owned(), old)),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOG: &str = "\
+2026-12-16T12:00:05Z  INFO larp_gpu::host: times between presents over 120 frames: shortest 30.1 ms, median 41.0, 95th percentile 55.0, 99th 70.0, longest 90.0; change from one to the next: median 2.0 ms, 95th percentile 9.0, largest 20.0
+2026-12-16T12:00:05Z  INFO larp_gpu::host: 24.0 fps, 41.7 ms/frame (5.0 ms preparing: copies 1.0 ms 2.0 MB; 30.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 3000 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 120 frames in 5000.000 ms
+\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m larp_gpu::host: times between presents over 150 frames: shortest 25.0 ms, median 33.0, 95th percentile 40.0, 99th 50.0, longest 60.0; change
+\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m larp_gpu::host: 30.0 fps, 33.3 ms/frame (x), 1 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 150 frames in 5000.000 ms
+";
+
+    #[test]
+    fn the_logs_windows_give_the_sessions_frame_rate() {
+        let all = parse(LOG, 0.0).unwrap();
+        assert!((all.fps - 27.0).abs() < 1e-9, "{}", all.fps);
+        assert_eq!(all.last, Some(30.0));
+        assert_eq!(all.recent, vec![24.0, 30.0]);
+        assert!((all.seconds - 10.0).abs() < 1e-9);
+        // The two lows: 1000/70 and 1000/50; the median of two is the upper one.
+        assert!((all.low.unwrap() - 20.0).abs() < 1e-9);
+        // The first five seconds left out.
+        let warm = parse(LOG, 5.0).unwrap();
+        assert!((warm.fps - 30.0).abs() < 1e-9);
+        assert!(parse("nothing here", 0.0).is_none());
+    }
+
+    #[test]
+    fn the_last_session_keeps_in_one_line() {
+        let l = Last { fps: 24.25, low: Some(17.0), minutes: 42.0, cost: 1.0, gpu: "AMD Radeon RX 5700 XT".into(), stamp: 7 };
+        let back = Last::from_text(&l.to_text()).unwrap();
+        assert!((back.fps - 24.3).abs() < 0.01 || (back.fps - 24.2).abs() < 0.01);
+        assert_eq!(back.gpu, l.gpu);
+        assert_eq!(back.stamp, 7);
+        assert!(Last::from_text("").is_none());
+    }
+
+    #[test]
+    fn the_defaults_cost_one_and_fit_an_eight_gb_card() {
+        let s = Settings::default();
+        let c = cost(&s, (1920, 1080), 16, false);
+        assert!((c - 1.0).abs() < 1e-9, "{c}");
+        let fit = vram_fit(&s, 8.0, (1920, 1080));
+        assert_eq!(fit.verdict, Verdict::Fits, "{fit:?}");
+        let e = estimate(&s, "AMD Radeon RX 5700 XT", 8.0, (1920, 1080), 16, None).unwrap();
+        assert!(e.lo < REF_FPS && e.hi > REF_FPS && !e.calibrated);
+        assert!(estimate(&s, "Some Unknown Card", 8.0, (1920, 1080), 16, None).is_none());
+    }
+
+    #[test]
+    fn a_session_on_the_same_card_calibrates_the_estimate() {
+        let mut s = Settings::default();
+        let last = Last { fps: 30.0, low: None, minutes: 10.0, cost: 1.0, gpu: "RX 5700 XT".into(), stamp: 0 };
+        let e = estimate(&s, "RX 5700 XT", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
+        assert!(e.calibrated && (e.mid() - 30.0).abs() < 1e-9);
+        // FSR performance: fewer pixels, more frames.
+        s.set("upscaler", "fsr performance");
+        let faster = estimate(&s, "RX 5700 XT", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
+        assert!(faster.mid() > 30.0);
+        // Frame generation doubles what reaches the screen, less its own cost.
+        s.set("frame_generation", "fsr 2x");
+        let fg = estimate(&s, "RX 5700 XT", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
+        assert_eq!(fg.mult, 2.0);
+        assert!(fg.shown().0 > fg.lo * 1.8);
+        // Another card's session is not this one's.
+        assert!(!estimate(&s, "RX 5600 XT", 6.0, (1920, 1080), 16, Some(&last)).unwrap().calibrated);
+    }
+
+    #[test]
+    fn the_frame_rate_limit_cuts_the_range() {
+        let mut s = Settings::default();
+        s.set("frame_rate", "30");
+        let last = Last { fps: 40.0, low: None, minutes: 10.0, cost: 1.0, gpu: "X".into(), stamp: 0 };
+        let e = estimate(&s, "X", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
+        assert_eq!(e.hi, 30.0);
+        assert_eq!(e.capped, Some(30.0));
+    }
+
+    #[test]
+    fn heavy_settings_on_a_small_card_are_trimmed_until_they_fit() {
+        let mut s = Settings::default();
+        s.set("texture_detail", "full");
+        s.set("frame_generation", "fsr 2x");
+        s.set("console", "series-x");
+        let fit = vram_fit(&s, 6.0, (1920, 1080));
+        assert_eq!(fit.verdict, Verdict::Over, "{fit:?}");
+        let trims = trim_to_fit(&s, 6.0, (1920, 1080));
+        assert_eq!(trims[0], ("frame_generation", "off".to_owned(), "fsr 2x".to_owned()));
+        let mut t = s.clone();
+        for (k, v, _) in &trims {
+            t.set(k, v.as_str());
+        }
+        assert_ne!(vram_fit(&t, 6.0, (1920, 1080)).verdict, Verdict::Over);
+        // Already fitting: nothing to trim.
+        assert!(trim_to_fit(&Settings::default(), 8.0, (1920, 1080)).is_empty());
+    }
+}

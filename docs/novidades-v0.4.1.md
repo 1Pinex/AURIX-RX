@@ -29,6 +29,14 @@
 - Quem estava com a configuração de fábrica da versão anterior passa para a nova sozinho, uma vez. Quem mudou esses valores mantém os seus
 
 **Launcher**
+- Novo **painel de desempenho** na tela inicial e em Qualidade, como o do Vodka:
+  - **FPS estimado** para as configurações escolhidas, que muda na hora quando você mexe em algo. Depois da primeira partida de mais de um minuto, ele passa a se basear no FPS que a sua placa fez de verdade
+  - **Última sessão**: a média de FPS, o 1% mais baixo e quanto tempo você jogou, lidos do registro do jogo
+  - **Ao vivo**: com o launcher aberto durante o jogo, o FPS e o tempo por quadro a cada 5 segundos, com um gráfico dos últimos minutos
+  - **Memória de vídeo**: quanto as configurações ocupam, parte por parte, contra o que a placa tem. Se passar do limite, **Ajustar para caber** alivia as opções mais pesadas, e **Desfazer** volta como estava
+- Em Qualidade, a linha embaixo das predefinições explica a que está escolhida
+- O destaque na tela inicial mostra a sua placa e a memória dela, em vez de um nome fixo
+- O brilho do botão JOGAR ficou vermelho (estava verde)
 - Atualizar pelo aviso: clique em "vX.Y.Z disponível" no canto e depois em **Atualizar e reiniciar**. Ele baixa, instala e abre de novo sozinho
 
 ## Requisitos

@@ -19,7 +19,7 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{deps, play, services};
+use crate::{deps, perf, play, services};
 
 /// The palette: a graphite frame, a page a step lighter, an AMD-red accent.
 mod ui_colors {
@@ -45,7 +45,7 @@ mod ui_colors {
     pub const NOTE: Color32 = Color32::from_rgb(136, 136, 147);
     pub const SUBTLE: Color32 = Color32::from_rgb(104, 104, 115);
     pub const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
-    /// The accent: jade green (PLAY, switches on, the preset picked, the marks).
+    /// The accent: AMD red (PLAY, switches on, the preset picked, the marks).
     pub const ACCENT: Color32 = Color32::from_rgb(237, 28, 46);
     pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 64, 80);
     pub const ACCENT_DOWN: Color32 = Color32::from_rgb(196, 18, 34);
@@ -313,6 +313,12 @@ pub struct App {
     /// The window of a newer AURIX RX (opened from the version card, the home page or
     /// Tools): "Update and restart", then the download's progress.
     upd_open: bool,
+    /// The frame rate read from the layer's log while the game runs (every two seconds).
+    live: Option<perf::Measure>,
+    /// "Trim to fit" applied: each key and the value it had, for Undo.
+    trim_undo: Option<Vec<(&'static str, String)>>,
+    /// The processor's logical cores (the estimate's processor weight).
+    threads: usize,
 }
 
 impl App {
@@ -374,6 +380,9 @@ impl App {
             share_rx: None,
             shot: None,
             upd_open: false,
+            live: None,
+            trim_undo: None,
+            threads: std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
             root,
         }
     }
@@ -958,7 +967,9 @@ impl App {
         if self.game_checked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
             self.game_checked = Some(std::time::Instant::now());
             let running = paths::game_running();
+            self.live = if running { self.root.layer.as_ref().and_then(|l| perf::read_log(&l.home.join("logs").join("play.log"), 0.0, 256 << 10)) } else { None };
             if self.game_was_running && !running {
+                self.take_last_session();
                 play::sync_from_game(&mut self.s, self.root.layer.as_ref());
                 // The game was the LumeGX launcher's run: its file's upscaler is that launcher's.
                 if self.adopt_unwritten {
@@ -982,6 +993,9 @@ impl App {
         {
             self.hw = Some(hw);
             self.hw_rx = None;
+            if !paths::game_running() {
+                self.take_last_session();
+            }
             if self.reco_pending_first {
                 self.reco_pending_first = false;
                 self.recommend(true);
@@ -1314,7 +1328,7 @@ fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32
             if down {
                 c::RAISE
             } else if hover {
-                Color32::from_rgb(50, 61, 56)
+                Color32::from_rgb(54, 54, 62)
             } else {
                 c::RAISE_HI
             },
@@ -1549,7 +1563,14 @@ impl App {
         let ready = self.root.layer.is_some();
         let chips = [
             (format!("v{}", paths::AURIX_VERSION), c::RAISE_HI, c::TEXT),
-            ("RDNA 1 · RX 5700 XT".to_owned(), c::RAISE_HI, c::TEXT),
+            (
+                self.hw.as_ref().map_or_else(|| "RDNA 1 · RX 5700 XT".to_owned(), |h| {
+                    let name = h.gpu.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").to_owned();
+                    format!("{name} · {:.0} GB", h.vram_gb)
+                }),
+                c::RAISE_HI,
+                c::TEXT,
+            ),
             (
                 if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta a camada (bin\\larp.exe)" } else { "● Layer missing (bin\\larp.exe)" }.to_owned(),
                 if ready { Color32::from_rgb(18, 52, 34) } else { c::WARN_SOFT },
@@ -1593,7 +1614,7 @@ impl App {
                 if on {
                     // A soft light under it.
                     for (grow, alpha) in [(10.0, 10u8), (6.0, 18), (3.0, 28)] {
-                        ui.painter().rect_filled(r.expand(grow), CornerRadius::same(8 + grow as u8), Color32::from_rgba_unmultiplied(34, 204, 128, alpha));
+                        ui.painter().rect_filled(r.expand(grow), CornerRadius::same(8 + grow as u8), Color32::from_rgba_unmultiplied(237, 28, 46, alpha));
                     }
                 }
                 ui.painter().rect_filled(r, CornerRadius::same(8), fill);
@@ -1681,7 +1702,8 @@ impl App {
                 banner(ui, &format!("… {p}"), false);
             }
         }
-        head(ui, self.t("grp_game"), true);
+        self.perf_panel(ui);
+        head(ui, self.t("grp_game"), false);
         // The game folder: its name and note, then a field and Browse.
         let mut dir = self.s.get("game_dir").to_owned();
         let mut browse = false;
@@ -1906,9 +1928,14 @@ impl App {
             ("traffic_density", "25%"),
         ];
         items.push((self.t("pre_light").to_owned(), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v), fsr, self.t("pre_light_tip").to_owned()));
-        head(ui, self.t("presets"), true);
+        head(ui, self.t("grp_perf"), true);
+        self.perf_panel(ui);
+        head(ui, self.t("presets"), false);
         let mut picked = None;
-        card(ui, self.t("presets_row"), self.t("presets_note"), true, |ui| picked = segmented(ui, &items));
+        // The picked preset's own line under its name (Vodka shows one); the general one when
+        // none is picked.
+        let note = items.iter().find(|i| i.1).map_or_else(|| self.t("presets_note").to_owned(), |i| i.3.clone());
+        card(ui, self.t("presets_row"), &note, true, |ui| picked = segmented(ui, &items));
         match picked {
             Some(0) => self.s.set("upscaler", play::GAME_NATIVE),
             Some(n) if n > base.len() => {
@@ -2112,6 +2139,259 @@ impl App {
 }
 
 
+
+// ---- the performance panel (AURIX 0.4.1) ----
+
+/// A tile of the performance panel: a small spaced label, a big figure with its unit, a line
+/// under it; `tone` colours the figure.
+#[allow(clippy::too_many_arguments)]
+fn stat_tile(ui: &egui::Ui, r: Rect, label: &str, figure: &str, unit: &str, sub: &str, tone: Color32, live: bool) {
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(12), c::RAISE);
+    p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, c::LINE), StrokeKind::Inside);
+    // A thin bar of the tone along the top.
+    p.rect_filled(Rect::from_min_size(r.left_top() + vec2(16.0, 0.0), vec2(28.0, 3.0)), CornerRadius::same(2), tone);
+    let x = r.left() + 16.0;
+    let mut lx = x;
+    if live {
+        let t = ui.input(|i| i.time) as f32;
+        let a = 0.55 + 0.45 * (t * 3.0).sin().abs();
+        p.circle_filled(pos2(x + 4.0, r.top() + 22.0), 4.0, c::ACCENT.gamma_multiply(a));
+        lx += 14.0;
+    }
+    let g = ui.painter().layout_job(spaced(label, head_font(10.5), c::SUBTLE, 1.0));
+    p.galley(pos2(lx, r.top() + 15.0), g, c::SUBTLE);
+    // Smaller in a narrow window, so that "4,8 / 7,0" stays inside.
+    let size = (r.width() / 8.0).clamp(22.0, 32.0);
+    let big = paint_text(ui, pos2(x - 1.0, r.top() + 34.0), Align2::LEFT_TOP, figure, cond(size), tone);
+    if !unit.is_empty() {
+        paint_text(ui, pos2(big.right() + 6.0, big.bottom() - 8.0), Align2::LEFT_BOTTOM, unit, head_font(12.5), c::MUTED);
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(sub.to_owned(), small(), c::NOTE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 32.0);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(x, r.bottom() - 26.0), galley, c::NOTE);
+}
+
+/// The frame rates of the last windows as a line along a tile's bottom.
+fn sparkline(ui: &egui::Ui, r: Rect, values: &[f32], color: Color32) {
+    if values.len() < 2 {
+        return;
+    }
+    let max = values.iter().copied().fold(1.0f32, f32::max) * 1.15;
+    let step = r.width() / (values.len() - 1) as f32;
+    let pts: Vec<egui::Pos2> = values.iter().enumerate().map(|(n, v)| pos2(r.left() + step * n as f32, r.bottom() - r.height() * (v / max).clamp(0.0, 1.0))).collect();
+    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, color)));
+}
+
+/// A frame rate's colour: 30 and more good, 20 and more fair, less poor.
+fn fps_tone(fps: f64) -> Color32 {
+    if fps >= 30.0 {
+        c::GOOD
+    } else if fps >= 20.0 {
+        c::WARN
+    } else {
+        c::BAD
+    }
+}
+
+impl App {
+    /// A number with the language's decimal mark.
+    fn dec(&self, v: f64, digits: usize) -> String {
+        self.num(&format!("{v:.digits$}"))
+    }
+
+    fn screen(&self) -> (u32, u32) {
+        self.hw.as_ref().map_or((1920, 1080), |h| (h.screen_w, h.screen_h))
+    }
+
+    /// The last session's frame rate, from the layer's log, kept in `perf_last` with the cost of
+    /// the settings it was played with (once per log; a session under a minute is not kept).
+    fn take_last_session(&mut self) {
+        let (Some(layer), Some(hw)) = (self.root.layer.as_ref(), self.hw.as_ref()) else { return };
+        let log = layer.home.join("logs").join("play.log");
+        let Some(stamp) = std::fs::metadata(&log).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()) else {
+            return;
+        };
+        let known = perf::Last::from_text(self.s.get("perf_last"));
+        if known.as_ref().is_some_and(|l| l.stamp == stamp) {
+            return;
+        }
+        let Some(m) = perf::read_log(&log, perf::WARMUP_S, 8 << 20) else { return };
+        if m.seconds < 60.0 || m.fps <= 0.0 {
+            return;
+        }
+        let nvidia = self.has_nvidia;
+        let cost = perf::cost(&self.s, (hw.screen_w, hw.screen_h), self.threads, nvidia);
+        let last = perf::Last { fps: m.fps, low: m.low, minutes: m.seconds / 60.0, cost, gpu: hw.gpu.clone(), stamp };
+        self.s.set("perf_last", last.to_text());
+    }
+
+    /// The panel: the frame rate expected with these settings, the one measured (live while the
+    /// game runs, else the last session's) and the video memory they need; the memory's pieces
+    /// under it, with "Trim to fit" when they are over the card's.
+    fn perf_panel(&mut self, ui: &mut egui::Ui) {
+        let (gpu, vram) = self.hw.as_ref().map_or((String::new(), 0.0), |h| (h.gpu.clone(), h.vram_gb));
+        let screen = self.screen();
+        let last = perf::Last::from_text(self.s.get("perf_last"));
+        let est = if gpu.is_empty() { None } else { perf::estimate(&self.s, &gpu, vram, screen, self.threads, last.as_ref()) };
+        let fit = perf::vram_fit(&self.s, vram, screen);
+        ui.add_space(14.0);
+        let w = ui.available_width();
+        let gap = 12.0;
+        let tw = (w - 2.0 * gap) / 3.0;
+        let (row, _) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
+        let tile = |n: usize| Rect::from_min_size(pos2(row.left() + n as f32 * (tw + gap), row.top()), vec2(tw, row.height()));
+        // 1: the estimate.
+        let (fig, sub, tone) = match &est {
+            Some(e) => {
+                let fig = format!("{:.0}–{:.0}", e.lo, e.hi);
+                let sub = if e.mult > 1.0 {
+                    let (a, b) = e.shown();
+                    let fg = self.label_of("frame_generation", self.s.get("frame_generation"));
+                    fmt(self.t("perf_est_fg"), &[&format!("{a:.0}–{b:.0}"), &fg])
+                } else if let Some(cap) = e.capped {
+                    fmt(self.t("perf_est_cap"), &[&format!("{cap:.0}")])
+                } else if e.calibrated {
+                    self.t("perf_est_cal").to_owned()
+                } else {
+                    fmt(self.t("perf_est_model"), &[&gpu])
+                };
+                (fig, sub, fps_tone(e.mid()))
+            }
+            None => ("—".to_owned(), if self.hw.is_none() { self.t("reco_wait").to_owned() } else { self.t("perf_est_none").to_owned() }, c::MUTED),
+        };
+        stat_tile(ui, tile(0), self.t("perf_est"), &fig, if est.is_some() { "FPS" } else { "" }, &sub, tone, false);
+        // 2: live, else the last session.
+        let t1 = tile(1);
+        if let Some(m) = &self.live {
+            let fps = m.last.unwrap_or(0.0);
+            let sub = match (m.last_ms, m.low) {
+                (Some(ms), Some(low)) => fmt(self.t("perf_live_sub"), &[&self.dec(ms, 1), &format!("{low:.0}")]),
+                (Some(ms), None) => format!("{} ms", self.dec(ms, 1)),
+                _ => self.t("perf_live_wait").to_owned(),
+            };
+            stat_tile(ui, t1, self.t("perf_live"), &format!("{fps:.0}"), "FPS", &sub, fps_tone(fps), true);
+            sparkline(ui, Rect::from_min_max(pos2(t1.center().x, t1.top() + 34.0), pos2(t1.right() - 16.0, t1.top() + 66.0)), &m.recent, c::ACCENT);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        } else if let Some(l) = &last {
+            let low = l.low.map_or("—".to_owned(), |v| format!("{v:.0}"));
+            let sub = fmt(self.t("perf_last_sub"), &[&low, &format!("{:.0}", l.minutes)]);
+            stat_tile(ui, t1, self.t("perf_last"), &format!("{:.0}", l.fps), "FPS", &sub, fps_tone(l.fps), false);
+        } else {
+            stat_tile(ui, t1, self.t("perf_last"), "—", "", self.t("perf_last_none"), c::MUTED, false);
+        }
+        // 3: video memory.
+        let (fig, unit, sub, tone) = match fit.verdict {
+            perf::Verdict::Unknown => ("—".to_owned(), "", self.t("fit_unknown").to_owned(), c::MUTED),
+            v => {
+                let (key, tone) = match v {
+                    perf::Verdict::Fits => ("fit_fits", c::GOOD),
+                    perf::Verdict::Tight => ("fit_tight", c::WARN),
+                    _ => ("fit_over", c::BAD),
+                };
+                (format!("{} / {}", self.dec(fit.total, 1), self.dec(fit.budget, 1)), "GB", self.t(key).to_owned(), tone)
+            }
+        };
+        stat_tile(ui, tile(2), self.t("perf_vram"), &fig, unit, &sub, tone, false);
+        if fit.verdict != perf::Verdict::Unknown {
+            self.vram_meter(ui, &fit, vram, screen);
+        }
+    }
+
+    /// The video memory's pieces as one bar against the card's (the usable share marked), the
+    /// legend under it, and "Trim to fit" / "Undo".
+    fn vram_meter(&mut self, ui: &mut egui::Ui, fit: &perf::Fit, vram: f64, screen: (u32, u32)) {
+        ui.add_space(12.0);
+        let frame = egui::Frame::new().fill(c::RAISE).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, c::LINE)).inner_margin(egui::Margin::symmetric(16, 14));
+        let mut trim = false;
+        let mut undo = false;
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t("fit_title")).font(title_font()).color(c::TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(fmt(self.t("fit_usable"), &[&self.dec(fit.total, 1), &self.dec(fit.budget, 1)])).font(strong()).color(c::MUTED));
+                });
+            });
+            ui.add_space(8.0);
+            let w = ui.available_width();
+            let (bar, _) = ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
+            let scale = fit.total.max(fit.vram).max(0.1);
+            let p = ui.painter();
+            p.rect_filled(bar, CornerRadius::same(7), c::WELL);
+            let shades = [1.0f32, 0.72, 0.52, 0.86, 0.38, 0.62, 0.95];
+            let base = match fit.verdict {
+                perf::Verdict::Over => c::BAD,
+                perf::Verdict::Tight => c::WARN,
+                _ => c::ACCENT,
+            };
+            let mut x = bar.left();
+            let n = fit.pieces.len();
+            for (i, (_, gb)) in fit.pieces.iter().enumerate() {
+                let pw = (*gb / scale) as f32 * w;
+                let seg = Rect::from_min_size(pos2(x, bar.top()), vec2((pw - 2.0).max(1.0), bar.height()));
+                let cr = CornerRadius { nw: if i == 0 { 7 } else { 2 }, sw: if i == 0 { 7 } else { 2 }, ne: if i + 1 == n { 7 } else { 2 }, se: if i + 1 == n { 7 } else { 2 } };
+                p.rect_filled(seg, cr, base.gamma_multiply(shades[i % shades.len()]));
+                x += pw;
+            }
+            // The usable share's edge.
+            let lim = bar.left() + (fit.budget / scale) as f32 * w;
+            p.vline(lim, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(2.0, c::TEXT));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for (i, (key, gb)) in fit.pieces.iter().enumerate() {
+                    let (dot, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, base.gamma_multiply(shades[i % shades.len()]));
+                    ui.add_space(-10.0);
+                    ui.label(RichText::new(format!("{} {}", self.t(key), self.dec(*gb, 2))).font(small()).color(c::MUTED));
+                }
+            });
+            let can_trim = fit.verdict == perf::Verdict::Over && !perf::trim_to_fit(&self.s, vram, screen).is_empty();
+            if can_trim || self.trim_undo.is_some() {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if can_trim {
+                        trim = button(ui, self.t("fit_trim"), true, 120.0, 30.0).on_hover_text(self.t("fit_trim_tip")).clicked();
+                    }
+                    if self.trim_undo.is_some() {
+                        undo = button(ui, self.t("fit_undo"), false, 90.0, 30.0).clicked();
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(self.t("fit_note")).font(small()).color(c::SUBTLE)).wrap());
+        });
+        if trim {
+            let changes = perf::trim_to_fit(&self.s, vram, screen);
+            if !changes.is_empty() {
+                let mut back = self.trim_undo.take().unwrap_or_default();
+                let mut said = Vec::new();
+                for (k, v, old) in changes {
+                    if !back.iter().any(|(bk, _)| *bk == k) {
+                        back.push((k, old));
+                    }
+                    let title = match k {
+                        "frame_generation" => "framegen",
+                        "texture_detail" => "texture",
+                        "stream_budget" => "budget",
+                        other => other,
+                    };
+                    said.push(format!("{} → {}", self.t(title), self.label_of(k, &v)));
+                    self.s.set(k, v);
+                }
+                self.trim_undo = Some(back);
+                self.say(fmt(self.t("fit_trimmed"), &[&said.join("\n")]), Kind::Info);
+            }
+        }
+        if undo && let Some(back) = self.trim_undo.take() {
+            for (k, v) in back {
+                self.s.set(k, v);
+            }
+        }
+    }
+}
 
 impl eframe::App for App {
     /// The frame's colour where the page's rounded corner leaves the window bare.

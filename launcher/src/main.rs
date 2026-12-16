@@ -13,6 +13,7 @@
 
 mod deps;
 mod paths;
+mod perf;
 mod play;
 mod services;
 mod settings;
