@@ -1,5 +1,5 @@
 diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
-index 596bf11..cc74e9d 100644
+index 596bf11..7ed6ef2 100644
 --- a/crates/larp-gpu/src/pager.rs
 +++ b/crates/larp-gpu/src/pager.rs
 @@ -120,7 +120,7 @@
@@ -11,7 +11,7 @@ index 596bf11..cc74e9d 100644
  use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
  use std::sync::{Mutex, OnceLock};
  
-@@ -776,6 +776,135 @@ struct State {
+@@ -776,6 +776,145 @@ struct State {
      /// What is handed out, by the allocator's own count: blocks of chunks
      /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
      counted: u64,
@@ -36,8 +36,13 @@ index 596bf11..cc74e9d 100644
 +// PC with under 12 GiB of RAM. A block kept is not free for the buddy: a
 +// hand-out that finds no room gives every kept block back first. A title
 +// access to memory given back reads old bytes instead of faulting, as on the
-+// console once its pager mapped the pages again. `LARP_ARENA_KEEP` (MB) sets
-+// the cap; 0 turns it off.
++// console once its pager mapped the pages again.
++//
++// Off unless `LARP_ARENA_KEEP` (MB) asks for it: a block taken again holds
++// its last owner's bytes where a newly committed one reads zeros, and the
++// layer makes a buffer's piece from its bytes when the title places it,
++// before the title may have written all of it. With the pool on, parts of
++// the world flickered while moving on an RX 5700 XT (AURIX 0.4.1 test).
 +
 +/// The most the kept blocks hold with room in the system's commit.
 +const KEEP_MB: u64 = 512;
@@ -107,22 +112,27 @@ index 596bf11..cc74e9d 100644
 +    static TEST_KEEP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 +}
 +
-+/// The cap for the system as it stands, in bytes.
++/// The cap for the system as it stands, in bytes (0: off, the default).
 +fn keep_cap() -> u64 {
 +    static LIMIT: OnceLock<u64> = OnceLock::new();
 +    let limit = *LIMIT.get_or_init(|| {
 +        let limit = std::env::var("LARP_ARENA_KEEP")
 +            .ok()
 +            .and_then(|v| v.trim().parse::<u64>().ok())
-+            .unwrap_or(KEEP_MB)
++            .unwrap_or(0)
 +            .min(4096);
-+        tracing::info!(
-+            mb = limit,
-+            "streamed memory: blocks given back stay committed for the next ones, up to this much (AURIX, \
-+             LARP_ARENA_KEEP)"
-+        );
++        if limit != 0 {
++            tracing::info!(
++                mb = limit,
++                "streamed memory: blocks given back stay committed for the next ones, up to this much (AURIX, \
++                 LARP_ARENA_KEEP)"
++            );
++        }
 +        limit << 20
 +    });
++    if limit == 0 {
++        return 0;
++    }
 +    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 +    // SAFETY: plain data the call fills in.
 +    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
@@ -147,7 +157,7 @@ index 596bf11..cc74e9d 100644
  }
  
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -795,6 +924,7 @@ impl State {
+@@ -795,6 +934,7 @@ impl State {
              runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
              resting: Vec::new(),
              counted: 0,
@@ -155,7 +165,7 @@ index 596bf11..cc74e9d 100644
          }
      }
  
-@@ -829,9 +959,52 @@ impl State {
+@@ -829,11 +969,54 @@ impl State {
              self.resting.push((page, order, committed));
              add(RESTED, 1);
          } else {
@@ -169,18 +179,18 @@ index 596bf11..cc74e9d 100644
 +    fn keep(&mut self, page: u32, order: usize, committed: u32) {
 +        let cap = self.kept.cap();
 +        if cap == 0 || u64::from(committed) * PAGE as u64 > cap {
-             self.decommit(page, committed);
-             self.buddy.give(page, order);
++            self.decommit(page, committed);
++            self.buddy.give(page, order);
 +            return;
-         }
++        }
 +        self.kept.push(page, order, committed);
 +        while self.kept.bytes > cap {
 +            let Some((page, order, committed)) = self.kept.oldest() else { break };
-+            self.decommit(page, committed);
-+            self.buddy.give(page, order);
-+        }
-+    }
-+
+             self.decommit(page, committed);
+             self.buddy.give(page, order);
+         }
+     }
+ 
 +    /// Every kept block back to the system and the free ones: a hand-out
 +    /// found no room. Whether there were any.
 +    fn unkeep_all(&mut self) -> bool {
@@ -205,10 +215,12 @@ index 596bf11..cc74e9d 100644
 +            return Some((page, 0));
 +        }
 +        self.unkeep_all().then(|| self.buddy.take(order)).flatten().map(|page| (page, 0))
-     }
- 
++    }
++
      /// The resting blocks whose reads are done go back to the free ones.
-@@ -844,8 +1017,7 @@ impl State {
+     fn settle(&mut self) {
+         if self.resting.is_empty() {
+@@ -844,8 +1027,7 @@ impl State {
              if self.written(page, order) {
                  self.resting.push((page, order, committed));
              } else {
@@ -218,7 +230,7 @@ index 596bf11..cc74e9d 100644
              }
          }
      }
-@@ -880,6 +1052,9 @@ impl State {
+@@ -880,6 +1062,9 @@ impl State {
      /// the count of committed bytes runs high by them from then on.
      fn decommit(&self, page: u32, pages: u32) {
          use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
@@ -228,7 +240,7 @@ index 596bf11..cc74e9d 100644
          let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
          let started = std::time::Instant::now();
          let (at, len) = (self.address(page), pages as usize * PAGE);
-@@ -905,16 +1080,21 @@ impl State {
+@@ -905,16 +1090,21 @@ impl State {
      fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
          let order = order_for(bytes);
          self.settle();
@@ -252,7 +264,7 @@ index 596bf11..cc74e9d 100644
          self.blocks.insert(page, Block { order: order as u8, kind, committed });
          self.counted += round64k(bytes);
          Some(self.address(page))
-@@ -991,11 +1171,11 @@ impl State {
+@@ -991,11 +1181,11 @@ impl State {
              return None;
          }
          self.settle();
@@ -266,7 +278,7 @@ index 596bf11..cc74e9d 100644
              self.buddy.give(page, 0);
              add(REFUSED_ROOM, 1);
              return None;
-@@ -1379,7 +1559,9 @@ const SYSTEM_NS: usize = 24;
+@@ -1379,7 +1569,9 @@ const SYSTEM_NS: usize = 24;
  /// the nanoseconds in them.
  const IN_FLIGHT_ASKS: usize = 25;
  const IN_FLIGHT_NS: usize = 26;
@@ -277,7 +289,7 @@ index 596bf11..cc74e9d 100644
  
  static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
  static BREACHES: AtomicU64 = AtomicU64::new(0);
-@@ -1868,6 +2050,60 @@ mod tests {
+@@ -1868,6 +2060,60 @@ mod tests {
          assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
      }
  
