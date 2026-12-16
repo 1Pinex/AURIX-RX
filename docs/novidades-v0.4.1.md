@@ -14,7 +14,6 @@
 - O streaming volta ao tamanho do próprio jogo nas placas de 8 GB (era 2000 MB, o mínimo), que deixava a rua carregando aos poucos e o mapa lento
 - Quando o jogo é recusado muitas vezes seguidas, ele cede a vez para o que libera memória, em vez de girar em vão
 - Mapa, menu de pausa e carregar jogo mais rápidos (a tela preta e cinza antes de abrir), como no Vodka:
-  - a memória que o jogo devolve fica pronta para o próximo uso (até 512 MB), em vez de ir ao Windows e voltar zerada
   - o que o jogo já descompactou fica guardado na RAM (até 512 MB com 32 GB), e abrir o mapa de novo não refaz o trabalho
   - processadores de 9 a 16 threads (como o Ryzen 7 5700X): 8 tarefas de leitura de disco na rua, como no teste da 0.4.1, e uma por thread quando o jogo pede muito de uma vez (mapa, menu, carregar jogo), como no Vodka
 
