@@ -69,6 +69,7 @@ fn dry_run(root: &paths::Root) -> i32 {
     play::sync_from_game(&mut s, root.layer.as_ref());
     s.adopt_lumegx_preset();
     s.adopt_aurix_041();
+    s.adopt_aurix_042();
     let Some(layer) = &root.layer else {
         println!("larp.exe not found (bin\\larp.exe, or larp.exe beside the launcher)");
         return 1;
