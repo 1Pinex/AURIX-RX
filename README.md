@@ -130,6 +130,9 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 (LumeGX-RDNA1, a `main` depois do PR #45, commit `e9e35c8`).
 - `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
   adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
+  O painel de desempenho do launcher (`launcher/src/perf.rs`: FPS medido no `logs\play.log`,
+  FPS estimado e uso de memória de vídeo com "Ajustar para caber") segue a ideia do medidor de
+  memória de vídeo do Vodka (skuza-oss, `budget.ts`), GPL-3.0-or-later.
 - `patches/larp-f9-overlay.patch`: o painel do F9 em três estados.
 - `patches/larp-bcpack-avx2.patch`: descompressão das texturas (BCPack) com AVX2, de 2,5 a 3,4
   vezes mais rápida no processador, com volta automática ao caminho antigo em CPU sem AVX2.

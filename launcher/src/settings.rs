@@ -63,11 +63,13 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("crash_seen", "0"),
     // AURIX: the version of the factory choices this file holds ([`Settings::adopt_aurix_041`]).
     ("aurix_defaults", ""),
+    // AURIX: the last session's frame rate, read from the layer's log ([`crate::perf::Last`]).
+    ("perf_last", ""),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
 /// kept by the caller); the language of the launcher and the hidden keys are not touched.
-pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "aurix_defaults"];
+pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "aurix_defaults", "perf_last"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
