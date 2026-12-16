@@ -176,11 +176,16 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   outras entram quando mais de 2×`n` pedidos esperam (o launcher põe 8 em processadores de 9 a 16
   threads). Adaptado do Vodka (skuza-oss: warm pool do larpcity #6758 e `inflate_cache`),
   GPL-3.0-or-later.
-- `scripts/montar_release.ps1`: monta os zips de uma versão nova.
+- `patches/larp-marca-aurix.patch`: o nome AURIX no lugar de LARP no que aparece para quem joga:
+  título da janela, título do menu F10 e textos que citam o programa. Numa instalação, o
+  `larp.exe` compilado vai como `bin\aurix.exe` (o launcher ainda aceita o `larp.exe` da 0.4.1 e o
+  apaga depois de atualizar). O código, os créditos e a licença continuam os do LumeGX-RDNA1.
+- `scripts/montar_release.ps1`: monta os zips de uma versão nova (`bin\aurix.exe`).
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
 `cargo build --release --locked -p larp`. O build também compila os shaders de substituição em
-`target\shader-replace`; numa instalação, eles vão para `bin\shader-replace-aurix`.
+`target\shader-replace`; numa instalação, eles vão para `bin\shader-replace-aurix`, e o
+`target\release\larp.exe` vai como `bin\aurix.exe`.
 
 ## Licença
 GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).

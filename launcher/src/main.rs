@@ -72,7 +72,7 @@ fn dry_run(root: &paths::Root) -> i32 {
     s.adopt_aurix_041();
     s.adopt_aurix_042();
     let Some(layer) = &root.layer else {
-        println!("larp.exe not found (bin\\larp.exe, or larp.exe beside the launcher)");
+        println!("larp.exe not found (bin\\aurix.exe, or larp.exe beside the launcher)");
         return 1;
     };
     if paths::game_exe(s.get("game_dir")) != paths::GameExe::Ok {
@@ -105,7 +105,7 @@ fn update_now(root: &paths::Root) -> i32 {
     // SAFETY: the parent's console, if it has one.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     if !root.packaged {
-        println!("not a release folder (no bin\\larp.exe beside the launcher)");
+        println!("not a release folder (no bin\\aurix.exe beside the launcher)");
         return 1;
     }
     let Some(repo) = update::repo(&root.dir) else {
