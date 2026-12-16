@@ -471,14 +471,12 @@ pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
 /// with `LARP_DSTORAGE_WORKERS_ALTERNATE`); VODKA runs 4 on PCs with 16 GB or less. A bigger
 /// processor keeps the layer's choice: nothing was measured there. `extra` still overrides it.
 ///
-/// AURIX 0.4.2: 8 on 9 to 16 (a Ryzen 7 5700X's 16 threads took 16 workers), one per core, so
-/// a street's burst of reads no longer takes every processor from the title's threads. Not yet
-/// measured on such a processor; VIctory Bogdy keeps more than 2 on AMD after textures came late
-/// with 2, and 8 is well above that.
+/// AURIX 0.4.1: 9 to 16 threads keep the layer's one worker per thread again, as VODKA has it on
+/// a PC with more than 16 GB of RAM. Eight there (a Ryzen 7 5700X's 16 threads) left the map, the
+/// pause menu and a loaded save waiting longer on their burst of reads than in VODKA.
 fn storage_workers(logical: usize) -> Option<usize> {
     match logical {
         5..=8 => Some(4),
-        9..=16 => Some(8),
         _ => None,
     }
 }
@@ -1011,8 +1009,8 @@ mod tests {
         assert_eq!(storage_workers(5), Some(4));
         // As many as the layer's own, or more processors than were measured: the layer's choice.
         assert_eq!(storage_workers(4), None);
-        assert_eq!(storage_workers(12), Some(8));
-        assert_eq!(storage_workers(16), Some(8));
+        assert_eq!(storage_workers(12), None);
+        assert_eq!(storage_workers(16), None);
         assert_eq!(storage_workers(24), None);
         assert_eq!(storage_workers(0), None);
     }

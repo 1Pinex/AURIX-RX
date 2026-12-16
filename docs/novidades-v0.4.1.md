@@ -13,11 +13,14 @@
 - Streaming elástico: quando o jogo pede muita memória de uma vez (abrir ou fechar o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao normal
 - O streaming volta ao tamanho do próprio jogo nas placas de 8 GB (era 2000 MB, o mínimo), que deixava a rua carregando aos poucos e o mapa lento
 - Quando o jogo é recusado muitas vezes seguidas, ele cede a vez para o que libera memória, em vez de girar em vão
+- Mapa, menu de pausa e carregar jogo mais rápidos (a tela preta e cinza antes de abrir), como no Vodka:
+  - a memória que o jogo devolve fica pronta para o próximo uso (até 512 MB), em vez de ir ao Windows e voltar zerada
+  - o que o jogo já descompactou fica guardado na RAM (até 512 MB com 32 GB), e abrir o mapa de novo não refaz o trabalho
+  - processadores de 9 a 16 threads voltam a ler o disco com uma tarefa por thread, como o Vodka faz em PCs com mais de 16 GB de RAM
 
 **Placas com pouca memória de vídeo**
 - Abaixo de 10 GB, as texturas ficam em blocos de 32 MB em vez de 64 MB: sobra menos espaço vazio na placa
 - RX 5500 XT, RX 5300 e RX 400/500: a recomendação dá mundo mais leve, um passo a mais de FSR e filtro 4×, mesmo com 8 GB
-- Processadores de 9 a 16 threads (como o Ryzen 7 5700X): 8 tarefas de leitura de disco em vez de uma por thread, para sobrar processador para o jogo
 
 **Gráfico**
 - Placas de 8 GB: texturas 1 nível abaixo (eram 2)
