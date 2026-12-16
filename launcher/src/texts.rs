@@ -10,7 +10,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 323] = [
+static EN: [(&str, &str); 324] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -213,7 +213,7 @@ static EN: [(&str, &str); 323] = [
     ("rate_note", "The console's own steps"),
     ("ready", "Ready to play"),
     ("reco", "Recommended settings"),
-    ("reco_helixsr", "HelixSR's DLSS (Game page) cost 300 to 400 ms a frame on the RX 5700 XT at native in AURIX's test: AURIX leaves it off."),
+    ("reco_helixsr", "For a cleaner picture: DLSS through HelixSR (Game page, Status, Get it) works on the RX 5000. In Quality it ran at about FSR Balanced's frame rate; avoid Native (DLAA), which cost 300 to 400 ms a frame."),
     ("reco_note", "For {0} ({1} GB), a {2}x{3} screen at {4} Hz and {5} GB of RAM"),
     ("reco_ram", "Under 16 GB of RAM: close other programs while playing."),
     ("reco_wait", "Reading this PC..."),
@@ -278,7 +278,7 @@ static EN: [(&str, &str); 323] = [
     ("upd_win_note", "The launcher downloads the new version, installs it over this folder and opens again by itself. Your settings, saves and shader cache are kept."),
     ("upscaler", "Anti-aliasing / upscaler"),
     ("upscaler_note", "Native: anti-aliasing only. %: the render size per side"),
-    ("upscaler_note_hx", "Native: anti-aliasing only. %: the render size per side. AURIX's native look is the game's own TAA at 100%; HelixSR's DLSS cost 300 to 400 ms a frame here"),
+    ("upscaler_note_hx", "Native: anti-aliasing only. %: the render size per side. DLSS through HelixSR (Game page, Status) works on this card in Quality; its Native is too slow here"),
     ("upscaling_note", "Upscaling renders below the output size: faster, a little softer."),
     ("v_1down", "1 level lower"),
     ("v_2down", "2 levels lower"),
@@ -324,6 +324,7 @@ static EN: [(&str, &str); 323] = [
     ("v_series_s", "Xbox Series S"),
     ("v_series_x", "Xbox Series X"),
     ("v_sharp_default", "FSR default"),
+    ("v_very_slow", "very slow"),
     ("v_windowed", "Windowed"),
     ("v_xbox", "Xbox (the game's own)"),
     ("ver_base", "version {0}"),
@@ -336,7 +337,7 @@ static EN: [(&str, &str); 323] = [
     ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
 ];
 
-static PT: [(&str, &str); 323] = [
+static PT: [(&str, &str); 324] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -539,7 +540,7 @@ static PT: [(&str, &str); 323] = [
     ("rate_note", "Os passos do próprio console"),
     ("ready", "Pronto para jogar"),
     ("reco", "Configurações recomendadas"),
-    ("reco_helixsr", "O DLSS pelo HelixSR (página Jogo) custou de 300 a 400 ms por quadro na RX 5700 XT em nativo, no teste do AURIX: o AURIX deixa desligado."),
+    ("reco_helixsr", "Para uma imagem mais limpa: o DLSS pelo HelixSR (página Jogo, Status, Baixar) funciona nas RX 5000. Em Qualidade ele rodou com o FPS do FSR Equilibrado; evite o Nativo (DLAA), que custou de 300 a 400 ms por quadro."),
     ("reco_note", "Para {0} ({1} GB), tela de {2}x{3} a {4} Hz e {5} GB de RAM"),
     ("reco_ram", "Menos de 16 GB de RAM: feche outros programas enquanto joga."),
     ("reco_wait", "Lendo este PC..."),
@@ -604,7 +605,7 @@ static PT: [(&str, &str); 323] = [
     ("upd_win_note", "O launcher baixa a versão nova, instala por cima desta pasta e abre de novo sozinho. Suas configurações, saves e o cache de shaders ficam."),
     ("upscaler", "Antialiasing / upscaler"),
     ("upscaler_note", "Nativo: só antialiasing. %: o tamanho do render por lado"),
-    ("upscaler_note_hx", "Nativo: só antialiasing. %: o tamanho do render por lado. O visual nativo do AURIX é o TAA do próprio jogo em 100%; o DLSS pelo HelixSR custou de 300 a 400 ms por quadro aqui"),
+    ("upscaler_note_hx", "Nativo: só antialiasing. %: o tamanho do render por lado. O DLSS pelo HelixSR (página Jogo, Status) funciona nesta placa em Qualidade; o Nativo dele é lento demais aqui"),
     ("upscaling_note", "O upscaling renderiza abaixo da saída: mais rápido, um pouco mais suave."),
     ("v_1down", "1 nível abaixo"),
     ("v_2down", "2 níveis abaixo"),
@@ -650,6 +651,7 @@ static PT: [(&str, &str); 323] = [
     ("v_series_s", "Xbox Series S"),
     ("v_series_x", "Xbox Series X"),
     ("v_sharp_default", "Padrão do FSR"),
+    ("v_very_slow", "muito lento"),
     ("v_windowed", "Em janela"),
     ("v_xbox", "Xbox (os do próprio jogo)"),
     ("ver_base", "versão {0}"),

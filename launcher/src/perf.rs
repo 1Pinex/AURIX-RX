@@ -221,7 +221,9 @@ pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f
     if up.starts_with("fsr ") {
         c += 0.03;
     } else if up.starts_with("dlss ") {
-        c += if nvidia { 0.03 } else { 0.10 };
+        // HelixSR's DLSS on a card without Tensor Cores: Quality ran at FSR Balanced's frame rate
+        // on the RX 5700 XT (LumeGX's changelog); its native (DLAA) cost 300 to 400 ms a frame.
+        c += if nvidia || up != "dlss native" { 0.03 } else { 7.0 };
     }
     if s.get("console") == "series-x" {
         c *= 1.12;
