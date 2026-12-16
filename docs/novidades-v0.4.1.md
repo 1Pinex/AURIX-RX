@@ -37,6 +37,7 @@
 - Em Qualidade, a linha embaixo das predefinições explica a que está escolhida
 - O destaque na tela inicial mostra a sua placa e a memória dela, em vez de um nome fixo
 - O brilho do botão JOGAR ficou vermelho (estava verde)
+- DLSS pelo HelixSR nas RX 5000: o aviso agora diz o certo. Em Qualidade ele roda com o FPS do FSR Equilibrado e imagem mais limpa; o modo Nativo (DLAA) aparece marcado como muito lento
 - Atualizar pelo aviso: clique em "vX.Y.Z disponível" no canto e depois em **Atualizar e reiniciar**. Ele baixa, instala e abre de novo sozinho
 
 ## Requisitos

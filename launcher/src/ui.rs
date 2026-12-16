@@ -732,7 +732,13 @@ impl App {
                     for m in ["native", "quality", "balanced", "performance"] {
                         let key = format!("v_dlss_{m}");
                         let text = self.t(&key).to_owned();
-                        v.push((format!("dlss {m}"), if helixsr { format!("{text} (HelixSR)") } else { text }));
+                        // HelixSR's native (DLAA) cost 300 to 400 ms a frame on the RX 5700 XT: said so.
+                        let label = match (helixsr, m) {
+                            (true, "native") => format!("{text} (HelixSR, {})", self.t("v_very_slow")),
+                            (true, _) => format!("{text} (HelixSR)"),
+                            _ => text,
+                        };
+                        v.push((format!("dlss {m}"), label));
                     }
                 }
                 for m in ["native", "quality", "balanced", "performance"] {
