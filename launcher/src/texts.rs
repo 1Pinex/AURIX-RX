@@ -10,10 +10,12 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 283] = [
+static EN: [(&str, &str); 286] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
+    ("aniso", "Texture filtering"),
+    ("aniso_note", "Sharper ground and streets seen at an angle. 8× costs little on an 8 GB card; 4× on the RX 5500 and smaller"),
     ("audio_lock", "Keep the game's audio in memory"),
     ("audio_lock_note", "For sound that crackles or stutters in long sessions; keeps up to 1 GB of RAM for it. Automatic: on with 24 GB of RAM or more"),
     ("b_check", "Check now"),
@@ -246,6 +248,7 @@ static EN: [(&str, &str); 283] = [
     ("upscaling_note", "Upscaling renders below the output size: faster, a little softer."),
     ("v_1down", "1 level lower"),
     ("v_2down", "2 levels lower"),
+    ("v_aniso_game", "The game's own"),
     ("v_auto", "Automatic"),
     ("v_borderless", "Borderless"),
     ("v_default", "Default"),
@@ -296,10 +299,12 @@ static EN: [(&str, &str); 283] = [
     ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
 ];
 
-static PT: [(&str, &str); 283] = [
+static PT: [(&str, &str); 286] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
+    ("aniso", "Filtro de textura"),
+    ("aniso_note", "Chão e ruas mais nítidos vistos de lado. 8× custa pouco numa placa de 8 GB; 4× na RX 5500 e menores"),
     ("audio_lock", "Manter o áudio do jogo na memória"),
     ("audio_lock_note", "Para som que picota ou engasga em sessões longas; reserva até 1 GB de RAM para ele. Automático: ligado com 24 GB de RAM ou mais"),
     ("b_check", "Procurar agora"),
@@ -532,6 +537,7 @@ static PT: [(&str, &str); 283] = [
     ("upscaling_note", "O upscaling renderiza abaixo da saída: mais rápido, um pouco mais suave."),
     ("v_1down", "1 nível abaixo"),
     ("v_2down", "2 níveis abaixo"),
+    ("v_aniso_game", "O do jogo"),
     ("v_auto", "Automático"),
     ("v_borderless", "Sem bordas"),
     ("v_default", "Padrão"),
