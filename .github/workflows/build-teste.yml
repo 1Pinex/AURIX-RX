@@ -1,5 +1,5 @@
-# Monta uma versão de teste do AURIX (launcher + larp.exe) a partir do código-base
-# LumeGX-RDNA1 v1.0.8-beta.2 com os patches deste repositório. O resultado sai como
+# Monta uma versão de teste do AURIX (launcher + larp.exe + shaders) a partir do código-base
+# LumeGX-RDNA1 (main de 15/12/2026, com o rdna1-speed) com os patches deste repositório. O resultado sai como
 # artefato da execução (Actions > a execução > Artifacts), não como release.
 name: Build de teste
 
@@ -19,8 +19,15 @@ jobs:
         with:
           path: aurix
 
-      - name: Código-base (LumeGX-RDNA1 v1.0.8-beta.2)
-        run: git clone --depth 1 --branch v1.0.8-beta.2 https://github.com/gabztoo/LumeGX-RDNA1 base
+      # A main do LumeGX-RDNA1 depois do PR #45 (rdna1-speed: os ganhos medidos na RX 5700 XT),
+      # fixada neste commit.
+      - name: Código-base (LumeGX-RDNA1 main, e9e35c8)
+        shell: pwsh
+        run: |
+          git init base
+          git -C base fetch --depth 1 https://github.com/gabztoo/LumeGX-RDNA1 e9e35c8c264b4305b5037de3586f2cee34508ccf
+          if ($LASTEXITCODE) { throw "não baixou o código-base" }
+          git -C base checkout --detach FETCH_HEAD
 
       - name: Aplicar os patches do AURIX
         working-directory: base
@@ -74,14 +81,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force teste\bin | Out-Null
           Copy-Item base\target\release\larp.exe teste\bin\larp.exe
+          # Os shaders de substituição compilados com este larp.exe, numa pasta só deles: o
+          # launcher usa esta no lugar da bin\shader-replace antiga.
+          if (-not (Test-Path base\target\shader-replace)) { throw "o build não deixou target\shader-replace" }
+          Copy-Item -Recurse base\target\shader-replace teste\bin\shader-replace-aurix
           Copy-Item base\target\release\aurix-launcher.exe "teste\AURIX Launcher.exe"
           Copy-Item aurix\LICENSE teste\
           $sha = (git -C aurix rev-parse --short HEAD)
           Set-Content -Encoding utf8 teste\LEIA-TESTE.txt @"
           AURIX RX - versão de teste ($sha), não é release.
           Copie por cima da sua pasta do AURIX (faça uma cópia da pasta antes):
-            AURIX Launcher.exe  -> na pasta principal
-            bin\larp.exe        -> na pasta bin
+            AURIX Launcher.exe            -> na pasta principal
+            bin\larp.exe                  -> na pasta bin
+            bin\shader-replace-aurix      -> na pasta bin (pasta nova)
           Para voltar, use a cópia da pasta.
           "@
 

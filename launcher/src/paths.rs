@@ -55,7 +55,13 @@ impl Root {
     pub fn at(dir: &Path) -> Root {
         let packaged_exe = dir.join("bin").join("larp.exe");
         let (layer, packaged) = if packaged_exe.is_file() {
-            (Some(Layer { exe: packaged_exe, bin: dir.join("bin"), replace: None, home: dir.to_path_buf() }), true)
+            // AURIX 0.4.2: the replacement shaders built with this larp.exe, in a folder of their
+            // own (`bin\shader-replace-aurix`): an update unpacked over an older one leaves the
+            // older `bin\shader-replace` with files this build no longer has, which the layer
+            // would read. Without it, the layer finds `bin\shader-replace` by itself.
+            let aurix = dir.join("bin").join("shader-replace-aurix");
+            let replace = aurix.is_dir().then_some(aurix);
+            (Some(Layer { exe: packaged_exe, bin: dir.join("bin"), replace, home: dir.to_path_buf() }), true)
         } else if dir.join("larp.exe").is_file() {
             // A build tree: the launcher beside larp.exe in target\release.
             let target = dir.parent().unwrap_or(dir);

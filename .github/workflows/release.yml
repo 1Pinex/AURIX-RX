@@ -1,5 +1,5 @@
-# Publica uma versão do AURIX RX: compila o larp.exe (LumeGX-RDNA1 v1.0.8-beta.2 com os
-# patches deste repositório) e o launcher, monta os dois zips com scripts/montar_release.ps1
+# Publica uma versão do AURIX RX: compila o larp.exe e os shaders (LumeGX-RDNA1 main, com o
+# rdna1-speed, e os patches deste repositório) e o launcher, monta os dois zips com scripts/montar_release.ps1
 # e cria a release vX.Y.Z (versão de launcher/Cargo.toml) com as notas de
 # docs/novidades-vX.Y.Z.md. Só roda quando alguém aciona (Actions > Publicar versão).
 name: Publicar versão
@@ -33,8 +33,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Código-base (LumeGX-RDNA1 v1.0.8-beta.2)
-        run: git clone --depth 1 --branch v1.0.8-beta.2 https://github.com/gabztoo/LumeGX-RDNA1 base
+      - name: Código-base (LumeGX-RDNA1 main, e9e35c8)
+        shell: pwsh
+        run: |
+          git init base
+          git -C base fetch --depth 1 https://github.com/gabztoo/LumeGX-RDNA1 e9e35c8c264b4305b5037de3586f2cee34508ccf
+          if ($LASTEXITCODE) { throw "não baixou o código-base" }
+          git -C base checkout --detach FETCH_HEAD
 
       - name: Pacote da camada (shaders e DLLs da release v1.0.8-beta.2)
         shell: pwsh
@@ -83,7 +88,7 @@ jobs:
           .\aurix\scripts\montar_release.ps1 -Repo $env:GITHUB_REPOSITORY `
             -Launcher base\target\release\aurix-launcher.exe `
             -Larp base\target\release\larp.exe `
-            -Base $env:CAMADA -Saida dist
+            -Base $env:CAMADA -Shaders base\target\shader-replace -Saida dist
           Get-ChildItem dist
 
       - name: Publicar a release

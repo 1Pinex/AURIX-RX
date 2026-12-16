@@ -10,7 +10,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 286] = [
+static EN: [(&str, &str); 291] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -97,6 +97,8 @@ static EN: [(&str, &str); 286] = [
     ("home_upd_note", "A new version is out. The launcher downloads it, installs it over this folder and opens again. Your settings and saves are kept."),
     ("input", "Input"),
     ("input_note", "Automatic: mouse and keyboard until a pad is used"),
+    ("interior", "Light in rooms at night"),
+    ("interior_note", "How much light a room with no lamp on keeps, and how dark its corners get. Soft: a little more light and lighter corners"),
     ("invert", "Invert the vertical axis"),
     ("invert_note", "Moving the mouse up looks down"),
     ("keyboard", "Keyboard scheme"),
@@ -139,7 +141,7 @@ static EN: [(&str, &str); 286] = [
     ("m_update_aurix", "AURIX RX v{1} is out (you have v{0}).\n\nDownload and install it now? Close the game first. Your settings, saves and shader cache are kept; the launcher opens again by itself."),
     ("m_update_failed", "The update could not be installed:\n\n{0}\n\nNothing was changed. Try again with the game closed."),
     ("mesh_batch", "Mesh draw batch"),
-    ("mesh_batch_note", "For testing: 64 and 128 measured the same frame rate as 32 on an i3-10105"),
+    ("mesh_batch_note", "128 gave 1.5 to 2.5 more frames a second in the heaviest streets of an RX 5700 XT"),
     ("meta_advanced", "Performance panel, audio, pipelines, draw batches and extra variables."),
     ("meta_controls", "Keyboard, mouse and controller."),
     ("meta_display", "Window, resolution, frame cap and brightness."),
@@ -264,6 +266,9 @@ static EN: [(&str, &str); 286] = [
     ("v_fullscreen", "Fullscreen"),
     ("v_game_native", "The game's own TAA at 100% (AURIX)"),
     ("v_game_taa", "The game's own TAA"),
+    ("v_int_bright", "Brighter"),
+    ("v_int_game", "The layer's own"),
+    ("v_int_soft", "Soft"),
     ("v_kb_classic", "Classic PC (default)"),
     ("v_kb_custom", "Custom (your keys)"),
     ("v_kb_darner", "Darner (its bindings.ini)"),
@@ -299,7 +304,7 @@ static EN: [(&str, &str); 286] = [
     ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
 ];
 
-static PT: [(&str, &str); 286] = [
+static PT: [(&str, &str); 291] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -386,6 +391,8 @@ static PT: [(&str, &str); 286] = [
     ("home_upd_note", "Saiu uma versão nova. O launcher baixa, instala por cima desta pasta e abre de novo. Suas configurações e saves ficam."),
     ("input", "Entrada"),
     ("input_note", "Automático: mouse e teclado até um controle ser usado"),
+    ("interior", "Luz dentro de casa à noite"),
+    ("interior_note", "Quanta luz um cômodo com a luz apagada mantém, e o quanto os cantos escurecem. Suave: um pouco mais de luz e cantos mais claros"),
     ("invert", "Inverter o eixo vertical"),
     ("invert_note", "Mover o mouse para cima olha para baixo"),
     ("keyboard", "Esquema de teclado"),
@@ -428,7 +435,7 @@ static PT: [(&str, &str); 286] = [
     ("m_update_aurix", "Saiu o AURIX RX v{1} (você tem a v{0}).\n\nBaixar e instalar agora? Feche o jogo antes. Suas configurações, saves e o cache de shaders ficam; o launcher abre de novo sozinho."),
     ("m_update_failed", "Não deu para instalar a atualização:\n\n{0}\n\nNada foi alterado. Tente de novo com o jogo fechado."),
     ("mesh_batch", "Lote de desenho de malhas"),
-    ("mesh_batch_note", "Para teste: 64 e 128 deram o mesmo frame rate que 32 num i3-10105"),
+    ("mesh_batch_note", "128 deu de 1,5 a 2,5 quadros por segundo a mais nas ruas mais pesadas de uma RX 5700 XT"),
     ("meta_advanced", "Painel de desempenho, áudio, pipelines, lotes de desenho e variáveis extras."),
     ("meta_controls", "Teclado, mouse e controle."),
     ("meta_display", "Janela, resolução, limite de quadros e brilho."),
@@ -553,6 +560,9 @@ static PT: [(&str, &str); 286] = [
     ("v_fullscreen", "Tela cheia"),
     ("v_game_native", "TAA do próprio jogo em 100% (AURIX)"),
     ("v_game_taa", "TAA do próprio jogo"),
+    ("v_int_bright", "Mais clara"),
+    ("v_int_game", "A da camada"),
+    ("v_int_soft", "Suave"),
     ("v_kb_classic", "PC clássico (padrão)"),
     ("v_kb_custom", "Personalizado (as suas teclas)"),
     ("v_kb_darner", "Darner (o bindings.ini dele)"),

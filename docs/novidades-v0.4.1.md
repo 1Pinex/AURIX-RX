@@ -1,7 +1,13 @@
 # AURIX RX v0.4.1
-**Gráfico de volta ao nível do Vodka, ruas que carregam inteiras e mapa que abre e fecha na hora.**
+**Mais FPS na linha RX, gráfico de volta ao nível do Vodka, ruas que carregam inteiras e mapa que abre e fecha na hora.**
 
 ## Novidades da v0.4.1
+
+**Desempenho**
+- Motor novo: o AURIX agora sai da versão mais recente do LumeGX-RDNA1, com os ganhos medidos na RX 5700 XT (sombras do sol de 4,3 para 0,65 ms por quadro, luz dos postes na neblina fora, luz das sondas de tela sem ray tracing, shaders mais leves de iluminação, tecido e sombras, menos espera do processador)
+- Lotes de 128 desenhos de malha (eram 32): de 1,5 a 2,5 FPS a mais nas ruas mais pesadas
+- Placas de 8 GB: distância de desenho 60%, pedestres e trânsito 50%, mais leve que o teste anterior
+- Na primeira vez que abrir, o jogo monta os shaders de novo: o carregamento demora mais só nessa vez
 
 **Mapa e streaming**
 - Streaming elástico: quando o jogo pede muita memória de uma vez (abrir ou fechar o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao normal
@@ -14,16 +20,16 @@
 - Processadores de 9 a 16 threads (como o Ryzen 7 5700X): 8 tarefas de leitura de disco em vez de uma por thread, para sobrar processador para o jogo
 
 **Gráfico**
-- Placas de 8 GB: texturas 1 nível abaixo (eram 2), distância 80% (era 50%), pedestres e trânsito 65%, como o perfil Desempenho do Vodka
+- Placas de 8 GB: texturas 1 nível abaixo (eram 2)
 - Se a placa encher, a camada baixa mais um nível de textura sozinha
 - Texturas com os dois ajustes de detalhe que o jogo pede, como no console (antes um era ignorado)
 - Novo **Filtro de textura** (4×, 8×, 16× ou o do jogo): chão e ruas mais nítidos vistos de lado. 8× por padrão
-- Quem estava com a configuração de fábrica da 0.4.0 passa para a nova sozinho, uma vez. Quem mudou esses valores mantém os seus
+- Nitidez do FSR em 0,4 (era 0,6), para suavizar o contorno na borda das sombras
+- Nova opção **Luz dentro de casa à noite**: Suave por padrão, com um pouco mais de luz num cômodo com a luz apagada e cantos menos escuros
+- Quem estava com a configuração de fábrica da versão anterior passa para a nova sozinho, uma vez. Quem mudou esses valores mantém os seus
 
 **Launcher**
 - Atualizar pelo aviso: clique em "vX.Y.Z disponível" no canto e depois em **Atualizar e reiniciar**. Ele baixa, instala e abre de novo sozinho
-
-Sombras, luz e shaders continuam os mesmos.
 
 ## Requisitos
 - Windows 10 ou 11 de 64 bits, com driver de vídeo recente

@@ -332,6 +332,17 @@ impl App {
         if !paths::game_running() && s.adopt_aurix_041() {
             play::write_world(&s, root.layer.as_ref());
         }
+        // AURIX 0.4.2: 0.4.1's factory world and sharpening, unchanged, become 0.4.2's, the same
+        // way (not while the game runs; then at the next open).
+        if !paths::game_running() {
+            let (world, sharp) = s.adopt_aurix_042();
+            if world {
+                play::write_world(&s, root.layer.as_ref());
+            }
+            if sharp {
+                play::write_upscaler(&s, root.layer.as_ref());
+            }
+        }
         let adopt_unwritten = adopted && (paths::game_running() || !play::write_upscaler(&s, root.layer.as_ref()));
         let lang = Self::lang_of(lang_arg.as_deref().unwrap_or(s.get("ui_language")));
         let page = page_arg.filter(|&p| p < PAGES.len()).unwrap_or_else(|| PAGES.iter().position(|p| p.0 == s.get("last_tab")).unwrap_or(0));
@@ -771,7 +782,8 @@ impl App {
                 .map(|v| ((*v).to_owned(), if *v == "1.0" { format!("{} ({})", self.num(v), t("v_sens_default")) } else { self.num(v) }))
                 .collect(),
             "audio_lock" => vec![("auto".into(), t("v_auto")), ("on".into(), t("v_on")), ("off".into(), t("v_off"))],
-            "mesh_batch" => vec![("32".into(), format!("32 ({})", t("v_default"))), ("64".into(), "64".into()), ("128".into(), "128".into())],
+            "mesh_batch" => vec![("128".into(), format!("128 ({})", t("v_default"))), ("64".into(), "64".into()), ("32".into(), "32".into())],
+            "interior_light" => vec![("game".into(), t("v_int_game")), ("soft".into(), t("v_int_soft")), ("bright".into(), t("v_int_bright"))],
             "pipeline_wait" => vec![("off".into(), t("v_off_f")), ("4".into(), "4 ms".into()), ("8".into(), "8 ms".into()), ("16".into(), "16 ms".into())],
             _ => Vec::new(),
         };
@@ -1944,6 +1956,7 @@ impl App {
         self.picker_card(ui, "draw_scale", "draw_scale", "draw_scale_note", true);
         self.picker_card(ui, "crowd_density", "crowd", "crowd_note", true);
         self.picker_card(ui, "traffic_density", "traffic", "traffic_note", true);
+        self.picker_card(ui, "interior_light", "interior", "interior_note", true);
     }
 
     fn page_controls(&mut self, ui: &mut egui::Ui) {

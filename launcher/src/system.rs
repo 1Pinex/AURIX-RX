@@ -213,10 +213,13 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
         Memory::Six => "8",
         Memory::Four => "4",
     };
+    // AURIX 0.4.2: the world's load, lighter for the frame rate: 0.4.1's 80% draw distance and
+    // 65% people and cars ran the street at 13 to 15 frames a second on an RX 5700 XT (Ryzen 7
+    // 5700X); the layer's notes have 50% draw distance at 18 to 20 where 100% gave 14.8.
     let (mut draw, mut crowd, mut traffic) = match tier {
         Memory::Large => (100, 75, 75),
-        Memory::Eight => (80, 65, 65),
-        Memory::Six => (60, 40, 40),
+        Memory::Eight => (60, 50, 50),
+        Memory::Six => (50, 40, 40),
         Memory::Four => (40, 25, 25),
     };
     // Under 24 GB of RAM (16 GB, the least AURIX asks for): a lighter world, the far objects,
@@ -228,7 +231,7 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
     // XT's compute and a narrower bus, whatever its memory: the lighter world, one step more of
     // upscaling and 4x filtering. Not measured on such a card.
     if entry_card(&g) {
-        (draw, crowd, traffic) = (draw.min(60), crowd.min(40), traffic.min(40));
+        (draw, crowd, traffic) = (draw.min(50), crowd.min(40), traffic.min(40));
         anisotropy = "4";
         upscaler = match upscaler.as_str() {
             "fsr quality" => if h <= 1080 { "fsr balanced" } else { "fsr performance" },
@@ -418,13 +421,13 @@ mod tests {
         let r = recommendation(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165), false);
         assert_eq!(values(&r), ["2560x1440", "fsr native", "60", "full", "default", "16", "100%", "75%", "75%"]);
         let r = recommendation(&hw("NVIDIA GeForce RTX 4060", 8.0, 1920, 1080, 60), false);
-        assert_eq!(values(&r), ["1920x1080", "dlss quality", "60", "1 level down", "default", "8", "80%", "65%", "65%"]);
+        assert_eq!(values(&r), ["1920x1080", "dlss quality", "60", "1 level down", "default", "8", "60%", "50%", "50%"]);
         // 10 GB and more: full.
         let r = recommendation(&hw("NVIDIA GeForce RTX 3080", 10.0, 1920, 1080, 60), false);
         assert_eq!(get(&r, "texture_detail"), "full");
         // 1366x768 is in no list: the largest 16:9 that fits. 6 GB: "Placa leve".
         let r = recommendation(&hw("Intel Arc", 6.0, 1366, 768, 50), false);
-        assert_eq!(values(&r), ["1280x720", "fsr performance", "40", "2 levels down", "2500", "8", "60%", "40%", "40%"]);
+        assert_eq!(values(&r), ["1280x720", "fsr performance", "40", "2 levels down", "2500", "8", "50%", "40%", "40%"]);
         // 2560x1600 (16:10): no 16:10 size fits, the largest 16:9 does.
         let r = recommendation(&hw("AMD", 12.0, 2560, 1600, 60), false);
         assert_eq!(get(&r, "resolution"), "2560x1440");
@@ -435,8 +438,8 @@ mod tests {
     fn an_rx_5700_xt_gets_aurix_own_setup() {
         // The card's memory as `larp.exe adapter` gives it: a little under 8 GB.
         let card = hw("AMD Radeon RX 5700 XT", 7.98, 1920, 1080, 120);
-        assert_eq!(values(&recommendation(&card, true)), ["1920x1080", "dlss quality", "60", "1 level down", "default", "8", "80%", "65%", "65%"]);
-        assert_eq!(values(&recommendation(&card, false)), ["1920x1080", "fsr quality", "60", "1 level down", "default", "8", "80%", "65%", "65%"]);
+        assert_eq!(values(&recommendation(&card, true)), ["1920x1080", "dlss quality", "60", "1 level down", "default", "8", "60%", "50%", "50%"]);
+        assert_eq!(values(&recommendation(&card, false)), ["1920x1080", "fsr quality", "60", "1 level down", "default", "8", "60%", "50%", "50%"]);
         // More memory and a smaller screen: still no native without mesh shaders.
         let vii = hw("Radeon RX Vega 64", 16.0, 1920, 1080, 60);
         assert_eq!(get(&recommendation(&vii, true), "upscaler"), "dlss quality");
@@ -454,9 +457,9 @@ mod tests {
             ("texture_detail", "1 level down"),
             ("stream_budget", "default"),
             ("anisotropy", "8"),
-            ("draw_scale", "80%"),
-            ("crowd_density", "65%"),
-            ("traffic_density", "65%"),
+            ("draw_scale", "60%"),
+            ("crowd_density", "50%"),
+            ("traffic_density", "50%"),
         ];
         let card = hw("AMD Radeon RX 5700 XT", 7.98, 1920, 1080, 60);
         let r = recommendation(&card, false);
@@ -472,10 +475,10 @@ mod tests {
         assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "2000", "4", "40%", "25%", "25%"]);
         // The RX 5500 XT of 8 GB: its memory's textures, an entry card's world and upscaling.
         let r = recommendation(&hw("AMD Radeon RX 5500 XT", 7.98, 1920, 1080, 60), false);
-        assert_eq!(values(&r), ["1920x1080", "fsr balanced", "60", "1 level down", "default", "4", "60%", "40%", "40%"]);
+        assert_eq!(values(&r), ["1920x1080", "fsr balanced", "60", "1 level down", "default", "4", "50%", "40%", "40%"]);
         // The RX 5600 XT of 6 GB is no entry card.
         let r = recommendation(&hw("AMD Radeon RX 5600 XT", 5.98, 1920, 1080, 60), false);
-        assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "2500", "8", "60%", "40%", "40%"]);
+        assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "2500", "8", "50%", "40%", "40%"]);
         let mut pc = hw("AMD Radeon RX 5700 XT", 7.98, 1920, 1080, 60);
         pc.ram_gb = 15.9;
         let r = recommendation(&pc, false);

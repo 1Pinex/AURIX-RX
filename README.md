@@ -127,7 +127,7 @@ processador e na memória de vídeo.
 
 ## Compilar (para quem quer mexer)
 O AURIX RX é uma versão modificada de uma camada de compatibilidade de código aberto
-(LumeGX-RDNA1, versão `1.0.8-beta.2`).
+(LumeGX-RDNA1, a `main` depois do PR #45, commit `e9e35c8`).
 - `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
   adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
 - `patches/larp-f9-overlay.patch`: o painel do F9 em três estados.
@@ -166,8 +166,9 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   (ByBogdy/victory-bogdy v2.4.0), GPL-3.0-or-later.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
-Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `v1.0.8-beta.2`) e compile com
-`cargo build --release --locked -p larp`.
+Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
+`cargo build --release --locked -p larp`. O build também compila os shaders de substituição em
+`target\shader-replace`; numa instalação, eles vão para `bin\shader-replace-aurix`.
 
 ## Licença
 GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).

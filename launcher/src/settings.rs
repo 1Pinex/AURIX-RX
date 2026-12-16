@@ -24,16 +24,21 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "game native"),
     ("fsr_version", "newest"),
     ("dlss_model", "e"),
-    ("sharpening", "1"),
+    // AURIX 0.4.2: FSR's sharpening at 0.4: 0.6 and over can draw a rim along a shadow's
+    // edge (seen in 0.4.1's test, not measured apart).
+    ("sharpening", "0.4"),
     ("frame_generation", "off"),
     ("texture_detail", "1 level down"),
     ("stream_budget", "default"),
     // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game` is the title's own.
     ("anisotropy", "8"),
-    // AURIX: the world's load for an 8 GB card (VODKA's Performance). The layer's own is 100%.
-    ("draw_scale", "80%"),
-    ("crowd_density", "65%"),
-    ("traffic_density", "65%"),
+    // AURIX 0.4.2: the world's load for an 8 GB card, for the frame rate: 0.4.1's 80% and 65%
+    // ran the street at 13 to 15 frames a second on an RX 5700 XT. The layer's own is 100%.
+    ("draw_scale", "60%"),
+    ("crowd_density", "50%"),
+    ("traffic_density", "50%"),
+    // AURIX 0.4.2: the light in a room with no lamp on (`play::interior_light`).
+    ("interior_light", "soft"),
     ("input", "auto"),
     ("keyboard", "classic"),
     ("darner_mouse", "off"),
@@ -47,7 +52,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("metrics", "off"),
     ("pipelines_all", "on"),
     ("pipeline_wait", "off"),
-    ("mesh_batch", "32"),
+    ("mesh_batch", "128"),
     ("extra", ""),
     ("close_on_play", "on"),
     ("last_tab", "game"),
@@ -185,7 +190,7 @@ impl Settings {
             ("crowd_density", "65%"),
             ("traffic_density", "65%"),
         ];
-        if self.get("aurix_defaults") == "041" {
+        if matches!(self.get("aurix_defaults"), "041" | "042") {
             return false;
         }
         self.set("aurix_defaults", "041");
@@ -196,6 +201,44 @@ impl Settings {
             self.set(k, v);
         }
         true
+    }
+
+    /// AURIX 0.4.2's factory choices over 0.4.1's, each where it is still 0.4.1's (a player's
+    /// own stays), once: the file is then marked `042`. The world (80% draw distance, 65% people
+    /// and cars) for the frame rate; FSR's sharpening (1 or 0.6) to 0.4; mesh batches of 32 to
+    /// 128; and the variables of the older layer that this one has not (`LARP_MESH_REUSE_ARGS`,
+    /// `LARP_AMBIENT_DAYLIGHT`, `LARP_AMBIENT_ROOMS`) out of `extra`. Whether the world or the
+    /// sharpening changed: the game's files are to be written to match ([`crate::play::write_world`],
+    /// [`crate::play::write_upscaler`]).
+    pub fn adopt_aurix_042(&mut self) -> (bool, bool) {
+        if self.get("aurix_defaults") == "042" {
+            return (false, false);
+        }
+        self.set("aurix_defaults", "042");
+        let world_041 = [("draw_scale", "80%"), ("crowd_density", "65%"), ("traffic_density", "65%")];
+        let world = world_041.iter().all(|&(k, v)| self.get(k) == v);
+        if world {
+            for (k, v) in [("draw_scale", "60%"), ("crowd_density", "50%"), ("traffic_density", "50%")] {
+                self.set(k, v);
+            }
+        }
+        let sharp = matches!(self.get("sharpening"), "1" | "0.6");
+        if sharp {
+            self.set("sharpening", "0.4");
+        }
+        if self.get("mesh_batch") == "32" {
+            self.set("mesh_batch", "128");
+        }
+        const GONE: [&str; 3] = ["LARP_MESH_REUSE_ARGS", "LARP_AMBIENT_DAYLIGHT", "LARP_AMBIENT_ROOMS"];
+        let extra = self.get("extra").to_owned();
+        let kept: Vec<&str> = extra
+            .split(';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .filter(|p| !GONE.iter().any(|g| p.split_once('=').is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(g))))
+            .collect();
+        self.set("extra", kept.join("; "));
+        (world, sharp)
     }
 
     /// The choices back to their defaults, but the game folder (`game_dir`) and what
@@ -235,6 +278,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_041_factory_choices_move_to_042_once_and_a_players_own_stay() {
+        let old = "draw_scale = 80%\r\ncrowd_density = 65%\r\ntraffic_density = 65%\r\nsharpening = 0.6\r\n\
+                   mesh_batch = 32\r\naurix_defaults = 041\r\nextra = LARP_MESH_REUSE_ARGS=1; LARP_MESH_SKIP_BINDS=1; \
+                   LARP_AMBIENT_DAYLIGHT=1; LARP_AMBIENT_ROOMS=1; LARP_X=2\r\n";
+        let mut s = Settings::parse(old);
+        assert!(!s.adopt_aurix_041());
+        assert_eq!(s.adopt_aurix_042(), (true, true));
+        assert_eq!(
+            ["draw_scale", "crowd_density", "traffic_density", "sharpening", "mesh_batch"].map(|k| s.get(k)),
+            ["60%", "50%", "50%", "0.4", "128"]
+        );
+        assert_eq!(s.get("extra"), "LARP_MESH_SKIP_BINDS=1; LARP_X=2");
+        assert_eq!(s.get("aurix_defaults"), "042");
+        // Marked: nothing moves again, and 0.4.1's step is not taken over it.
+        let mut again = Settings::parse(&s.text().replace("60%", "80%"));
+        assert_eq!(again.adopt_aurix_042(), (false, false));
+        assert!(!again.adopt_aurix_041());
+        assert_eq!(again.get("draw_scale"), "80%");
+        // A player's own world and sharpening stay.
+        let mut own = Settings::parse(&old.replace("crowd_density = 65%", "crowd_density = 85%").replace("0.6", "0.8"));
+        assert_eq!(own.adopt_aurix_042(), (false, false));
+        assert_eq!([own.get("draw_scale"), own.get("sharpening")], ["80%", "0.8"]);
+    }
 
     #[test]
     fn known_keys_are_read_unknown_ones_dropped_and_missing_ones_defaulted() {
