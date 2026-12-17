@@ -21,8 +21,8 @@ index 596bf11..7ed6ef2 100644
 +}
 +
 +// ---------------------------------------------------------------------------
-+// Blocks kept committed (AURIX, adapted from VODKA's warm pool, after
-+// ExzoTikStyle's larpcity/larp#6758; GPL-3.0-or-later).
++// Blocks kept committed (AURIX, adapted from GPL-3.0-or-later code; see
++// NOTICE).
 +//
 +// The map, the pause menu and a loaded save give back much of the world's
 +// streamed memory and ask for as much again at once. Each block given back
@@ -424,8 +424,8 @@ index 98c55f4..e9d0b4a 100644
 +// The steady workers (AURIX). On a processor of 16 threads the layer runs 16
 +// workers, which in a street's steady streaming take processors the title's
 +// own threads want; with 8 the map, the pause menu and a loaded save waited
-+// longer on their burst of reads (one per thread is what VODKA runs on a PC
-+// with more than 16 GB of RAM). `LARP_DSTORAGE_STEADY=<n>`: the first `n`
++// longer on their burst of reads than with one worker per thread.
++// `LARP_DSTORAGE_STEADY=<n>`: the first `n`
 +// workers always take reads, the rest only while more than twice `n` reads
 +// wait for a worker (a burst), looking again at each wake or within 50 ms.
 +// Unset: every worker always takes reads, as before.
@@ -536,8 +536,8 @@ index 0000000..748b3f8
 --- /dev/null
 +++ b/crates/larp-hle/src/modules/dstorage/inflate_cache.rs
 @@ -0,0 +1,172 @@
-+//! Decoded zlib blocks kept in memory (AURIX, adapted from VODKA's
-+//! `inflate_cache`, skuza-oss; GPL-3.0-or-later).
++//! Decoded zlib blocks kept in memory (AURIX, adapted from
++//! GPL-3.0-or-later code; see NOTICE).
 +//!
 +//! The map, the pause menu and a loaded save ask again for blocks the title
 +//! read moments before, and each ask read the compressed bytes and inflated

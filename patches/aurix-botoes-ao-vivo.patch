@@ -12,8 +12,8 @@ index 90ec65e..8a5be4b 100644
 -    //     ([`auto_prompt_style`]): key caps for mouse & keyboard or with no pad, PlayStation
 -    //     symbols for a DualSense/DS4, else the stock Xbox prompts
 +    // Button prompts (PlayStation symbols, PC keyboard key caps, stock Xbox):
-+    //   LARP_PROMPTS=auto (default): live, by the device used last (AURIX, after Vodka
-+    //     NoMesh 0.4.6): every prompt on screen switches when a pad, a key or a mouse
++    //   LARP_PROMPTS=auto (default): live, by the device used last (AURIX): every
++    //     prompt on screen switches when a pad, a key or a mouse
 +    //     button is pressed, also for a pad connected after the start. Before any input,
 +    //     the start's choice ([`auto_prompt_style`]). With LARP_CONTROLS=mnk key caps
 +    //     always; with LARP_CONTROLS=pad the keyboard does not switch them.
@@ -726,7 +726,7 @@ index e429a9f..fdbfbb7 100644
 -/// `None` when a tag runs past the range.
 +/// `None` when `range` is inverted or out of bounds, or a tag runs past it.
  fn tags(bytes: &[u8], range: Range<usize>) -> Option<Vec<Tag>> {
-+    // Check the whole range even if an End tag stops the walk early (pLexiiCoGrapher, #1397).
++    // Check the whole range even if an End tag stops the walk early.
 +    if range.start > range.end || range.end > bytes.len() {
 +        return None;
 +    }
@@ -1357,8 +1357,8 @@ index 901259f..d62e283 100644
 +        if code != 0 {
 +            return code + 2;
 +        }
-+        // A partial layout can route X to A with no replacement for X
-+        // (#1147, #1171). Don't also show Space on X when that key now
++        // A partial layout can route X to A with no replacement for X.
++        // Don't also show Space on X when that key now
 +        // presses A. Keep the title's button picture until a route exists.
 +        if self.0 != 0
 +            && let Some(i) = FOOT_SOURCES.iter().position(|&from| from == source)
@@ -3032,7 +3032,7 @@ index b4a6de0..1546b62 100644
  }
  
 +/// The kind of device the player used last, for button prompts that switch
-+/// live (`LARP_PROMPTS=auto`, AURIX; after Vodka NoMesh 0.4.6).
++/// live (`LARP_PROMPTS=auto`, AURIX).
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum LastInput {
 +    /// A key or a mouse button.

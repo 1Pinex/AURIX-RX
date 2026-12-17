@@ -124,8 +124,8 @@ index 0000000..febe575
 +++ b/crates/larp-hle/src/screenfx.rs
 @@ -0,0 +1,362 @@
 +//! The title's screen effects that can be turned down, build 1.0.2.1 only:
-+//! the settings' `lens_flares`, `vignette` and `film_grain` rows (AURIX,
-+//! after Vodka's screen effects).
++//! the settings' `lens_flares`, `vignette` and `film_grain` rows
++//! (AURIX).
 +//!
 +//! Once a frame the title builds its post-processing settings from the
 +//! frame's time-of-day values (one `f32` a variable) and the vignettes asked

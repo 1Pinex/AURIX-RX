@@ -1,5 +1,5 @@
 //! `launcher.ini`: the launcher's choices, as `launcher.ps1` kept them (the same keys, order and
-//! format as the LumeGX launcher's, so that a folder moves between the two keeping every choice).
+//! format as the base launcher's, so that a folder moves between the two keeping every choice).
 //! A line `key = value`; unknown keys are dropped, a key missing takes its default.
 //!
 //! AURIX's defaults are its "Visual nativo" preset (the game's own upscaler and TAA at 100%,
@@ -74,11 +74,21 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("aurix_defaults", ""),
     // AURIX: the last session's frame rate, read from the layer's log ([`crate::perf::Last`]).
     ("perf_last", ""),
+    // AURIX 0.4.7: what is new and not seen yet ([`crate::news`]), and the downloads the player
+    // said no to (their marks stay away).
+    ("news_from", ""),
+    ("news_seen", ""),
+    ("parts_skipped", ""),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
 /// kept by the caller); the language of the launcher and the hidden keys are not touched.
-pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "aurix_defaults", "perf_last"];
+pub const RESET_KEEPS: &[&str] = &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "aurix_defaults", "perf_last", "news_from", "news_seen", "parts_skipped"];
+
+/// A choice's default.
+pub fn default_of(key: &str) -> &'static str {
+    DEFAULTS.iter().find(|d| d.0 == key).map_or("", |d| d.1)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -158,7 +168,7 @@ impl Settings {
         (read != *saved).then_some(read)
     }
 
-    /// A folder that ran AURIX's preset through the LumeGX launcher (FSR native, with
+    /// A folder that ran AURIX's preset through the base launcher (FSR native, with
     /// `LARP_UPSCALER=dlss` in `extra` asking the game for DLSS over it): the same as AURIX's own
     /// choice, `game native`, with that piece taken out of `extra` (the others stay). Whether it
     /// changed anything. Only the native mode: another mode under that variable was the title's

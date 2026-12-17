@@ -31,8 +31,8 @@ index 864e7da..596bf11 100644
      done
  }
  
-+// A refused hand-out the title retries at once (AURIX, after RussianSanta12's
-+// larpcity/larp#6659 as VODKA has it; GPL-3.0-or-later). On a scene change
++// A refused hand-out the title retries at once (AURIX, adapted from
++// GPL-3.0-or-later code; see NOTICE). On a scene change
 +// (the map opened or closed) the title's thread can be refused thousands of
 +// times while nothing is given back; past [`REFUSAL_SPIN`] refusals in a row
 +// with no release between them, each further one yields the thread once, both
@@ -95,8 +95,8 @@ index 864e7da..596bf11 100644
  }
  
 +// ---------------------------------------------------------------------------
-+// The elastic budget (AURIX, adapted from VODKA's, after LarpCity PR #5691;
-+// GPL-3.0-or-later).
++// The elastic budget (AURIX, adapted from GPL-3.0-or-later code; see
++// NOTICE).
 +//
 +// The pool budget the title runs with is its own; a new scene (the map
 +// opened or closed, a fast turn back down a street) asks for more at once,

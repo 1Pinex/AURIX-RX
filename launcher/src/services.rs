@@ -1,5 +1,5 @@
 //! The launcher's other services: the last crash, the logs' zip, the saves of a layer's folder
-//! (LumeGX or AURIX) beside this one, the shader cache, NVIDIA's shader heap.
+//! (the base's or AURIX's) beside this one, the shader cache, NVIDIA's shader heap.
 //!
 //! AURIX reports no crash to the base's project (its build is modified): a crash's logs are
 //! zipped and shown, to keep with the AURIX kit's runs.
@@ -92,7 +92,7 @@ fn saves_in(data: &Path) -> (usize, Option<std::time::SystemTime>) {
     (n, newest)
 }
 
-/// A LumeGX folder beside this one with saves, when this one has none: (folder, files, newest).
+/// A base layer folder beside this one with saves, when this one has none: (folder, files, newest).
 pub fn other_saves(root: &Root) -> Option<(PathBuf, usize, i64)> {
     let layer = root.layer.as_ref()?;
     if !root.packaged || saves_in(&layer.home.join("data")).0 > 0 {

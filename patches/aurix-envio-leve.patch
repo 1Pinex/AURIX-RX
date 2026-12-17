@@ -27,7 +27,7 @@ index 76e02a2..631c7e9 100644
      }
      crate::pipeline::save_lists_soon();
      crate::shadow::let_go_idle();
-+    // Upload memory no copy has used for a while goes back (Vodka NoMesh).
++    // Upload memory no copy has used for a while goes back.
 +    let finished = finished();
 +    crate::shadow::trim_uploads(finished, now, false);
 +    crate::heapfeed::trim_uploads(finished, now, false);

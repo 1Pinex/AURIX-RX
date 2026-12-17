@@ -3,7 +3,7 @@ index a730b93..f5cf7b8 100644
 --- a/crates/larp-gpu/src/overlay.rs
 +++ b/crates/larp-gpu/src/overlay.rs
 @@ -234,7 +234,7 @@ impl Look {
- // and the AURIX red as the one accent, laid out after Vodka NoMesh's panels
+ // and the AURIX red as the one accent, laid out in panels
  // (an accent bar on the chosen row, a line under the title).
  /// The AURIX red, as in the launcher.
 -const ACCENT: [u8; 3] = [237, 28, 46];

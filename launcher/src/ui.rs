@@ -1,13 +1,19 @@
-//! The window: the header (name, version, status, language), the pages on the left (Game,
-//! Display, Quality, Controls, Advanced, Saves, Mods, Logs, System), the footer (PLAY and its menu), as
-//! `launcher.ps1` drew them, and the work behind them (the base's release check, the downloads)
-//! on threads of their own so that the window is never held.
+//! The window: the rail on the left (the pages, the version, the language), the page, the footer
+//! (PLAY and its menu), and the work behind them (the look for a newer version, the downloads)
+//! on threads of their own so that the window is never held. This file holds the state and the
+//! work; `ui/widgets.rs` the controls, `ui/shell.rs` what is around the pages, `ui/pages.rs` and
+//! `ui/library_pages.rs` the pages.
 //!
-//! AURIX RX's look (v0.3): a graphite frame (the rail on the left, the footer with PLAY) around a
-//! lighter page, a store-like banner on the game page and an AMD-red accent. Updates come from
-//! the project's own GitHub releases (`update.rs`).
+//! AURIX RX's look: a graphite frame around a page a step lighter, and AMD's red for what acts:
+//! PLAY, what is picked, and the marks of what is new. Updates come from the project's own GitHub
+//! releases (`update.rs`).
 
-use std::collections::VecDeque;
+mod library_pages;
+mod pages;
+mod shell;
+mod widgets;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -19,7 +25,9 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{deps, library, perf, play, services};
+use crate::{deps, library, news, perf, play, prepare, services};
+use shell::gpu_short;
+use widgets::{button, paint_text, part_of, work_bar};
 
 /// The palette: a graphite frame, a page a step lighter, an AMD-red accent.
 mod ui_colors {
@@ -100,18 +108,12 @@ fn icon(px: f32) -> FontId {
     font(px, "icons")
 }
 
-/// Text in upper case with room between the letters (the section titles, the "by" pill).
-fn spaced(s: &str, font: FontId, color: Color32, spacing: f32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    job.append(&s.to_uppercase(), 0.0, egui::TextFormat { font_id: font, color, extra_letter_spacing: spacing, ..Default::default() });
-    job
-}
-
-/// The pages: id, text key, glyph, the key of the line under its title. AURIX 0.4.6: Saves,
-/// Mods and Logs; the rail groups the settings (1 to 4) and the rest (5 on).
-const PAGES: [(&str, &str, char, &str); 9] = [
+/// The pages: id, text key, glyph, the key of the line under its title. The rail groups the
+/// settings (1 to 5) and the rest (6 on).
+const PAGES: [(&str, &str, char, &str); 10] = [
     ("game", "tab_game", '\u{E7FC}', "meta_game"),
     ("display", "tab_display", '\u{E7F4}', "meta_display"),
+    ("upscaling", "tab_upscaling", '\u{E740}', "meta_upscaling"),
     ("quality", "tab_quality", '\u{E91B}', "meta_quality"),
     ("controls", "tab_controls", '\u{E962}', "meta_controls"),
     ("advanced", "tab_advanced", '\u{E9E9}', "meta_advanced"),
@@ -120,12 +122,24 @@ const PAGES: [(&str, &str, char, &str); 9] = [
     ("logs", "tab_logs", '\u{E9D9}', "meta_logs"),
     ("tools", "tab_tools", '\u{E90F}', "meta_tools"),
 ];
-const P_ADVANCED: usize = 4;
-const P_SAVES: usize = 5;
-const P_MODS: usize = 6;
-const P_LOGS: usize = 7;
+/// The settings' pages, first and last.
+const P_SETTINGS: (usize, usize) = (1, 5);
+const P_ADVANCED: usize = 5;
+const P_SAVES: usize = 6;
+const P_MODS: usize = 7;
+const P_LOGS: usize = 8;
+const P_TOOLS: usize = 9;
 /// The rail's group titles: before which page, and the text key.
 const RAIL_GROUPS: [(usize, &str); 2] = [(1, "rail_settings"), (P_SAVES, "rail_more")];
+
+/// The choices of each settings page, for "changed" and for putting a page back.
+const PAGE_KEYS: [(&str, &[&str]); 5] = [
+    ("display", &["window_mode", "resolution", "frame_rate", "exposure", "lens_flares", "interior_light"]),
+    ("upscaling", &["upscaler", "dlss_model", "fsr_version", "sharpening", "frame_generation"]),
+    ("quality", &["texture_detail", "anisotropy", "stream_budget", "draw_scale", "crowd_density", "traffic_density"]),
+    ("controls", &["input", "prompts", "first_person", "keyboard", "mouse_sens", "invert_y", "ds_triggers"]),
+    ("advanced", &["pipelines_all", "pipeline_wait", "mesh_batch", "perf_panel", "audio_lock", "extra"]),
+];
 
 /// The rail's width and the footer's height.
 const RAIL_W: f32 = 224.0;
@@ -133,7 +147,10 @@ const FOOTER_H: f32 = 72.0;
 
 /// The system fonts the launcher draws with (Segoe UI, its bold, black and black italic,
 /// Segoe's icons), egui's own where one is missing.
-pub fn fonts(ctx: &egui::Context) {
+///
+/// `asian`: the languages whose letters are not in Segoe UI, each from Windows' own font, read
+/// only when they are shown (tens of MB).
+pub fn fonts(ctx: &egui::Context, asian: &[Lang]) {
     let mut defs = egui::FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let mut load = |name: &str, files: &[&str]| -> bool {
@@ -151,7 +168,19 @@ pub fn fonts(ctx: &egui::Context) {
     let black = load("segoe-black", &["seguibl.ttf"]);
     let black_italic = load("segoe-black-italic", &["seguibli.ttf", "segoeuiz.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
-    let fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut far = Vec::new();
+    for l in asian {
+        let (name, files): (&str, &[&str]) = match l {
+            Lang::Zh => ("zh", &["msyh.ttc", "simsun.ttc"]),
+            Lang::Ja => ("ja", &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"]),
+            Lang::Ko => ("ko", &["malgun.ttf", "gulim.ttc"]),
+            _ => continue,
+        };
+        if load(name, files) {
+            far.push(name.to_owned());
+        }
+    }
+    let fallback: Vec<String> = far.into_iter().chain(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default()).collect();
     let with = |first: &[&str]| -> Vec<String> { first.iter().map(|s| (*s).to_owned()).chain(fallback.iter().cloned()).collect() };
     if ui {
         defs.families.insert(FontFamily::Proportional, with(&["segoe"]));
@@ -343,6 +372,13 @@ enum Then {
     Reset,
 }
 
+/// A short note at the bottom of the window, and the choices its "Undo" puts back.
+struct Toast {
+    text: String,
+    undo: Vec<(String, String)>,
+    at: std::time::Instant,
+}
+
 /// A question or a note, shown in the launcher's own window. Not Windows' message box:
 /// called inside a frame, its box never showed (it waits for an idle queue the window's paint
 /// never leaves) while it held the window, so that nothing took a click.
@@ -387,7 +423,7 @@ pub struct App {
     /// AURIX 0.4.4: STOP pressed, the game closing on a thread of its own: the processes that
     /// could not be ended.
     stopping: Option<Receiver<Vec<u32>>>,
-    /// AURIX's preset adopted from the LumeGX launcher's (`extra`) and the game's file not yet
+    /// AURIX's preset adopted from the base launcher's (`extra`) and the game's file not yet
     /// written to match (the game ran): written when it ends, in place of what it holds.
     adopt_unwritten: bool,
     /// `--screenshot`: the picture asked for, if any.
@@ -403,13 +439,34 @@ pub struct App {
     threads: usize,
     /// AURIX 0.4.6: how the next start goes (PLAY's menu); back to the usual once started.
     play_mode: play::Mode,
-    /// A "prepare shaders only" run is under way: its end is told.
-    prep_running: bool,
-    /// The shaders kept on disk, read on a thread of their own, and whether the end of a
-    /// preparation waits on the next reading to be told.
+    /// AURIX 0.4.7: the shaders being prepared from here, and whether the next preparation
+    /// starts the game once done.
+    prep: Option<prepare::Run>,
+    prep_then_play: bool,
+    /// The shaders kept on disk, read on a thread of their own.
     shaders: Option<library::Shaders>,
     shaders_rx: Option<Receiver<library::Shaders>>,
-    prep_report: bool,
+    /// When the page was opened (the window's time), for what moves in.
+    page_at: f64,
+    /// What is new: when each row was first on the screen, and those already seen whose tag
+    /// stays while the page is open; the row a link led to.
+    news_since: HashMap<&'static str, f64>,
+    news_shown: HashSet<&'static str>,
+    lead: Option<&'static str>,
+    /// The settings' search, "changed only", and while they draw: the page, the section waiting
+    /// for its first row, whether any row was found.
+    find: String,
+    find_changed: bool,
+    find_page: &'static str,
+    find_section: Option<&'static str>,
+    find_any: bool,
+    /// The Asian letters read so far, and whether a list of languages is open (it shows all).
+    letters: Vec<Lang>,
+    lang_open: bool,
+    toast: Option<Toast>,
+    /// `--act menu` and `--act lang`: PLAY's menu or the languages opened for a picture.
+    menu_ask: bool,
+    lang_ask: bool,
     /// The Logs page.
     log: LogView,
     /// The Saves page: when it was read, the saves, the copies' count.
@@ -427,7 +484,8 @@ struct LogView {
     bytes: u64,
     follow: bool,
     problems: bool,
-    previous: bool,
+    /// Which log: the run's, the one before, the last preparation's.
+    which: usize,
 }
 
 impl App {
@@ -438,7 +496,7 @@ impl App {
         // launcher's own at the first frame: `saved` is the file as it was).
         let mut s = loaded.clone();
         play::sync_from_game(&mut s, root.layer.as_ref());
-        // AURIX's preset as the LumeGX launcher ran it, made AURIX's own choice; the game's file
+        // AURIX's preset as the base launcher ran it, made AURIX's own choice; the game's file
         // written to match at once (or when the game that runs ends), so that its `fsr` is not
         // taken back as an F10 choice.
         let adopted = s.adopt_lumegx_preset();
@@ -461,6 +519,7 @@ impl App {
         // AURIX 0.4.4: the pipeline wait (only the launcher's file: nothing of the game's to write).
         s.adopt_aurix_043();
         s.adopt_aurix_names();
+        news::begin(&mut s, first_open, paths::AURIX_VERSION);
         let adopt_unwritten = adopted && (paths::game_running() || !play::write_upscaler(&s, root.layer.as_ref()));
         let lang = Self::lang_of(lang_arg.as_deref().unwrap_or(s.get("ui_language")));
         let page = page_arg.filter(|&p| p < PAGES.len()).unwrap_or_else(|| PAGES.iter().position(|p| p.0 == s.get("last_tab")).unwrap_or(0));
@@ -506,10 +565,24 @@ impl App {
             trim_undo: None,
             threads: std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
             play_mode: play::Mode::Usual,
-            prep_running: false,
+            prep: None,
+            prep_then_play: false,
             shaders: None,
             shaders_rx,
-            prep_report: false,
+            page_at: 0.0,
+            news_since: HashMap::new(),
+            news_shown: HashSet::new(),
+            lead: None,
+            find: String::new(),
+            find_changed: false,
+            find_page: "",
+            find_section: None,
+            find_any: false,
+            letters: Vec::new(),
+            lang_open: false,
+            lang_ask: false,
+            toast: None,
+            menu_ask: false,
             log: LogView { follow: true, ..Default::default() },
             saves_seen: None,
             mods_seen: None,
@@ -517,17 +590,25 @@ impl App {
         }
     }
 
-    fn lang_of(code: &str) -> Lang {
-        match code {
-            "pt" => Lang::Pt,
-            "en" => Lang::En,
-            _ => {
-                use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-                // SAFETY: a plain query.
-                let id = unsafe { GetUserDefaultUILanguage() };
-                if id & 0x3ff == 0x16 { Lang::Pt } else { Lang::En }
-            }
+    pub fn lang_of(code: &str) -> Lang {
+        Lang::of_code(code).unwrap_or_else(|| {
+            use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+            // SAFETY: a plain query.
+            Lang::of_windows(unsafe { GetUserDefaultUILanguage() })
+        })
+    }
+
+    /// The page `n` opened: what moves in does so again, and the last page's tags go.
+    fn go(&mut self, n: usize) {
+        if self.page != n {
+            self.page = n;
+            self.page_at = f64::INFINITY;
+            self.news_shown.clear();
+            self.news_since.clear();
+            self.lead = None;
         }
+        self.find.clear();
+        self.find_changed = false;
     }
 
     fn t(&self, key: &str) -> &'static str {
@@ -661,7 +742,7 @@ impl App {
     }
 
     fn num(&self, v: &str) -> String {
-        if self.lang == Lang::Pt { v.replace('.', ",") } else { v.to_owned() }
+        v.replace('.', &self.lang.marks().1.to_string())
     }
 
     fn game_state(&self) -> GameExe {
@@ -957,7 +1038,7 @@ impl App {
             match self.game_state() {
                 GameExe::Ok => {}
                 other => {
-                    self.page = 0;
+                    self.go(0);
                     let msg = match other {
                         GameExe::Empty(n) => fmt(self.t("m_game_empty"), &[&paths::format_bytes(n)]),
                         GameExe::Cloud => self.t("m_game_cloud").to_owned(),
@@ -975,7 +1056,7 @@ impl App {
             return;
         }
         if from <= 2 && !play::has_agility(Some(&layer)) {
-            self.page = 0;
+            self.go(P_TOOLS);
             self.ask(self.t("m_agility"), Kind::Warning, Then::Play(3));
             return;
         }
@@ -997,13 +1078,11 @@ impl App {
         self.saved = self.s.clone();
         let mode = std::mem::take(&mut self.play_mode);
         match play::start(&self.s, &layer, mode) {
-            Ok(()) => {
+            Ok(child) => {
                 // PLAY wrote the game's files.
                 self.adopt_unwritten = false;
                 if mode == play::Mode::PrepareOnly {
-                    // The launcher stays open to tell when the shaders are made.
-                    self.prep_running = true;
-                    self.say(self.t("prep_started"), Kind::Info);
+                    self.prep = Some(prepare::Run::new(prepare::file(&layer), child, std::mem::take(&mut self.prep_then_play)));
                 } else if self.s.on("close_on_play") {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1018,6 +1097,37 @@ impl App {
     fn play_as(&mut self, ctx: &egui::Context, mode: play::Mode) {
         self.play_mode = mode;
         self.play(ctx, 0);
+    }
+
+    /// The shaders prepared from here, with the bar in the footer; then the game, if asked.
+    fn prepare(&mut self, ctx: &egui::Context, then_play: bool) {
+        if self.prep.is_none() {
+            self.prep_then_play = then_play;
+            self.play_as(ctx, play::Mode::PrepareOnly);
+        }
+    }
+
+    /// A look at the preparation under way: its end is told, and starts the game if asked.
+    fn poll_prepare(&mut self, ctx: &egui::Context) {
+        let Some(run) = &mut self.prep else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if run.look() == prepare::Look::Going {
+            return;
+        }
+        let Some(run) = self.prep.take() else { return };
+        self.read_shaders();
+        self.cache_mb = None;
+        match run.state.phase {
+            prepare::Phase::Done => {
+                let made = paths::thousands(run.state.made, self.lang.marks().0);
+                self.note(fmt(self.t("prep_done"), &[&made, &duration(run.state.ms)]), Vec::new());
+                if run.then_play {
+                    self.play_as(ctx, play::Mode::Prepared);
+                }
+            }
+            _ if run.stopping() => self.note(self.t("prep_stopped"), Vec::new()),
+            _ => self.say(self.t("prep_ended"), Kind::Error),
+        }
     }
 
     /// The shaders kept on disk read again, on a thread of their own.
@@ -1040,10 +1150,10 @@ impl App {
         if sh.pipelines == 0 {
             out.push((self.t("sh_none").to_owned(), c::WARN));
         } else {
-            out.push((fmt(self.t("sh_ready"), &[&thousands(sh.pipelines), &paths::format_bytes(sh.bytes)]), c::GOOD));
+            out.push((fmt(self.t("sh_ready"), &[&paths::thousands(sh.pipelines, self.lang.marks().0), &paths::format_bytes(sh.bytes)]), c::GOOD));
         }
         if let Some((made, ms)) = sh.last {
-            out.push((fmt(self.t("sh_last"), &[&thousands(made), &duration(ms)]), c::MUTED));
+            out.push((fmt(self.t("sh_last"), &[&paths::thousands(made, self.lang.marks().0), &duration(ms)]), c::MUTED));
         }
         if !sh.listed {
             out.push((self.t("sh_unlisted").to_owned(), c::MUTED));
@@ -1129,10 +1239,7 @@ impl App {
             return;
         }
         let title = self.t(if export { "t_export" } else { "t_import" });
-        let lang = match self.lang {
-            Lang::Pt => "pt-BR",
-            Lang::En => "en",
-        };
+        let lang = self.lang.of_game();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let done = paths::pick_ini(title, "aurix-settings-export.ini", export).map(|file| {
@@ -1184,16 +1291,16 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_prepare(ctx);
         // Every two seconds: the game ended since the last look? Then its F10 menu's changes.
         if self.game_checked.is_none_or(|t| t.elapsed().as_secs() >= 2) {
             self.game_checked = Some(std::time::Instant::now());
-            let running = paths::game_running();
+            // A preparation is the game's program too: not a game being played.
+            // Nor is the same program asked for the card's name, as the launcher opens.
+            let asking = self.hw_rx.is_some() && ctx.input(|i| i.time) < 15.0;
+            let running = self.prep.is_none() && !asking && paths::game_running();
             self.live = if running { self.root.layer.as_ref().and_then(|l| perf::read_log(&l.home.join("logs").join("play.log"), 0.0, 256 << 10)) } else { None };
             if self.game_was_running && !running {
-                // AURIX 0.4.6: the shaders read again; a preparation's end told once read.
-                if std::mem::take(&mut self.prep_running) {
-                    self.prep_report = true;
-                }
                 self.read_shaders();
                 self.take_last_session();
                 play::sync_from_game(&mut self.s, self.root.layer.as_ref());
@@ -1228,13 +1335,6 @@ impl App {
             && let Ok(sh) = rx.try_recv()
         {
             self.shaders_rx = None;
-            if std::mem::take(&mut self.prep_report) {
-                let msg = match sh.last.filter(|_| sh.last_newest) {
-                    Some((made, ms)) => fmt(self.t("prep_done"), &[&thousands(made), &duration(ms)]),
-                    None => self.t("prep_ended").to_owned(),
-                };
-                self.say(msg, Kind::Info);
-            }
             self.shaders = Some(sh);
         }
         if let Some(rx) = &self.hw_rx
@@ -1277,8 +1377,7 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
-                    self.say(fmt(self.t("m_deps_done"), &[&lines.join("
-")]), Kind::Info);
+                    self.say(fmt(self.t("m_deps_done"), &[&lines.join("\n")]), Kind::Info);
                 }
                 (None, _) => {}
             }
@@ -1364,11 +1463,10 @@ impl App {
             ui.add(egui::Label::new(RichText::new(self.t("upd_win_note")).font(body()).color(c::TEXT)).wrap());
             if let Some(p) = &busy {
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(c::ACCENT));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(fmt(self.t("upd_win_busy"), &[p.as_str()])).font(body()).color(c::MUTED));
-                });
+                ui.label(RichText::new(fmt(self.t("upd_win_busy"), &[p.as_str()])).font(body()).color(c::MUTED));
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                work_bar(ui, r, part_of(p));
             } else if game {
                 ui.add_space(12.0);
                 ui.label(RichText::new(self.t("upd_win_game")).font(body()).color(c::WARN));
@@ -1407,191 +1505,51 @@ impl App {
         }
     }
 
+    /// The keys: Ctrl+1 to Ctrl+0 and Ctrl+PgUp/PgDn the pages, / or Ctrl+F the settings' search,
+    /// Escape out of it. True for Enter, which is PLAY.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        let mut play = false;
+        use egui::Key;
+        let typing = ctx.egui_wants_keyboard_input();
+        let busy = egui::Popup::is_any_open(ctx) || !self.dialogs.is_empty() || self.upd_open;
+        let (mut play, mut to, mut find, mut out) = (false, None, false, false);
+        let n = PAGES.len();
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
-                for (n, k) in keys.iter().enumerate() {
-                    if i.key_pressed(*k) {
-                        self.page = n;
-                    }
+                let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0];
+                to = keys.iter().position(|k| i.key_pressed(*k));
+                if i.key_pressed(Key::PageDown) {
+                    to = Some((self.page + 1) % n);
                 }
-                if i.key_pressed(egui::Key::PageDown) {
-                    self.page = (self.page + 1) % PAGES.len();
+                if i.key_pressed(Key::PageUp) {
+                    to = Some((self.page + n - 1) % n);
                 }
-                if i.key_pressed(egui::Key::PageUp) {
-                    self.page = (self.page + PAGES.len() - 1) % PAGES.len();
-                }
-            } else if i.key_pressed(egui::Key::Enter) && !i.modifiers.any() {
-                play = true;
+                find = i.key_pressed(Key::F);
+            } else if !i.modifiers.any() {
+                play = i.key_pressed(Key::Enter) && !typing;
+                find = i.key_pressed(Key::Slash) && !typing;
+                out = i.key_pressed(Key::Escape);
             }
         });
-        play && !egui::Popup::is_any_open(ctx) && self.task.is_none() && self.dialogs.is_empty() && self.folder_rx.is_none()
-    }
-}
-
-// ---- widgets ----
-
-fn paint_text(ui: &egui::Ui, pos: egui::Pos2, anchor: Align2, s: &str, font: FontId, color: Color32) -> Rect {
-    ui.painter().text(pos, anchor, s, font, color)
-}
-
-/// A section title: upper case, spaced, subtle, a hairline under it.
-fn head(ui: &mut egui::Ui, s: &str, first: bool) {
-    ui.add_space(if first { 2.0 } else { 26.0 });
-    ui.horizontal(|ui| {
-        // The accent's mark before each section's name.
-        let (mark, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
-        ui.painter().rect_filled(mark, CornerRadius::same(2), c::ACCENT);
-        ui.add_space(5.0);
-        ui.label(spaced(s, head_font(11.5), c::MUTED, 1.1));
-    });
-    ui.add_space(6.0);
-    let y = ui.cursor().top();
-    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, c::LINE));
-    ui.add_space(1.0);
-}
-
-/// A row: the name and its note on the left, the control on the right, a hairline under it.
-fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
-    let r = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(2, 11))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(38.0);
-            egui::Sides::new().shrink_left().spacing(28.0).show(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        if note.is_empty() {
-                            // A name alone, level with the control.
-                            ui.add_space(8.0);
-                        }
-                        ui.label(RichText::new(title).font(title_font()).color(if enabled { c::TEXT } else { c::SUBTLE }));
-                        if !note.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::NOTE)).wrap());
-                        }
-                    });
-                },
-                |ui| {
-                    ui.add_enabled_ui(enabled, control);
-                },
-            );
-        })
-        .response
-        .rect;
-    ui.painter().hline(ui.max_rect().x_range(), r.bottom() + 0.5, Stroke::new(1.0, c::LINE));
-    ui.add_space(1.0);
-}
-
-/// An on/off switch (42 x 24) with "On"/"Off" beside it; true when it changed.
-fn toggle(ui: &mut egui::Ui, value: &mut bool, on: &str, off: &str) -> bool {
-    let enabled = ui.is_enabled();
-    let word = if *value { on } else { off };
-    let word_w = ui.fonts_mut(|f| f.layout_no_wrap(on.to_owned(), strong(), c::TEXT).size().x.max(f.layout_no_wrap(off.to_owned(), strong(), c::TEXT).size().x));
-    let (rect, resp) = ui.allocate_exact_size(vec2(42.0 + 12.0 + word_w + 4.0, 32.0), Sense::click());
-    let mut changed = false;
-    if resp.clicked() {
-        *value = !*value;
-        changed = true;
-    }
-    let hover = enabled && resp.hovered();
-    let sw = Rect::from_min_size(pos2(rect.right() - 42.0, rect.center().y - 12.0), vec2(42.0, 24.0));
-    switch_track(ui, sw, *value, enabled, hover);
-    let color = if !enabled {
-        c::SUBTLE
-    } else if *value {
-        c::TEXT
-    } else {
-        c::MUTED
-    };
-    paint_text(ui, pos2(sw.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, word, strong(), color);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(sw.expand(3.0), CornerRadius::same(15), Stroke::new(2.0, c::ACCENT), StrokeKind::Outside);
-    }
-    changed
-}
-
-/// The switch itself: the accent's track and a white knob when on, a raised track when off.
-fn switch_track(ui: &egui::Ui, sw: Rect, on: bool, enabled: bool, hover: bool) {
-    let p = ui.painter();
-    let track = match (enabled, on, hover) {
-        (false, _, _) => c::RAISE,
-        (true, true, false) => c::ACCENT,
-        (true, true, true) => c::ACCENT_HOVER,
-        (true, false, false) => c::RAISE_HI,
-        (true, false, true) => Color32::from_rgb(52, 63, 58),
-    };
-    p.rect_filled(sw, CornerRadius::same(12), track);
-    let d = 18.0;
-    let x = if on { sw.right() - 3.0 - d } else { sw.left() + 3.0 };
-    let knob = if !enabled {
-        c::SUBTLE
-    } else if on {
-        c::WHITE
-    } else if hover {
-        c::TEXT
-    } else {
-        c::MUTED
-    };
-    p.circle_filled(pos2(x + d / 2.0, sw.center().y + 0.6), d / 2.0, Color32::from_black_alpha(60));
-    p.circle_filled(pos2(x + d / 2.0, sw.center().y), d / 2.0, knob);
-}
-
-/// A list of choices (`width` wide); true when it changed.
-fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], current: &mut String, width: f32) -> bool {
-    let index = values.iter().position(|v| v == current).unwrap_or(0);
-    let shown = labels.get(index).cloned().unwrap_or_default();
-    let mut picked = index;
-    egui::ComboBox::from_id_salt(id).width(width).height(420.0).selected_text(RichText::new(shown).font(strong()).color(c::TEXT)).show_ui(ui, |ui| {
-        ui.spacing_mut().button_padding = vec2(10.0, 7.0);
-        for (i, l) in labels.iter().enumerate() {
-            ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
+        if busy {
+            return false;
         }
-    });
-    if (picked != index || values.get(index) != Some(current)) && picked < values.len() {
-        *current = values[picked].clone();
-        return true;
-    }
-    false
-}
-
-/// What PLAY's menu was asked for: a start, or a page.
-#[derive(Clone, Copy)]
-enum MenuPick {
-    Start(play::Mode),
-    Page(usize),
-}
-
-/// A row of PLAY's menu: a glyph, a name and a line under it.
-fn menu_row(ui: &mut egui::Ui, glyph: &str, title: &str, note: &str) -> egui::Response {
-    let w = ui.available_width();
-    let note_galley = ui.painter().layout(note.to_owned(), small(), c::MUTED, w - 50.0);
-    let h = 34.0 + note_galley.size().y;
-    let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(6), c::RAISE_HI);
-    }
-    let ink = if resp.hovered() { c::ACCENT } else { c::MUTED };
-    paint_text(ui, pos2(r.left() + 20.0, r.top() + 19.0), Align2::CENTER_CENTER, glyph, icon(15.0), ink);
-    paint_text(ui, pos2(r.left() + 40.0, r.top() + 9.0), Align2::LEFT_TOP, title, strong(), c::TEXT);
-    ui.painter().galley(pos2(r.left() + 40.0, r.top() + 28.0), note_galley, c::MUTED);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A count with its thousands apart ("23.410").
-fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+        if let Some(p) = to {
+            self.go(p);
         }
-        out.push(ch);
+        if find {
+            if !(P_SETTINGS.0..=P_SETTINGS.1).contains(&self.page) {
+                self.go(P_SETTINGS.0);
+            }
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("find")));
+            // The slash itself is not typed into it.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == "/")));
+        }
+        if out {
+            self.find.clear();
+            self.find_changed = false;
+        }
+        play && self.task.is_none() && self.folder_rx.is_none() && self.prep.is_none()
     }
-    out
 }
 
 /// Milliseconds as seconds or minutes ("45 s", "3 min 20 s").
@@ -1600,1313 +1558,7 @@ fn duration(ms: u64) -> String {
     if s < 90 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
-/// A button, filled and borderless: the accent's (`primary`) or a raised one.
-fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32) -> egui::Response {
-    let enabled = ui.is_enabled();
-    let f = if primary { head_font(14.0) } else { strong() };
-    let galley = ui.painter().layout_no_wrap(s.to_owned(), f, Color32::PLACEHOLDER);
-    let w = (galley.size().x + 32.0).max(min_width);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
-    let down = resp.is_pointer_button_down_on();
-    let hover = resp.hovered();
-    let (fill, ink) = match (enabled, primary) {
-        (false, _) => (c::RAISE, c::SUBTLE),
-        (true, true) => (
-            if down {
-                c::ACCENT_DOWN
-            } else if hover {
-                c::ACCENT_HOVER
-            } else {
-                c::ACCENT
-            },
-            c::ACCENT_FG,
-        ),
-        (true, false) => (
-            if down {
-                c::RAISE
-            } else if hover {
-                Color32::from_rgb(54, 54, 62)
-            } else {
-                c::RAISE_HI
-            },
-            c::TEXT,
-        ),
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), fill);
-    p.galley(rect.center() - galley.size() / 2.0, galley, ink);
-    if resp.has_focus() {
-        p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(2.0, c::ACCENT), StrokeKind::Outside);
-    }
-    resp
-}
-
-/// The presets as one segmented control: a well, the picked one in the accent. The index
-/// clicked, if any. Each item: its label, picked, enabled, its tip.
-fn segmented(ui: &mut egui::Ui, salt: &str, items: &[(String, bool, bool, String)]) -> Option<usize> {
-    let f = strong();
-    let widths: Vec<f32> = items.iter().map(|i| ui.painter().layout_no_wrap(i.0.clone(), f.clone(), c::TEXT).size().x + 26.0).collect();
-    let total = widths.iter().sum::<f32>() + 6.0 + 2.0 * (items.len().saturating_sub(1)) as f32;
-    let (outer, _) = ui.allocate_exact_size(vec2(total, 36.0), Sense::hover());
-    ui.painter().rect_filled(outer, CornerRadius::same(8), c::WELL);
-    let mut x = outer.left() + 3.0;
-    let mut clicked = None;
-    for (n, (label, picked, enabled, tip)) in items.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, outer.top() + 3.0), vec2(widths[n], 30.0));
-        x += widths[n] + 2.0;
-        let sense = if *enabled { Sense::click() } else { Sense::hover() };
-        // Each control's own ids (`salt`): rows share their `Ui`'s id, and a repeated id keeps only the
-        // last row's button of that place clickable.
-        let resp = ui.interact(r, ui.make_persistent_id(("seg", salt, n)), sense);
-        let p = ui.painter();
-        let (fill, ink, f) = if *picked {
-            (Some(c::ACCENT), c::ACCENT_FG, head_font(13.5))
-        } else if !*enabled {
-            (None, c::SUBTLE, strong())
-        } else if resp.hovered() {
-            (Some(c::RAISE), c::TEXT, strong())
-        } else {
-            (None, c::MUTED, strong())
-        };
-        if let Some(fill) = fill {
-            p.rect_filled(r, CornerRadius::same(6), fill);
-        }
-        paint_text(ui, r.center(), Align2::CENTER_CENTER, label, f, ink);
-        let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip.as_str()) };
-        if resp.clicked() {
-            clicked = Some(n);
-        }
-    }
-    clicked
-}
-
-/// A note in a tinted box (`warn`: the warning's colour and glyph).
-fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
-    ui.add_space(8.0);
-    let (tint, mark, color) = if warn { (c::WARN_SOFT, "\u{E7BA}", c::WARN) } else { (c::ACCENT_SOFT, "\u{E946}", c::ACCENT) };
-    egui::Frame::new().fill(tint).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin { left: 42, right: 16, top: 11, bottom: 11 }).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(s).font(desc()).color(c::TEXT)).wrap());
-        let r = ui.min_rect();
-        paint_text(ui, pos2(r.left() - 22.0, r.top() + 8.0), Align2::CENTER_CENTER, mark, icon(14.0), color);
-    });
-    ui.add_space(4.0);
-}
-
-/// A row of rounded chips (text, fill, ink), left to right; those past the row's end left out.
-fn chip_row(ui: &mut egui::Ui, chips: &[(String, Color32, Color32)]) {
-    let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-    let mut x = row.left();
-    for (text, fill, ink) in chips {
-        let g = ui.painter().layout_no_wrap(text.clone(), small(), *ink);
-        let chip = Rect::from_min_size(pos2(x, row.top() + 1.0), vec2(g.size().x + 20.0, 24.0));
-        if chip.right() > row.right() {
-            break;
-        }
-        ui.painter().rect_filled(chip, CornerRadius::same(12), *fill);
-        ui.painter().galley(chip.center() - g.size() / 2.0, g, *ink);
-        x = chip.right() + 8.0;
-    }
-}
-
-/// A dot of a state's colour, with a soft ring around it.
-fn status_dot(ui: &egui::Ui, at: egui::Pos2, color: Color32) {
-    ui.painter().circle_filled(at, 7.0, color.gamma_multiply(0.18));
-    ui.painter().circle_filled(at, 4.0, color);
-}
-
-impl App {
-    fn toggle_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) {
-        let (on, off) = (self.t("on"), self.t("off"));
-        let mut v = self.s.on(key);
-        card(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, enabled, |ui| {
-            if toggle(ui, &mut v, on, off) {}
-        });
-        self.s.set(key, if v { "on" } else { "off" });
-    }
-
-    fn picker_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) -> bool {
-        let (values, labels) = self.choices(key);
-        let mut cur = self.s.get(key).to_owned();
-        let mut changed = false;
-        // A few short choices: one segmented control (each in view, one click), as the presets;
-        // more, or longer, a list.
-        let seg_w = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), strong(), c::TEXT).size().x + 28.0).sum::<f32>() + 6.0;
-        let seg = (2..=4).contains(&values.len()) && seg_w <= ui.available_width() * 0.52;
-        card(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, enabled, |ui| {
-            if seg {
-                let on = ui.is_enabled();
-                let items: Vec<(String, bool, bool, String)> = values.iter().zip(&labels).map(|(v, l)| (l.clone(), *v == cur, on, String::new())).collect();
-                if let Some(n) = segmented(ui, key, &items)
-                    && values[n] != cur
-                {
-                    cur = values[n].clone();
-                    changed = true;
-                }
-            } else {
-                changed = picker(ui, key, &values, &labels, &mut cur, 236.0);
-            }
-        });
-        if changed || !values.contains(&cur) {
-            // An unknown value (an older one, a DLSS choice on another card) is the first.
-            if !values.contains(&cur) && !values.is_empty() {
-                cur = values[0].clone();
-            }
-            self.s.set(key, cur);
-        }
-        changed
-    }
-
-    /// The rail: the wordmark (AURIX, by Pinex), the pages, the version card and the language.
-    fn rail(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        let x = rect.left() + 22.0;
-        // The wordmark: the only slanted thing.
-        let name = paint_text(ui, pos2(x - 1.0, rect.top() + 14.0), Align2::LEFT_TOP, "AURIX", display(34.0), c::TEXT);
-        paint_text(ui, pos2(name.right() + 6.0, rect.top() + 14.0), Align2::LEFT_TOP, "RX", display(34.0), c::ACCENT);
-        let by = ui.painter().layout_job(spaced("by Pinex", head_font(10.5), c::ACCENT_FG, 1.2));
-        let pill = Rect::from_min_size(pos2(x + 1.0, name.bottom() + 4.0), vec2(by.size().x + 14.0, by.size().y + 3.0));
-        ui.painter().rect_filled(pill, CornerRadius::same(4), c::ACCENT);
-        ui.painter().galley(pill.center() - by.size() / 2.0 + vec2(0.6, 0.0), by, c::ACCENT_FG);
-        // The pages, the settings and the rest under a small title each; on a short window
-        // closer together, then without the titles, then over the version card.
-        let top = pill.bottom() + 20.0;
-        let lang_y = rect.bottom() - 16.0 - 34.0;
-        let card_top = lang_y - 12.0 - 70.0;
-        let n_pages = PAGES.len() as f32;
-        let group_h = 24.0;
-        let fits = |bottom: f32, groups: bool| (bottom - 8.0 - top - if groups { group_h * RAIL_GROUPS.len() as f32 } else { 0.0 }) / n_pages;
-        let (step, groups, show_card) = if fits(card_top, true) >= 36.0 {
-            (fits(card_top, true).min(45.0), true, true)
-        } else if fits(lang_y, true) >= 34.0 {
-            (fits(lang_y, true).min(45.0), true, false)
-        } else {
-            (fits(lang_y, false).max(28.0), false, false)
-        };
-        let mut y = top;
-        for (n, (_, key, glyph, _)) in PAGES.iter().enumerate() {
-            if groups && let Some((_, g)) = RAIL_GROUPS.iter().find(|(at, _)| *at == n) {
-                let job = spaced(self.t(g), head_font(10.0), c::SUBTLE, 1.1);
-                let galley = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(rect.left() + 24.0, y + group_h - galley.size().y - 5.0), galley, c::SUBTLE);
-                y += group_h;
-            }
-            let r = Rect::from_min_size(pos2(rect.left() + 12.0, y), vec2(rect.width() - 24.0, step - 3.0));
-            y += step;
-            let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(fmt(self.t("nav_tip"), &[&format!("Ctrl+{}", n + 1)]));
-            if resp.clicked() {
-                self.page = n;
-            }
-            let sel = self.page == n;
-            let hover = resp.hovered();
-            let p = ui.painter();
-            if sel {
-                p.rect_filled(r, CornerRadius::same(8), c::RAISE);
-                p.rect_filled(Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), vec2(3.0, 20.0)), CornerRadius::same(2), c::ACCENT);
-            } else if hover {
-                p.rect_filled(r, CornerRadius::same(8), c::HOVER);
-            }
-            let (ink, mark) = if sel {
-                (c::TEXT, c::ACCENT)
-            } else if hover {
-                (c::TEXT, c::TEXT)
-            } else {
-                (c::MUTED, c::SUBTLE)
-            };
-            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(16.0), mark);
-            paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), font(14.5, "semibold"), ink);
-        }
-        // The language, at the bottom.
-        paint_text(ui, pos2(x, lang_y + 17.0), Align2::LEFT_CENTER, self.t("lang"), strong(), c::SUBTLE);
-        let mut lang_value = match self.lang {
-            Lang::Pt => "pt".to_owned(),
-            Lang::En => "en".to_owned(),
-        };
-        let langs = ["en".to_owned(), "pt".to_owned()];
-        let names = ["English".to_owned(), "Português".to_owned()];
-        let lang_rect = Rect::from_min_size(pos2(rect.right() - 12.0 - 118.0, lang_y), vec2(118.0, 34.0));
-        let mut changed = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
-            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 102.0);
-        })
-        .response
-        .on_hover_text(self.t("lang_tip"));
-        if changed {
-            self.s.set("ui_language", lang_value.as_str());
-            self.lang = App::lang_of(&lang_value);
-            self.lang_arg = None;
-        }
-        // The version card above it: AURIX's version, by Pinex, the base's (a newer one told of).
-        if !show_card {
-            return;
-        }
-        let card = Rect::from_min_size(pos2(rect.left() + 12.0, card_top), vec2(rect.width() - 24.0, 70.0));
-        let newer = matches!(self.check, Check::New(_));
-        let tip = if newer { self.t("ver_tip_new") } else { self.t("ver_tip") };
-        let resp = ui.interact(card, ui.scope_id().with("version"), Sense::click()).on_hover_text(tip);
-        if newer {
-            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        let (light, base, base_ink) = match &self.check {
-            Check::New(r) => (c::WARN, fmt(self.t("upd_banner_click"), &[&r.version_text()]), c::WARN),
-            Check::Checking(_) => (c::MUTED, self.t("upd_checking").trim().to_owned(), c::MUTED),
-            _ => (c::ACCENT, fmt(self.t("ver_base"), &[paths::AURIX_VERSION]), c::MUTED),
-        };
-        let p = ui.painter();
-        p.rect_filled(card, CornerRadius::same(8), if resp.hovered() { c::RAISE_HI } else { c::RAISE });
-        status_dot(ui, pos2(card.left() + 18.0, card.top() + 19.0), light);
-        let tx = card.left() + 34.0;
-        paint_text(ui, pos2(tx, card.top() + 10.0), Align2::LEFT_TOP, &format!("AURIX RX v{}", paths::AURIX_VERSION), head_font(13.5), c::TEXT);
-        paint_text(ui, pos2(tx, card.top() + 30.0), Align2::LEFT_TOP, "by Pinex", font(11.5, "semibold"), c::ACCENT);
-        let room = card.right() - 24.0 - tx;
-        let mut job = egui::text::LayoutJob::simple_singleline(base, small(), base_ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        let galley = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(tx, card.top() + 47.0), galley, base_ink);
-        paint_text(ui, pos2(card.right() - 14.0, card.center().y), Align2::CENTER_CENTER, "\u{E76C}", icon(10.0), if resp.hovered() { c::TEXT } else { c::SUBTLE });
-        if resp.clicked() {
-            if newer {
-                self.upd_open = true;
-            } else {
-                self.page = PAGES.len() - 1;
-            }
-        }
-    }
-
-    /// The page's title and the line under it.
-    fn page_head(&self, ui: &mut egui::Ui) {
-        if self.page == 0 {
-            self.hero(ui);
-            return;
-        }
-        let (_, key, _, meta) = PAGES[self.page];
-        ui.label(RichText::new(self.t(key)).font(head_font(30.0)).color(c::TEXT));
-        ui.add_space(2.0);
-        ui.add(egui::Label::new(RichText::new(self.t(meta)).font(body()).color(c::MUTED)).wrap());
-        ui.add_space(12.0);
-        self.strip(ui);
-        ui.add_space(16.0);
-    }
-
-    /// The chips under a page's title: the state, the card and its memory, the RAM, the screen.
-    fn strip(&self, ui: &mut egui::Ui) {
-        let pt = matches!(self.lang, Lang::Pt);
-        let ready = self.root.layer.is_some() && self.game_state() == GameExe::Ok;
-        let mut chips = vec![(
-            if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta configurar" } else { "● Setup needed" }.to_owned(),
-            if ready { Color32::from_rgb(18, 52, 34) } else { c::WARN_SOFT },
-            if ready { c::GOOD } else { c::WARN },
-        )];
-        if let Some(h) = &self.hw {
-            let gpu = h.gpu.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").trim_start_matches("Radeon ").to_owned();
-            chips.push((gpu, c::RAISE, c::TEXT));
-            chips.push((format!("{:.0} GB VRAM", h.vram_gb), c::RAISE, c::TEXT));
-            chips.push((format!("{:.0} GB RAM", h.ram_gb), c::RAISE, c::MUTED));
-            if h.screen_w > 0 {
-                chips.push((format!("{} × {} · {} Hz", h.screen_w, h.screen_h, h.hz), c::RAISE, c::MUTED));
-            }
-        }
-        chip_row(ui, &chips);
-    }
-
-    /// The game page's banner, as a store shows a game: a red-to-dark field with AMD-red
-    /// slants, the name, the line under it and chips (version, card, state).
-    fn hero(&self, ui: &mut egui::Ui) {
-        let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(vec2(w, 190.0), Sense::hover());
-        let p = ui.painter().with_clip_rect(r);
-        let mut mesh = egui::Mesh::default();
-        let (dark, deep) = (Color32::from_rgb(16, 14, 18), Color32::from_rgb(92, 10, 20));
-        mesh.colored_vertex(r.left_top(), dark);
-        mesh.colored_vertex(r.right_top(), deep);
-        mesh.colored_vertex(r.right_bottom(), Color32::from_rgb(44, 8, 14));
-        mesh.colored_vertex(r.left_bottom(), dark);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        p.add(mesh);
-        // The slants on the right.
-        for (i, a) in [(0.0f32, 0.55f32), (1.0, 0.35), (2.0, 0.2)] {
-            let x0 = r.right() - 250.0 + i * 62.0;
-            let pts = vec![pos2(x0, r.bottom()), pos2(x0 + 70.0, r.top()), pos2(x0 + 104.0, r.top()), pos2(x0 + 34.0, r.bottom())];
-            p.add(egui::Shape::convex_polygon(pts, c::ACCENT.gamma_multiply(a), Stroke::NONE));
-        }
-        p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, c::LINE), egui::StrokeKind::Inside);
-        let pt = matches!(self.lang, Lang::Pt);
-        let x = r.left() + 28.0;
-        paint_text(ui, pos2(x, r.top() + 24.0), Align2::LEFT_TOP, if pt { "BIBLIOTECA" } else { "LIBRARY" }, head_font(11.0), c::ACCENT);
-        let name = paint_text(ui, pos2(x - 1.0, r.top() + 42.0), Align2::LEFT_TOP, "AURIX", display(50.0), c::WHITE);
-        paint_text(ui, pos2(name.right() + 8.0, r.top() + 42.0), Align2::LEFT_TOP, "RX", display(50.0), c::ACCENT);
-        paint_text(ui, pos2(x, name.bottom() + 4.0), Align2::LEFT_TOP, self.t("subtitle"), body(), c::MUTED);
-        let ready = self.root.layer.is_some();
-        let chips = [
-            (format!("v{}", paths::AURIX_VERSION), c::RAISE_HI, c::TEXT),
-            (
-                self.hw.as_ref().map_or_else(|| "RDNA 1 · RX 5700 XT".to_owned(), |h| {
-                    let name = h.gpu.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").to_owned();
-                    format!("{name} · {:.0} GB", h.vram_gb)
-                }),
-                c::RAISE_HI,
-                c::TEXT,
-            ),
-            (
-                if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta o bin\\aurix.exe" } else { "● bin\\aurix.exe missing" }.to_owned(),
-                if ready { Color32::from_rgb(18, 52, 34) } else { c::WARN_SOFT },
-                if ready { c::GOOD } else { c::WARN },
-            ),
-        ];
-        let mut cx = x;
-        for (text, fill, ink) in chips {
-            let g = ui.painter().layout_no_wrap(text, small(), ink);
-            let chip = Rect::from_min_size(pos2(cx, r.bottom() - 42.0), vec2(g.size().x + 20.0, 24.0));
-            ui.painter().rect_filled(chip, CornerRadius::same(12), fill);
-            ui.painter().galley(chip.center() - g.size() / 2.0, g, ink);
-            cx = chip.right() + 8.0;
-        }
-        ui.add_space(20.0);
-    }
-
-    /// The footer: the state on the left, "close on play", Enter and PLAY on the right.
-    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let rect = ui.max_rect();
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE_FRAME));
-        // PLAY, bottom right.
-        let play_label = self.t("play");
-        // AURIX 0.4.6: PLAY is two parts, the start and, on its right, an arrow that opens the
-        // other ways to start (PLAY's menu).
-        const ARROW_W: f32 = 40.0;
-        let main_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(16.0), c::TEXT).size().x) + 76.0).max(176.0);
-        let play_w = main_w + ARROW_W;
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - play_w, rect.center().y - 23.0), vec2(play_w, 46.0));
-        let enabled = self.root.layer.is_some() && self.task.is_none();
-        let mut clicked = false;
-        let mut menu_pick: Option<MenuPick> = None;
-        let shader_lines = self.shader_lines();
-        let menu_texts: Vec<(&'static str, &'static str, &'static str)> = vec![
-            ("\u{E768}", self.t("pm_now"), self.t("pm_now_note")),
-            ("\u{E9F5}", self.t("pm_prepared"), self.t("pm_prepared_note")),
-            ("\u{E896}", self.t("pm_only"), self.t("pm_only_note")),
-            ("\u{E713}", self.t("pm_options"), self.t("pm_options_note")),
-            ("\u{EA86}", self.t("pm_mods"), self.t("pm_mods_note")),
-        ];
-        let more_tip = self.t("play_more_tip");
-        let mut menu_opened = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(play_rect), |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                let (whole, _) = ui.allocate_exact_size(vec2(play_w, 46.0), Sense::hover());
-                let r = Rect::from_min_size(whole.min, vec2(main_w, 46.0));
-                let arrow = Rect::from_min_max(pos2(r.right(), whole.top()), whole.max);
-                let resp = ui.interact(r, ui.scope_id().with("play_main"), Sense::click());
-                let arrow_resp = ui.interact(arrow, ui.scope_id().with("play_more"), Sense::click()).on_hover_text(more_tip);
-                let on = ui.is_enabled();
-                let fill = if !on {
-                    c::RAISE
-                } else if resp.is_pointer_button_down_on() {
-                    c::ACCENT_DOWN
-                } else if resp.hovered() {
-                    c::ACCENT_HOVER
-                } else {
-                    c::ACCENT
-                };
-                if on {
-                    // A soft light under it.
-                    for (grow, alpha) in [(10.0, 10u8), (6.0, 18), (3.0, 28)] {
-                        ui.painter().rect_filled(r.expand(grow), CornerRadius::same(8 + grow as u8), Color32::from_rgba_unmultiplied(237, 28, 46, alpha));
-                    }
-                }
-                ui.painter().rect_filled(whole, CornerRadius::same(8), fill);
-                let arrow_fill = if !on {
-                    c::RAISE
-                } else if arrow_resp.is_pointer_button_down_on() {
-                    c::ACCENT_DOWN
-                } else if arrow_resp.hovered() {
-                    c::ACCENT_HOVER
-                } else {
-                    c::ACCENT
-                };
-                ui.painter().rect_filled(arrow, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, arrow_fill);
-                ui.painter().vline(arrow.left(), arrow.y_range().shrink(9.0), Stroke::new(1.0, if on { c::ACCENT_DOWN } else { c::LINE }));
-                let ink = if on { c::ACCENT_FG } else { c::SUBTLE };
-                let ac = arrow.center();
-                ui.painter().add(egui::Shape::convex_polygon(vec![pos2(ac.x - 5.0, ac.y + 3.0), pos2(ac.x + 5.0, ac.y + 3.0), pos2(ac.x, ac.y - 3.0)], ink, Stroke::NONE));
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(6), Stroke::new(1.5, c::ACCENT_FG), StrokeKind::Inside);
-                }
-                let popup = egui::Popup::menu(&arrow_resp).align(egui::RectAlign::TOP_END).gap(8.0).width(360.0).show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (n, (glyph, title, note)) in menu_texts.iter().enumerate() {
-                        if menu_row(ui, glyph, title, note).clicked() {
-                            menu_pick = Some(match n {
-                                0 => MenuPick::Start(play::Mode::Now),
-                                1 => MenuPick::Start(play::Mode::Prepared),
-                                2 => MenuPick::Start(play::Mode::PrepareOnly),
-                                3 => MenuPick::Page(P_ADVANCED),
-                                _ => MenuPick::Page(P_MODS),
-                            });
-                        }
-                        if n == 2 {
-                            ui.add_space(4.0);
-                            ui.separator();
-                            ui.add_space(4.0);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.separator();
-                    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 6, bottom: 8 }).show(ui, |ui| {
-                        for (line, color) in &shader_lines {
-                            ui.add(egui::Label::new(RichText::new(line).font(small()).color(*color)).wrap());
-                        }
-                    });
-                });
-                menu_opened = popup.is_some();
-                let tw = ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(16.0), c::TEXT).size().x);
-                let left = r.center().x - (12.0 + 11.0 + tw) / 2.0;
-                let cy = r.center().y;
-                let h = 12.0 * 0.6;
-                let color = if on { c::ACCENT_FG } else { c::SUBTLE };
-                ui.painter().add(egui::Shape::convex_polygon(vec![pos2(left, cy - h), pos2(left + 12.0, cy), pos2(left, cy + h)], color, Stroke::NONE));
-                paint_text(ui, pos2(left + 23.0, cy), Align2::LEFT_CENTER, play_label, cond(16.0), color);
-                clicked = resp.on_hover_text(self.t("play_tip")).clicked();
-            });
-        });
-        // AURIX 0.4.4: STOP, left of PLAY, only while the game runs: closes the game, not the
-        // launcher.
-        let mut anchor = play_rect.left();
-        if self.game_was_running || self.stopping.is_some() {
-            let busy = self.stopping.is_some();
-            let stop_label = if busy { self.t("stopping") } else { self.t("stop") };
-            let stop_w = (ui.fonts_mut(|f| f.layout_no_wrap(stop_label.to_owned(), cond(16.0), c::TEXT).size().x) + 64.0).max(140.0);
-            let stop_rect = Rect::from_min_size(pos2(play_rect.left() - 12.0 - stop_w, rect.center().y - 23.0), vec2(stop_w, 46.0));
-            anchor = stop_rect.left();
-            let resp = ui.interact(stop_rect, ui.scope_id().with("stop"), if busy { Sense::hover() } else { Sense::click() });
-            let fill = if busy {
-                c::RAISE
-            } else if resp.is_pointer_button_down_on() {
-                c::RAISE
-            } else if resp.hovered() {
-                c::RAISE_HI
-            } else {
-                c::RAISE
-            };
-            ui.painter().rect_filled(stop_rect, CornerRadius::same(8), fill);
-            ui.painter().rect_stroke(stop_rect, CornerRadius::same(8), Stroke::new(1.5, c::ACCENT), StrokeKind::Inside);
-            let tw = ui.fonts_mut(|f| f.layout_no_wrap(stop_label.to_owned(), cond(16.0), c::TEXT).size().x);
-            let left = stop_rect.center().x - (11.0 + 10.0 + tw) / 2.0;
-            let cy = stop_rect.center().y;
-            let color = if busy { c::SUBTLE } else { c::ACCENT_FG };
-            // A square, the stop sign.
-            ui.painter().rect_filled(Rect::from_min_size(pos2(left, cy - 5.5), vec2(11.0, 11.0)), CornerRadius::same(2), if busy { c::SUBTLE } else { c::ACCENT });
-            paint_text(ui, pos2(left + 21.0, cy), Align2::LEFT_CENTER, stop_label, cond(16.0), color);
-            if !busy && resp.on_hover_text(self.t("stop_tip")).clicked() {
-                self.stop_game();
-            }
-        }
-        // The state, bottom left (a click on "something is missing" opens Game).
-        let ok = self.ok();
-        let label = if ok { self.t("ready") } else { self.t("missing") };
-        let label_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), strong(), c::TEXT).size().x);
-        let state = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - 20.0), vec2(label_w + 44.0, 40.0));
-        let resp = ui.interact(state, ui.scope_id().with("state"), if ok { Sense::hover() } else { Sense::click() });
-        if !ok && resp.hovered() {
-            ui.painter().rect_filled(state, CornerRadius::same(8), c::RAISE);
-        }
-        status_dot(ui, pos2(state.left() + 16.0, state.center().y), if ok { c::GOOD } else { c::WARN });
-        paint_text(ui, pos2(state.left() + 32.0, state.center().y), Align2::LEFT_CENTER, label, strong(), if ok { c::MUTED } else { c::TEXT });
-        if !ok && resp.on_hover_text(self.t("missing_tip")).clicked() {
-            self.page = 0;
-        }
-        // "Close on play" and the Enter keycap, left of PLAY; dropped, in that order, when the
-        // window is too narrow for them.
-        let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::MUTED).size().x) + 16.0;
-        let key = Rect::from_min_size(pos2(anchor - 16.0 - kw, rect.center().y - 12.0), vec2(kw, 24.0));
-        let cap = self.t("close_on_play");
-        let cap_w = ui.fonts_mut(|f| f.layout_no_wrap(cap.to_owned(), body(), c::TEXT).size().x);
-        let toggle_w = 42.0 + 10.0 + cap_w;
-        let free_left = state.right() + 24.0;
-        let (show_key, tx) = if key.left() - 24.0 - toggle_w >= free_left {
-            (true, key.left() - 24.0 - toggle_w)
-        } else if anchor - 20.0 - toggle_w >= free_left {
-            (false, anchor - 20.0 - toggle_w)
-        } else {
-            (false, f32::NAN)
-        };
-        if show_key {
-            ui.painter().rect_filled(key, CornerRadius::same(6), c::RAISE);
-            ui.painter().hline(key.x_range().shrink(3.0), key.bottom() - 0.5, Stroke::new(1.0, c::RAISE_HI));
-            paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), c::MUTED);
-        }
-        let mut close = self.s.on("close_on_play");
-        if tx.is_finite() {
-            let tr = Rect::from_min_size(pos2(tx, rect.center().y - 16.0), vec2(toggle_w, 32.0));
-            let resp = ui.interact(tr, ui.scope_id().with("close_on_play"), Sense::click());
-            if resp.clicked() {
-                close = !close;
-            }
-            let sw = Rect::from_min_size(pos2(tr.left(), tr.center().y - 12.0), vec2(42.0, 24.0));
-            switch_track(ui, sw, close, true, resp.hovered());
-            paint_text(ui, pos2(sw.right() + 10.0, tr.center().y), Align2::LEFT_CENTER, cap, body(), if resp.hovered() { c::TEXT } else { c::MUTED });
-        }
-        self.s.set("close_on_play", if close { "on" } else { "off" });
-        if menu_opened && self.shaders.is_none() {
-            self.read_shaders();
-        }
-        if clicked {
-            self.play_as(ctx, play::Mode::Usual);
-        }
-        if let Some(mode) = menu_pick {
-            match mode {
-                MenuPick::Start(m) => self.play_as(ctx, m),
-                MenuPick::Page(p) => self.page = p,
-            }
-        }
-    }
-
-    // ---- pages ----
-
-    fn page_game(&mut self, ui: &mut egui::Ui) {
-        if let Check::New(r) = &self.check {
-            let title = fmt(self.t("home_upd"), &[&r.version_text()]);
-            let b = fmt(self.t("b_update"), &[&r.version_text()]);
-            let mut go = false;
-            card(ui, &title, self.t("home_upd_note"), self.task.is_none(), |ui| {
-                go = button(ui, &b, true, 120.0, 34.0).clicked();
-            });
-            if go {
-                self.on_update();
-            }
-            if let Some(task) = &self.task
-                && let Work::Update(_) = task.work
-            {
-                let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                banner(ui, &format!("… {p}"), false);
-            }
-        }
-        self.perf_panel(ui);
-        head(ui, self.t("grp_game"), false);
-        // The game folder: its name and note, then a field and Browse.
-        let mut dir = self.s.get("game_dir").to_owned();
-        let mut browse = false;
-        let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(self.t("game_folder")).font(title_font()));
-            ui.add(egui::Label::new(RichText::new(self.t("browse_desc")).font(desc()).color(c::NOTE)).wrap());
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), strong(), c::TEXT).size().x) + 32.0;
-                ui.add_sized(vec2(ui.available_width() - bw - 10.0, 36.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(12.0, 8.0)));
-                browse = button(ui, self.t("browse"), false, bw, 36.0).clicked();
-            });
-        });
-        ui.painter().hline(ui.max_rect().x_range(), r.response.rect.bottom() + 0.5, Stroke::new(1.0, c::LINE));
-        ui.add_space(1.0);
-        if browse && self.folder_rx.is_none() {
-            let (tx, rx) = channel();
-            let (title, start) = (self.t("browse_desc"), dir.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(paths::pick_folder(title, &start));
-            });
-            self.folder_rx = Some(rx);
-        }
-        self.s.set("game_dir", dir.trim_end_matches('\\'));
-        // The suggestion for this PC.
-        let note = match &self.hw {
-            Some(hw) => fmt(
-                self.t("reco_note"),
-                &[&hw.gpu, &format!("{:.0}", hw.vram_gb), &hw.screen_w.to_string(), &hw.screen_h.to_string(), &hw.hz.to_string(), &format!("{:.0}", hw.ram_gb)],
-            ),
-            None => self.t("reco_wait").to_owned(),
-        };
-        let mut reco = false;
-        let has_hw = self.hw.is_some();
-        card(ui, self.t("reco"), &note, true, |ui| {
-            ui.add_enabled_ui(has_hw, |ui| reco = button(ui, self.t("b_reco"), false, 120.0, 34.0).clicked());
-        });
-        if reco {
-            self.recommend(false);
-        }
-        self.picker_card(ui, "console", "console", "console_note", true);
-        self.picker_card(ui, "language", "game_language", "game_language_note", true);
-        self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
-        head(ui, self.t("grp_status"), false);
-        self.status(ui);
-    }
-
-    fn status(&mut self, ui: &mut egui::Ui) {
-        let layer = self.root.layer.clone();
-        let l = layer.as_ref();
-        if self.cache_mb.is_none() && let Some(layer) = l {
-            self.cache_mb = Some(paths::folder_mb(&layer.home.join("cache")));
-        }
-        #[derive(Clone, Copy, PartialEq)]
-        enum Dot {
-            Good,
-            Warn,
-            Bad,
-        }
-        let mut rows: Vec<(&str, Dot, String, String, Option<deps::Set>)> = Vec::new();
-        let found = self.t("found").to_owned();
-        match l {
-            Some(layer) => rows.push(("st_layer", Dot::Good, found.clone(), layer.exe.display().to_string(), None)),
-            None => rows.push(("st_layer", Dot::Bad, self.t("not_found").to_owned(), String::new(), None)),
-        }
-        if play::has_agility(l) {
-            rows.push(("st_agility", Dot::Good, found.clone(), l.map(|l| l.bin.join("D3D12").join("D3D12Core.dll").display().to_string()).unwrap_or_default(), None));
-        } else {
-            rows.push(("st_agility", Dot::Bad, self.t("agility_missing").to_owned(), String::new(), Some(deps::Set::Agility)));
-        }
-        if play::has_fsr(l) {
-            rows.push(("st_fsr", Dot::Good, found.clone(), l.map(|l| l.bin.join("fsr").display().to_string()).unwrap_or_default(), None));
-        } else {
-            rows.push(("st_fsr", Dot::Warn, self.t("fsr_missing").to_owned(), String::new(), Some(deps::Set::Fsr)));
-        }
-        if self.has_nvidia {
-            if play::has_dlss(l) {
-                rows.push(("st_dlss", Dot::Good, found.clone(), l.map(|l| l.bin.join("dlss").display().to_string()).unwrap_or_default(), None));
-            } else {
-                rows.push(("st_dlss", Dot::Warn, self.t("dlss_missing").to_owned(), String::new(), Some(deps::Set::Dlss)));
-            }
-        } else {
-            // DLSS on another card: HelixSR's, built on this PC when asked.
-            match play::helixsr_dll(l) {
-                Some(dll) => rows.push(("st_helixsr", Dot::Good, found.clone(), dll.display().to_string(), None)),
-                None => rows.push(("st_helixsr", Dot::Warn, self.t("helixsr_missing").to_owned(), String::new(), Some(deps::Set::Helixsr))),
-            }
-        }
-        if play::has_xess(l) && play::has_xess_sr(l) {
-            rows.push(("st_xess", Dot::Good, found.clone(), l.map(|l| l.bin.join("xess").display().to_string()).unwrap_or_default(), None));
-        } else {
-            rows.push(("st_xess", Dot::Warn, self.t("xess_missing").to_owned(), String::new(), Some(deps::Set::Xess)));
-        }
-        let dir = self.s.get("game_dir").trim().to_owned();
-        let game = match self.game_state() {
-            GameExe::Ok => (Dot::Good, self.t("game_ok").to_owned()),
-            GameExe::Empty(n) => (Dot::Bad, fmt(self.t("game_empty"), &[&paths::format_bytes(n)])),
-            GameExe::Cloud => (Dot::Bad, self.t("game_cloud").to_owned()),
-            GameExe::Missing => (Dot::Bad, if dir.is_empty() { self.t("game_none") } else { self.t("game_wrong") }.to_owned()),
-        };
-        rows.push(("st_game", game.0, game.1, dir, None));
-        match (l, self.cache_mb) {
-            (Some(layer), Some(mb)) => rows.push((
-                "st_cache",
-                Dot::Good,
-                if mb == 0 { self.t("cache_empty").to_owned() } else { fmt(self.t("cache_mb"), &[&mb.to_string()]) },
-                layer.home.join("cache").display().to_string(),
-                None,
-            )),
-            _ => rows.push(("st_cache", Dot::Bad, "-".to_owned(), String::new(), None)),
-        }
-        let busy = self.task.is_some();
-        let mut get: Option<deps::Set> = None;
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 0)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let name_w = rows.iter().map(|r| ui.fonts_mut(|f| f.layout_no_wrap(self.t(r.0).to_owned(), strong(), c::TEXT).size().x)).fold(0.0, f32::max) + 24.0;
-            for (key, dot, value, tip, set) in &rows {
-                let row = ui.horizontal(|ui| {
-                    ui.set_min_height(40.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 40.0), Sense::hover());
-                    status_dot(ui, r.center(), match dot {
-                        Dot::Good => c::GOOD,
-                        Dot::Warn => c::WARN,
-                        Dot::Bad => c::BAD,
-                    });
-                    ui.add_space(4.0);
-                    let w = name_w.min(ui.available_width() * 0.45);
-                    ui.allocate_ui_with_layout(vec2(w, 40.0), Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_min_width(w);
-                        ui.add(egui::Label::new(RichText::new(self.t(key)).font(strong())).truncate());
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(set) = set {
-                            let url = match set {
-                                deps::Set::Agility => paths::AGILITY_PAGE,
-                                deps::Set::Fsr => paths::FSR_PAGE,
-                                deps::Set::Dlss => paths::DLSS_PAGE,
-                                deps::Set::Xess => paths::XESS_PAGE,
-                                deps::Set::Helixsr => paths::HELIXSR_PAGE,
-                            };
-                            let tip = if *set == deps::Set::Helixsr { "helixsr_tip" } else { "get_it_tip" };
-                            let r = ui.add_enabled_ui(!busy && self.root.layer.is_some(), |ui| button(ui, self.t("get_it"), false, 64.0, 28.0)).inner;
-                            if r.on_hover_text(format!("{}\n{url}", self.t(tip))).clicked() {
-                                get = Some(*set);
-                            }
-                        }
-                        let resp = ui.add(egui::Label::new(RichText::new(value).font(body()).color(c::MUTED)).truncate());
-                        if !tip.is_empty() {
-                            resp.on_hover_text(tip);
-                        }
-                    });
-                });
-                ui.painter().hline(ui.max_rect().x_range(), row.response.rect.bottom() + 2.0, Stroke::new(1.0, c::LINE));
-            }
-        });
-        ui.add_space(4.0);
-        if let Some(task) = &self.task
-            && let Work::Deps(_) = task.work
-        {
-            let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
-            banner(ui, &format!("… {p}"), false);
-        }
-        if let Some(set) = get {
-            if set == deps::Set::Helixsr {
-                // Someone else's program, NVIDIA's DLL under NVIDIA's license, a long build: asked first.
-                self.ask(self.t("m_helixsr"), Kind::Question, Then::Deps(vec![set]));
-            } else {
-                self.start_task(Work::Deps(vec![set]));
-            }
-        }
-    }
-
-    fn page_display(&mut self, ui: &mut egui::Ui) {
-        head(ui, self.t("grp_window"), true);
-        self.picker_card(ui, "window_mode", "window", "window_note", true);
-        self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
-        head(ui, self.t("grp_frame"), false);
-        self.picker_card(ui, "frame_rate", "rate", "rate_note", true);
-        let mut tenths = (self.s.get("exposure").parse::<f64>().unwrap_or(0.0) * 10.0).round() as i32;
-        let lang = self.lang;
-        card(ui, self.t("exposure"), self.t("exposure_note"), true, |ui| {
-            let v = f64::from(tenths) / 10.0;
-            let mut shown = if tenths == 0 { "0.0".to_owned() } else { format!("{v:+.1}") };
-            if lang == Lang::Pt {
-                shown = shown.replace('.', ",");
-            }
-            ui.label(RichText::new(shown).font(strong()));
-            let r = ui.add_sized(vec2(196.0, 32.0), egui::Slider::new(&mut tenths, -20..=20).show_value(false).handle_shape(egui::style::HandleShape::Circle).trailing_fill(true));
-            if r.double_clicked() {
-                tenths = 0;
-            }
-        });
-        let v = f64::from(tenths) / 10.0;
-        self.s.set("exposure", if tenths == 0 { "0".to_owned() } else { format!("{v:.1}") });
-        head(ui, self.t("grp_image"), false);
-        self.picker_card(ui, "lens_flares", "lens_flares", "lens_flares_note", true);
-        banner(ui, self.t("live_note"), false);
-    }
-
-    fn page_quality(&mut self, ui: &mut egui::Ui) {
-        let fsr = play::has_fsr(self.root.layer.as_ref());
-        // The presets, one segmented control: AURIX's own "Visual nativo" (the game's own TAA at
-        // 100%) first, then the base's three; frame generation is left as it is, as the base's
-        // presets leave it.
-        let base = [("pre_fps", "fsr performance", "v_fsr_performance"), ("pre_balanced", "fsr quality", "v_fsr_quality"), ("pre_best", "fsr native", "v_fsr_native")];
-        let mut items = vec![(self.t("pre_aurix").to_owned(), self.s.get("upscaler") == play::GAME_NATIVE, true, self.t("pre_aurix_tip").to_owned())];
-        for (key, value, label) in base {
-            let sel = self.s.get("upscaler") == value && self.s.get("fsr_version") == "newest" && self.s.get("sharpening") == "default";
-            items.push((self.t(key).to_owned(), sel, fsr, fmt(self.t("pre_tip"), &[self.t(label)])));
-        }
-        // AURIX: one click for the 4 to 6 GB cards (RX 5500, 5600) and the six-core processors.
-        const LIGHT: &[(&str, &str)] = &[
-            ("upscaler", "fsr performance"),
-            ("fsr_version", "newest"),
-            ("sharpening", "0.4"),
-            ("frame_generation", "off"),
-            ("texture_detail", "2 levels down"),
-            ("stream_budget", "2000"),
-            ("anisotropy", "4"),
-            ("draw_scale", "40%"),
-            ("crowd_density", "25%"),
-            ("traffic_density", "25%"),
-        ];
-        items.push((self.t("pre_light").to_owned(), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v), fsr, self.t("pre_light_tip").to_owned()));
-        head(ui, self.t("grp_perf"), true);
-        self.perf_panel(ui);
-        head(ui, self.t("presets"), false);
-        let mut picked = None;
-        // The picked preset's own line under its name (Vodka shows one); the general one when
-        // none is picked.
-        let note = items.iter().find(|i| i.1).map_or_else(|| self.t("presets_note").to_owned(), |i| i.3.clone());
-        card(ui, self.t("presets_row"), &note, true, |ui| picked = segmented(ui, "presets", &items));
-        match picked {
-            Some(0) => self.s.set("upscaler", play::GAME_NATIVE),
-            Some(n) if n > base.len() => {
-                for &(k, v) in LIGHT {
-                    self.s.set(k, v);
-                }
-            }
-            Some(n) => {
-                self.s.set("upscaler", base[n - 1].1);
-                self.s.set("fsr_version", "newest");
-                self.s.set("sharpening", "default");
-            }
-            None => {}
-        }
-        head(ui, self.t("grp_aa"), false);
-        // No DLSS on this card yet: where HelixSR's is got.
-        let note = if !self.has_nvidia && play::helixsr_dll(self.root.layer.as_ref()).is_none() { "upscaler_note_hx" } else { "upscaler_note" };
-        self.picker_card(ui, "upscaler", "upscaler", note, true);
-        // HelixSR's Preset K, once its setup built it: which of HelixSR's networks runs DLSS.
-        if !self.has_nvidia && play::helixsr_k_dll(self.root.layer.as_ref()).is_some() {
-            let uses_dlss = self.s.get("upscaler").starts_with("dlss ");
-            let _ = uses_dlss; // AURIX: nada travado; a escolha vale quando o DLSS (HelixSR) roda
-            self.picker_card(ui, "dlss_model", "dlss_model", "dlss_model_note", true);
-        }
-        let uses_fsr = fsr && !matches!(self.s.get("upscaler"), "game taa" | play::GAME_NATIVE);
-        // AURIX: nada travado (pedido do usuário); com o TAA do jogo estas três não fazem efeito.
-        let _ = uses_fsr;
-        self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", true);
-        self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", true);
-        // Frame generation runs over AURIX's game native too (FSR's or Intel XeSS's).
-        let game_native = self.s.get("upscaler") == play::GAME_NATIVE;
-        let _ = game_native;
-        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", true);
-        let up = self.s.get("upscaler");
-        if !fsr {
-            banner(ui, self.t("no_fsr"), true);
-        } else if !up.ends_with(" native") && up != "game taa" {
-            banner(ui, self.t("upscaling_note"), false);
-        }
-        head(ui, self.t("grp_memory"), false);
-        self.picker_card(ui, "texture_detail", "texture", "texture_note", true);
-        self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
-        self.picker_card(ui, "anisotropy", "aniso", "aniso_note", true);
-        head(ui, self.t("grp_world"), false);
-        self.picker_card(ui, "draw_scale", "draw_scale", "draw_scale_note", true);
-        self.picker_card(ui, "crowd_density", "crowd", "crowd_note", true);
-        self.picker_card(ui, "traffic_density", "traffic", "traffic_note", true);
-        self.picker_card(ui, "interior_light", "interior", "interior_note", true);
-    }
-
-    fn page_controls(&mut self, ui: &mut egui::Ui) {
-        head(ui, self.t("grp_input"), true);
-        self.picker_card(ui, "input", "input", "input_note", true);
-        self.picker_card(ui, "keyboard", "keyboard", "keyboard_note", true);
-        self.toggle_card(ui, "first_person", "first_person", "first_person_note", true);
-        head(ui, self.t("grp_mouse"), false);
-        self.picker_card(ui, "mouse_sens", "sens", "", true);
-        self.toggle_card(ui, "invert_y", "invert", "invert_note", true);
-        head(ui, self.t("grp_pad"), false);
-        self.toggle_card(ui, "ds_triggers", "triggers", "triggers_note", true);
-        banner(ui, self.t("pad_note"), false);
-    }
-
-    fn page_advanced(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        head(ui, self.t("grp_debug"), true);
-        self.picker_card(ui, "perf_panel", "perf", "perf_note", true);
-        head(ui, self.t("grp_audio"), false);
-        self.picker_card(ui, "audio_lock", "audio_lock", "audio_lock_note", true);
-        head(ui, self.t("grp_pipelines"), false);
-        self.toggle_card(ui, "pipelines_all", "all_pipes", "all_pipes_note", true);
-        self.picker_card(ui, "pipeline_wait", "wait", "wait_note", true);
-        // AURIX 0.4.6: what is prepared, and a preparation alone (PLAY's menu has it too).
-        if self.shaders.is_none() {
-            self.read_shaders();
-        }
-        let note = self.shader_lines().into_iter().map(|(l, _)| l).collect::<Vec<_>>().join("\n");
-        let can = self.root.layer.is_some() && self.task.is_none() && !self.game_was_running;
-        let label = self.t("b_prepare");
-        let mut go = false;
-        card(ui, self.t("t_shaders"), &note, can, |ui| {
-            if button(ui, label, false, 124.0, 34.0).clicked() {
-                go = true;
-            }
-        });
-        if go {
-            self.play_as(ctx, play::Mode::PrepareOnly);
-        }
-        head(ui, self.t("grp_draws"), false);
-        self.picker_card(ui, "mesh_batch", "mesh_batch", "mesh_batch_note", true);
-        head(ui, self.t("grp_extra"), false);
-        let mut extra = self.s.get("extra").to_owned();
-        let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(self.t("extra_title")).font(title_font()));
-            ui.add(egui::Label::new(RichText::new(self.t("extra")).font(desc()).color(c::NOTE)).wrap());
-            ui.add_space(8.0);
-            ui.add_sized(vec2(ui.available_width(), 36.0), egui::TextEdit::singleline(&mut extra).font(body()).align(Align2::LEFT_CENTER).margin(vec2(12.0, 8.0)));
-        });
-        ui.painter().hline(ui.max_rect().x_range(), r.response.rect.bottom() + 0.5, Stroke::new(1.0, c::LINE));
-        self.s.set("extra", extra.trim());
-    }
-
-    /// AURIX 0.4.6: the game's saves, and copies of them.
-    fn page_saves(&mut self, ui: &mut egui::Ui) {
-        let Some(layer) = self.root.layer.clone() else {
-            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
-            return;
-        };
-        let id = paths::title_id(self.s.get("game_dir"));
-        let Some(dir) = library::saves_dir(&layer, id.as_deref()) else {
-            ui.label(RichText::new(self.t("sv_no_game")).font(body()).color(c::MUTED));
-            return;
-        };
-        let backups = library::backups_dir(&layer);
-        if self.saves_seen.as_ref().is_none_or(|(t, _, _)| t.elapsed().as_secs() >= 5) {
-            self.saves_seen = Some((std::time::Instant::now(), library::entries(&dir), library::entries(&backups).len()));
-        }
-        let (list, copies) = self.saves_seen.as_ref().map(|(_, l, n)| (l.clone(), *n)).unwrap_or_default();
-        let bw = ["b_open", "b_backup", "b_open_backups"].iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), strong(), c::TEXT).size().x) + 32.0).fold(110.0, f32::max);
-        let mut act = "";
-        head(ui, self.t("sv_folder"), true);
-        card(ui, self.t("sv_folder"), &dir.display().to_string(), true, |ui| {
-            if button(ui, self.t("b_open"), false, bw, 34.0).clicked() {
-                act = "open";
-            }
-        });
-        card(ui, self.t("sv_backup"), &fmt(self.t("sv_backup_note"), &[&copies.to_string()]), true, |ui| {
-            if button(ui, self.t("b_open_backups"), false, bw, 34.0).clicked() {
-                act = "copies";
-            }
-            if button(ui, self.t("b_backup"), true, bw, 34.0).clicked() {
-                act = "backup";
-            }
-        });
-        head(ui, self.t("tab_saves"), false);
-        if list.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(self.t("sv_none")).font(body()).color(c::MUTED));
-        }
-        for e in &list {
-            let line = format!("{} · {}", paths::format_bytes(e.bytes), self.ago(e.changed));
-            card(ui, &e.name, "", true, |ui| {
-                ui.label(RichText::new(line).font(desc()).color(c::NOTE));
-            });
-        }
-        match act {
-            "open" | "copies" => {
-                let d = if act == "open" { &dir } else { &backups };
-                let _ = std::fs::create_dir_all(d);
-                paths::open(&d.display().to_string());
-            }
-            "backup" => {
-                if paths::game_running() {
-                    self.say(self.t("m_close_game"), Kind::Warning);
-                } else {
-                    match library::back_up(&dir, &backups, &paths::stamp_now()) {
-                        Ok(to) => self.say(fmt(self.t("m_backup_done"), &[&to.display().to_string()]), Kind::Info),
-                        Err(e) => self.say(fmt(self.t("m_backup_failed"), &[&e.to_string()]), Kind::Error),
-                    }
-                    self.saves_seen = None;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// AURIX 0.4.6: the mods folder's mods, each on or off, and all of them.
-    fn page_mods(&mut self, ui: &mut egui::Ui) {
-        let Some(layer) = self.root.layer.clone() else {
-            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
-            return;
-        };
-        let dir = library::mods_dir(&layer);
-        if self.mods_seen.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() >= 3) {
-            self.mods_seen = Some((std::time::Instant::now(), library::mods(&dir)));
-        }
-        let list = self.mods_seen.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-        head(ui, self.t("md_load"), true);
-        self.toggle_card(ui, "mods", "md_load", "md_load_note", true);
-        let mut open = false;
-        card(ui, self.t("md_folder"), &dir.display().to_string(), true, |ui| {
-            if button(ui, self.t("b_open"), false, 110.0, 34.0).clicked() {
-                open = true;
-            }
-        });
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(self.t("md_note")).font(desc()).color(c::NOTE)).wrap());
-        head(ui, self.t("md_list"), false);
-        if list.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(self.t("md_none")).font(body()).color(c::MUTED));
-        }
-        let all_on = self.s.on("mods");
-        let (on, off) = (self.t("on"), self.t("off"));
-        let mut switched: Option<library::Mod> = None;
-        for m in &list {
-            let mut v = m.on;
-            card(ui, &m.name, "", all_on, |ui| {
-                if toggle(ui, &mut v, on, off) {
-                    switched = Some(m.clone());
-                }
-            });
-        }
-        if open {
-            let _ = std::fs::create_dir_all(&dir);
-            paths::open(&dir.display().to_string());
-        }
-        if let Some(m) = switched {
-            if let Err(e) = library::switch(&m) {
-                self.say(fmt(self.t("m_mod_failed"), &[&m.name, &e.to_string()]), Kind::Error);
-            }
-            self.mods_seen = None;
-        }
-    }
-
-    /// AURIX 0.4.6: the run's log, live (read again every second while this page is shown).
-    fn page_logs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(layer) = self.root.layer.clone() else {
-            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
-            return;
-        };
-        let logs = layer.home.join("logs");
-        let name = if self.log.previous { "play-previous.log" } else { "play.log" };
-        let file = logs.join(name);
-        if self.log.read_at.is_none_or(|t| t.elapsed().as_millis() >= 1000) {
-            self.log.read_at = Some(std::time::Instant::now());
-            let meta = std::fs::metadata(&file).ok();
-            let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
-            let changed = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-            if (changed, bytes) != (self.log.changed, self.log.bytes) {
-                self.log.text = library::tail(&file, 256 << 10).unwrap_or_default();
-                self.log.changed = changed;
-                self.log.bytes = bytes;
-            }
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        // The switches and the buttons.
-        let items = vec![(self.t("lg_live").to_owned(), !self.log.previous, true, String::new()), (self.t("lg_previous").to_owned(), self.log.previous, true, String::new())];
-        let mut act = "";
-        ui.horizontal(|ui| {
-            if let Some(n) = segmented(ui, "log_file", &items) {
-                let previous = n == 1;
-                if previous != self.log.previous {
-                    self.log.previous = previous;
-                    self.log = LogView { follow: self.log.follow, problems: self.log.problems, previous, ..Default::default() };
-                }
-            }
-            ui.add_space(12.0);
-            let (follow, problems) = (self.t("lg_follow"), self.t("lg_problems"));
-            ui.checkbox(&mut self.log.follow, RichText::new(follow).font(body()));
-            ui.checkbox(&mut self.log.problems, RichText::new(problems).font(body()));
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if button(ui, self.t("b_open"), false, 96.0, 32.0).clicked() {
-                act = "open";
-            }
-            if button(ui, self.t("lg_copy"), false, 96.0, 32.0).clicked() {
-                act = "copy";
-            }
-            if button(ui, self.t("b_zip"), false, 96.0, 32.0).clicked() {
-                act = "zip";
-            }
-        });
-        ui.add_space(10.0);
-        let (mut warns, mut errors) = (0usize, 0usize);
-        let mut shown: Vec<(&str, u8)> = Vec::new();
-        for line in self.log.text.lines() {
-            let lv = library::level(line);
-            match lv {
-                2 => errors += 1,
-                1 => warns += 1,
-                _ => {}
-            }
-            if !self.log.problems || lv > 0 {
-                shown.push((line, lv));
-            }
-        }
-        let skip = shown.len().saturating_sub(1500);
-        let info = if self.log.bytes == 0 {
-            self.t("lg_empty").to_owned()
-        } else {
-            format!(
-                "{}  ·  {}",
-                fmt(self.t("lg_file"), &[name, &paths::format_bytes(self.log.bytes), &self.ago(self.log.changed)]),
-                fmt(self.t("lg_count"), &[&thousands((shown.len() - skip) as u64), &warns.to_string(), &errors.to_string()])
-            )
-        };
-        ui.label(RichText::new(info).font(small()).color(c::MUTED));
-        ui.add_space(6.0);
-        let mut job = egui::text::LayoutJob::default();
-        let mono = FontId::new(12.0, FontFamily::Monospace);
-        for (line, lv) in &shown[skip..] {
-            let color = match lv {
-                2 => c::BAD,
-                1 => c::WARN,
-                _ => c::MUTED,
-            };
-            job.append(line, 0.0, egui::TextFormat { font_id: mono.clone(), color, ..Default::default() });
-            job.append("\n", 0.0, egui::TextFormat { font_id: mono.clone(), color, ..Default::default() });
-        }
-        job.wrap.max_width = f32::INFINITY;
-        let height = (ui.ctx().content_rect().height() - 360.0).max(240.0);
-        egui::Frame::new().fill(c::FRAME).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, c::LINE)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::both().id_salt("log_lines").max_height(height).auto_shrink([false, false]).stick_to_bottom(self.log.follow).show(ui, |ui| {
-                ui.add(egui::Label::new(job).selectable(true).extend());
-            });
-        });
-        match act {
-            "open" => {
-                let _ = std::fs::create_dir_all(&logs);
-                paths::open(&logs.display().to_string());
-            }
-            "copy" => {
-                ctx.copy_text(self.log.text.clone());
-                self.say(self.t("lg_copied"), Kind::Info);
-            }
-            "zip" => {
-                if services::log_zip(&layer).is_none() {
-                    self.say(self.t("m_no_zip"), Kind::Warning);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import"];
-        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), strong(), c::TEXT).size().x) + 32.0).fold(124.0, f32::max);
-        let layer = self.root.layer.clone();
-        head(ui, self.t("grp_files"), true);
-        let mut act = "";
-        card(ui, self.t("t_zip"), self.t("t_zip_note"), true, |ui| {
-            if button(ui, self.t("b_zip"), false, bw, 34.0).clicked() {
-                act = "zip";
-            }
-        });
-        card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
-            if button(ui, self.t("b_clear"), false, bw, 34.0).clicked() {
-                act = "cache";
-            }
-        });
-        // F10's settings as one .ini to share, the same file F10 > Export settings writes.
-        head(ui, self.t("grp_share"), false);
-        let sharing = self.share_rx.is_some();
-        card(ui, self.t("t_export"), self.t("t_export_note"), true, |ui| {
-            if ui.add_enabled_ui(!sharing, |ui| button(ui, self.t("b_export"), false, bw, 34.0)).inner.clicked() {
-                act = "export";
-            }
-        });
-        card(ui, self.t("t_import"), self.t("t_import_note"), true, |ui| {
-            if ui.add_enabled_ui(!sharing, |ui| button(ui, self.t("b_import"), false, bw, 34.0)).inner.clicked() {
-                act = "import";
-            }
-        });
-        head(ui, self.t("grp_launcher"), false);
-        self.toggle_card(ui, "glass", "glass", "glass_note", true);
-        card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
-            if button(ui, self.t("b_reset"), false, bw, 34.0).clicked() {
-                act = "reset";
-            }
-        });
-        card(ui, self.t("t_page"), self.t("t_page_note"), true, |ui| {
-            if button(ui, self.t("b_open"), false, bw, 34.0).clicked() {
-                act = "page";
-            }
-        });
-        let note = format!(
-            "{}{}",
-            fmt(self.t("upd_current"), &[paths::AURIX_VERSION]),
-            match &self.check {
-                Check::Idle => String::new(),
-                Check::Checking(_) => self.t("upd_checking").to_owned(),
-                Check::Latest => self.t("upd_latest").to_owned(),
-                Check::New(r) => fmt(self.t("upd_new"), &[&r.version_text()]),
-                Check::Failed(e) => fmt(self.t("upd_failed"), &[e]),
-                Check::Dev => self.t("upd_dev").to_owned(),
-            }
-        );
-        let upd_label = match &self.check {
-            Check::New(r) => fmt(self.t("b_update"), &[&r.version_text()]),
-            _ => self.t("b_check").to_owned(),
-        };
-        let can = !matches!(self.check, Check::Dev | Check::Checking(_)) && self.task.is_none();
-        card(ui, self.t("t_update"), &note, true, |ui| {
-            ui.add_enabled_ui(can, |ui| {
-                if button(ui, &upd_label, false, bw, 34.0).clicked() {
-                    act = "update";
-                }
-            });
-        });
-        if matches!(act, "logs" | "saves" | "zip" | "cache" | "export" | "import") && layer.is_none() {
-            self.say(self.t("m_no_layer"), Kind::Warning);
-            return;
-        }
-        match act {
-            "logs" | "saves" => {
-                if let Some(l) = layer {
-                    let d = l.home.join(if act == "logs" { "logs" } else { "data" });
-                    let _ = std::fs::create_dir_all(&d);
-                    paths::open(&d.display().to_string());
-                }
-            }
-            "zip" => {
-                if let Some(l) = layer
-                    && services::log_zip(&l).is_none()
-                {
-                    self.say(self.t("m_no_zip"), Kind::Warning);
-                }
-            }
-            "cache" => {
-                if let Some(l) = layer {
-                    if paths::game_running() {
-                        self.say(self.t("m_close_game"), Kind::Warning);
-                    } else {
-                        let ask = fmt(self.t("m_clear"), &[&paths::folder_mb(&l.home.join("cache")).to_string()]);
-                        self.ask(ask, Kind::Question, Then::ClearCache(l));
-                    }
-                }
-            }
-            "reset" => self.ask(self.t("m_reset"), Kind::Question, Then::Reset),
-            "export" | "import" => self.start_share(act == "export"),
-            "page" => match update::repo(&self.root.dir) {
-                Some(repo) => paths::open(&format!("https://github.com/{repo}")),
-                None => paths::open(&self.root.dir.display().to_string()),
-            },
-            "update" => self.on_update(),
-            _ => {}
-        }
-    }
-}
-
-
-
 // ---- the performance panel (AURIX 0.4.1) ----
-
-/// A tile of the performance panel: a small spaced label, a big figure with its unit, a line
-/// under it; `tone` colours the figure.
-#[allow(clippy::too_many_arguments)]
-fn stat_tile(ui: &egui::Ui, r: Rect, label: &str, figure: &str, unit: &str, sub: &str, tone: Color32, live: bool) {
-    let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(12), c::RAISE);
-    p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, c::LINE), StrokeKind::Inside);
-    // A thin bar of the tone along the top.
-    p.rect_filled(Rect::from_min_size(r.left_top() + vec2(16.0, 0.0), vec2(28.0, 3.0)), CornerRadius::same(2), tone);
-    let x = r.left() + 16.0;
-    let mut lx = x;
-    if live {
-        let t = ui.input(|i| i.time) as f32;
-        let a = 0.55 + 0.45 * (t * 3.0).sin().abs();
-        p.circle_filled(pos2(x + 4.0, r.top() + 22.0), 4.0, c::ACCENT.gamma_multiply(a));
-        lx += 14.0;
-    }
-    let g = ui.painter().layout_job(spaced(label, head_font(10.5), c::SUBTLE, 1.0));
-    p.galley(pos2(lx, r.top() + 15.0), g, c::SUBTLE);
-    // Smaller in a narrow window, so that "4,8 / 7,0" stays inside.
-    let size = (r.width() / 8.0).clamp(22.0, 32.0);
-    let big = paint_text(ui, pos2(x - 1.0, r.top() + 34.0), Align2::LEFT_TOP, figure, cond(size), tone);
-    if !unit.is_empty() {
-        paint_text(ui, pos2(big.right() + 6.0, big.bottom() - 8.0), Align2::LEFT_BOTTOM, unit, head_font(12.5), c::MUTED);
-    }
-    let mut job = egui::text::LayoutJob::simple_singleline(sub.to_owned(), small(), c::NOTE);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 32.0);
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(pos2(x, r.bottom() - 26.0), galley, c::NOTE);
-}
-
-/// The frame rates of the last windows as a line along a tile's bottom.
-fn sparkline(ui: &egui::Ui, r: Rect, values: &[f32], color: Color32) {
-    if values.len() < 2 {
-        return;
-    }
-    let max = values.iter().copied().fold(1.0f32, f32::max) * 1.15;
-    let step = r.width() / (values.len() - 1) as f32;
-    let pts: Vec<egui::Pos2> = values.iter().enumerate().map(|(n, v)| pos2(r.left() + step * n as f32, r.bottom() - r.height() * (v / max).clamp(0.0, 1.0))).collect();
-    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, color)));
-}
-
-/// A frame rate's colour: 30 and more good, 20 and more fair, less poor.
-fn fps_tone(fps: f64) -> Color32 {
-    if fps >= 30.0 {
-        c::GOOD
-    } else if fps >= 20.0 {
-        c::WARN
-    } else {
-        c::BAD
-    }
-}
 
 impl App {
     /// A number with the language's decimal mark.
@@ -2940,170 +1592,6 @@ impl App {
         self.s.set("perf_last", last.to_text());
     }
 
-    /// The panel: the frame rate expected with these settings, the one measured (live while the
-    /// game runs, else the last session's) and the video memory they need; the memory's pieces
-    /// under it, with "Trim to fit" when they are over the card's.
-    fn perf_panel(&mut self, ui: &mut egui::Ui) {
-        let (gpu, vram) = self.hw.as_ref().map_or((String::new(), 0.0), |h| (h.gpu.clone(), h.vram_gb));
-        let screen = self.screen();
-        let last = perf::Last::from_text(self.s.get("perf_last"));
-        let est = if gpu.is_empty() { None } else { perf::estimate(&self.s, &gpu, vram, screen, self.threads, last.as_ref()) };
-        let fit = perf::vram_fit(&self.s, vram, screen);
-        ui.add_space(14.0);
-        let w = ui.available_width();
-        let gap = 12.0;
-        let tw = (w - 2.0 * gap) / 3.0;
-        let (row, _) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
-        let tile = |n: usize| Rect::from_min_size(pos2(row.left() + n as f32 * (tw + gap), row.top()), vec2(tw, row.height()));
-        // 1: the estimate.
-        let (fig, sub, tone) = match &est {
-            Some(e) => {
-                let fig = format!("{:.0}–{:.0}", e.lo, e.hi);
-                let sub = if e.mult > 1.0 {
-                    let (a, b) = e.shown();
-                    let fg = self.label_of("frame_generation", self.s.get("frame_generation"));
-                    fmt(self.t("perf_est_fg"), &[&format!("{a:.0}–{b:.0}"), &fg])
-                } else if let Some(cap) = e.capped {
-                    fmt(self.t("perf_est_cap"), &[&format!("{cap:.0}")])
-                } else if e.calibrated {
-                    self.t("perf_est_cal").to_owned()
-                } else {
-                    fmt(self.t("perf_est_model"), &[&gpu])
-                };
-                (fig, sub, fps_tone(e.mid()))
-            }
-            None => ("—".to_owned(), if self.hw.is_none() { self.t("reco_wait").to_owned() } else { self.t("perf_est_none").to_owned() }, c::MUTED),
-        };
-        stat_tile(ui, tile(0), self.t("perf_est"), &fig, if est.is_some() { "FPS" } else { "" }, &sub, tone, false);
-        // 2: live, else the last session.
-        let t1 = tile(1);
-        if let Some(m) = &self.live {
-            let fps = m.last.unwrap_or(0.0);
-            let sub = match (m.last_ms, m.low) {
-                (Some(ms), Some(low)) => fmt(self.t("perf_live_sub"), &[&self.dec(ms, 1), &format!("{low:.0}")]),
-                (Some(ms), None) => format!("{} ms", self.dec(ms, 1)),
-                _ => self.t("perf_live_wait").to_owned(),
-            };
-            stat_tile(ui, t1, self.t("perf_live"), &format!("{fps:.0}"), "FPS", &sub, fps_tone(fps), true);
-            sparkline(ui, Rect::from_min_max(pos2(t1.center().x, t1.top() + 34.0), pos2(t1.right() - 16.0, t1.top() + 66.0)), &m.recent, c::ACCENT);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        } else if let Some(l) = &last {
-            let low = l.low.map_or("—".to_owned(), |v| format!("{v:.0}"));
-            let sub = fmt(self.t("perf_last_sub"), &[&low, &format!("{:.0}", l.minutes)]);
-            stat_tile(ui, t1, self.t("perf_last"), &format!("{:.0}", l.fps), "FPS", &sub, fps_tone(l.fps), false);
-        } else {
-            stat_tile(ui, t1, self.t("perf_last"), "—", "", self.t("perf_last_none"), c::MUTED, false);
-        }
-        // 3: video memory.
-        let (fig, unit, sub, tone) = match fit.verdict {
-            perf::Verdict::Unknown => ("—".to_owned(), "", self.t("fit_unknown").to_owned(), c::MUTED),
-            v => {
-                let (key, tone) = match v {
-                    perf::Verdict::Fits => ("fit_fits", c::GOOD),
-                    perf::Verdict::Tight => ("fit_tight", c::WARN),
-                    _ => ("fit_over", c::BAD),
-                };
-                (format!("{} / {}", self.dec(fit.total, 1), self.dec(fit.budget, 1)), "GB", self.t(key).to_owned(), tone)
-            }
-        };
-        stat_tile(ui, tile(2), self.t("perf_vram"), &fig, unit, &sub, tone, false);
-        if fit.verdict != perf::Verdict::Unknown {
-            self.vram_meter(ui, &fit, vram, screen);
-        }
-    }
-
-    /// The video memory's pieces as one bar against the card's (the usable share marked), the
-    /// legend under it, and "Trim to fit" / "Undo".
-    fn vram_meter(&mut self, ui: &mut egui::Ui, fit: &perf::Fit, vram: f64, screen: (u32, u32)) {
-        ui.add_space(12.0);
-        let frame = egui::Frame::new().fill(c::RAISE).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, c::LINE)).inner_margin(egui::Margin::symmetric(16, 14));
-        let mut trim = false;
-        let mut undo = false;
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.t("fit_title")).font(title_font()).color(c::TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(fmt(self.t("fit_usable"), &[&self.dec(fit.total, 1), &self.dec(fit.budget, 1)])).font(strong()).color(c::MUTED));
-                });
-            });
-            ui.add_space(8.0);
-            let w = ui.available_width();
-            let (bar, _) = ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
-            let scale = fit.total.max(fit.vram).max(0.1);
-            let p = ui.painter();
-            p.rect_filled(bar, CornerRadius::same(7), c::WELL);
-            let shades = [1.0f32, 0.72, 0.52, 0.86, 0.38, 0.62, 0.95];
-            let base = match fit.verdict {
-                perf::Verdict::Over => c::BAD,
-                perf::Verdict::Tight => c::WARN,
-                _ => c::ACCENT,
-            };
-            let mut x = bar.left();
-            let n = fit.pieces.len();
-            for (i, (_, gb)) in fit.pieces.iter().enumerate() {
-                let pw = (*gb / scale) as f32 * w;
-                let seg = Rect::from_min_size(pos2(x, bar.top()), vec2((pw - 2.0).max(1.0), bar.height()));
-                let cr = CornerRadius { nw: if i == 0 { 7 } else { 2 }, sw: if i == 0 { 7 } else { 2 }, ne: if i + 1 == n { 7 } else { 2 }, se: if i + 1 == n { 7 } else { 2 } };
-                p.rect_filled(seg, cr, base.gamma_multiply(shades[i % shades.len()]));
-                x += pw;
-            }
-            // The usable share's edge.
-            let lim = bar.left() + (fit.budget / scale) as f32 * w;
-            p.vline(lim, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(2.0, c::TEXT));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                for (i, (key, gb)) in fit.pieces.iter().enumerate() {
-                    let (dot, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 4.0, base.gamma_multiply(shades[i % shades.len()]));
-                    ui.add_space(-10.0);
-                    ui.label(RichText::new(format!("{} {}", self.t(key), self.dec(*gb, 2))).font(small()).color(c::MUTED));
-                }
-            });
-            let can_trim = fit.verdict == perf::Verdict::Over && !perf::trim_to_fit(&self.s, vram, screen).is_empty();
-            if can_trim || self.trim_undo.is_some() {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if can_trim {
-                        trim = button(ui, self.t("fit_trim"), true, 120.0, 30.0).on_hover_text(self.t("fit_trim_tip")).clicked();
-                    }
-                    if self.trim_undo.is_some() {
-                        undo = button(ui, self.t("fit_undo"), false, 90.0, 30.0).clicked();
-                    }
-                });
-            }
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(self.t("fit_note")).font(small()).color(c::SUBTLE)).wrap());
-        });
-        if trim {
-            let changes = perf::trim_to_fit(&self.s, vram, screen);
-            if !changes.is_empty() {
-                let mut back = self.trim_undo.take().unwrap_or_default();
-                let mut said = Vec::new();
-                for (k, v, old) in changes {
-                    if !back.iter().any(|(bk, _)| *bk == k) {
-                        back.push((k, old));
-                    }
-                    let title = match k {
-                        "frame_generation" => "framegen",
-                        "texture_detail" => "texture",
-                        "stream_budget" => "budget",
-                        other => other,
-                    };
-                    said.push(format!("{} → {}", self.t(title), self.label_of(k, &v)));
-                    self.s.set(k, v);
-                }
-                self.trim_undo = Some(back);
-                self.say(fmt(self.t("fit_trimmed"), &[&said.join("\n")]), Kind::Info);
-            }
-        }
-        if undo && let Some(back) = self.trim_undo.take() {
-            for (k, v) in back {
-                self.s.set(k, v);
-            }
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -3118,26 +1606,48 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.screenshot(&ctx);
         let enter = self.keys(&ctx);
+        if self.page_at == f64::INFINITY {
+            self.page_at = ui.input(|i| i.time);
+        }
+        // The chosen language's own letters first (the same sign is drawn differently in Chinese
+        // and in Japanese), the others' only while the list shows their names.
+        let mut letters: Vec<Lang> = Some(self.lang).filter(|l| l.asian()).into_iter().collect();
+        if std::mem::take(&mut self.lang_open) {
+            letters.extend([Lang::Zh, Lang::Ja, Lang::Ko].into_iter().filter(|l| *l != self.lang));
+        }
+        if letters != self.letters {
+            fonts(&ctx, &letters);
+            self.letters = letters;
+            ctx.request_repaint();
+        }
         let (frame, page_fill) = if self.glass { (c::GLASS_FRAME, c::GLASS_PAGE) } else { (c::FRAME, c::PAGE) };
         egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.footer(ui, &ctx));
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.rail(ui));
         egui::Panel::top("gap").exact_size(8.0).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |_| {});
         let page = egui::Frame::new().fill(page_fill).corner_radius(CornerRadius { nw: 14, ne: 0, sw: 0, se: 0 });
         egui::CentralPanel::default().frame(page).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin { left: 38, right: 34, top: 26, bottom: 22 }).show(ui, |ui| {
-                    ui.set_width((ui.available_width()).clamp(360.0, 900.0));
+            // Each page keeps where it was scrolled to; the search has its own place.
+            let place = if self.filtering() { PAGES.len() } else { self.page };
+            let mut area = egui::ScrollArea::vertical().id_salt(("page", place)).auto_shrink([false, false]);
+            if let Some(s) = self.shot.as_ref().filter(|s| s.scroll > 0.0) {
+                area = area.vertical_scroll_offset(s.scroll);
+            }
+            area.show(ui, |ui| {
+                // The page comes in: a fifth of a second, from a little below.
+                let t = self.entered(ui, 0.2);
+                ui.set_opacity(t);
+                egui::Frame::new().inner_margin(egui::Margin { left: 36, right: 32, top: 24, bottom: 28 }).show(ui, |ui| {
+                    ui.set_width((ui.available_width()).clamp(360.0, 920.0));
+                    ui.add_space(8.0 * (1.0 - t));
                     self.page_head(ui);
                     match self.page {
                         0 => self.page_game(ui),
-                        1 => self.page_display(ui),
-                        2 => self.page_quality(ui),
-                        3 => self.page_controls(ui),
-                        4 => self.page_advanced(ui, &ctx),
                         P_SAVES => self.page_saves(ui),
                         P_MODS => self.page_mods(ui),
                         P_LOGS => self.page_logs(ui, &ctx),
-                        _ => self.page_tools(ui),
+                        P_TOOLS => self.page_tools(ui),
+                        _ if self.filtering() => self.page_found(ui, &ctx),
+                        p => self.settings_page(ui, &ctx, p),
                     }
                 });
             });
@@ -3146,6 +1656,7 @@ impl eframe::App for App {
         if enter && self.root.layer.is_some() {
             self.play_as(&ctx, play::Mode::Usual);
         }
+        self.show_toast(&ctx);
         self.show_update(&ctx);
         if let Some(then) = self.show_dialog(&ctx) {
             self.run(then, &ctx);
@@ -3158,7 +1669,7 @@ impl eframe::App for App {
     }
 }
 
-/// The window's icon: AURIX's mark, a green italic "A" on a dark rounded square (64 x 64, raw
+/// The window's icon: AURIX's mark, an italic "A" on a dark rounded square (64 x 64, raw
 /// RGBA in `assets/icon64.rgba`); `assets/aurix.ico` is the same mark for the executable. Both
 /// are made by `scripts/gerar_icone_launcher.py` in the AURIX kit.
 pub fn window_icon() -> egui::IconData {
@@ -3171,13 +1682,19 @@ pub fn window_icon() -> egui::IconData {
 /// window closes. The launcher runs as it always does otherwise.
 pub struct Shot {
     pub file: PathBuf,
+    /// Seconds before it is taken, and what is done first: `menu`, `lang`, `prepare`,
+    /// `prepare play`, `find <text>`, `changed`.
+    pub wait: f64,
+    pub act: String,
+    /// How far down the page is.
+    pub scroll: f32,
     asked: bool,
     done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Shot {
     pub fn new(file: PathBuf) -> Shot {
-        Shot { file, asked: false, done: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        Shot { file, wait: 1.0, act: String::new(), scroll: 0.0, asked: false, done: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
     }
 }
 
@@ -3201,7 +1718,18 @@ impl App {
             return;
         }
         // Past the first frames' work (fonts, the hardware's answer, the dialogs' check).
-        if shot.asked || self.frames < 30 {
+        let act = if self.frames >= 20 { std::mem::take(&mut shot.act) } else { String::new() };
+        let soon = shot.asked || self.frames < 30 || ctx.input(|i| i.time) < shot.wait;
+        match act.split_once(' ').unwrap_or((act.as_str(), "")) {
+            ("menu", _) => self.menu_ask = true,
+            ("lang", _) => self.lang_ask = true,
+            ("prepare", then) => self.prepare(ctx, then == "play"),
+            ("find", text) => text.clone_into(&mut self.find),
+            ("changed", _) => self.find_changed = true,
+            _ => {}
+        }
+        let Some(shot) = &mut self.shot else { return };
+        if soon {
             return;
         }
         shot.asked = true;

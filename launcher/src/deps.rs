@@ -1,4 +1,4 @@
-//! The third-party DLLs LumeGX needs, from their official sources, each checked against its
+//! The third-party DLLs the layer needs, from their official sources, each checked against its
 //! SHA-256 and its publisher's signature before it is put where `larp.exe` looks (what
 //! `install-deps.ps1` did):
 //!

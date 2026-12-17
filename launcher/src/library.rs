@@ -20,12 +20,10 @@ pub struct Shaders {
     pub listed: bool,
     /// The last preparation: pipelines made and the milliseconds the game was held.
     pub last: Option<(u64, u64)>,
-    /// Whether that is the newest run's (`play.log`).
-    pub last_newest: bool,
 }
 
 /// The kept pipelines (`cache\pipelines\blobs*\<xx>\<rest>`), the list, and the last
-/// preparation of `play.log`, else of `play-previous.log`.
+/// preparation of `prepare.log` (one from the launcher), else of the last games' logs.
 pub fn shaders(layer: &Layer) -> Shaders {
     let dir = layer.home.join("cache").join("pipelines");
     let mut out = Shaders { listed: dir.join("created-pipelines.bin").is_file(), ..Default::default() };
@@ -45,11 +43,7 @@ pub fn shaders(layer: &Layer) -> Shaders {
     }
     let logs = layer.home.join("logs");
     let of = |f: &str| std::fs::read(logs.join(f)).ok().and_then(|b| last_preparation(&String::from_utf8_lossy(&b)));
-    out.last = of("play.log");
-    out.last_newest = out.last.is_some();
-    if out.last.is_none() {
-        out.last = of("play-previous.log");
-    }
+    out.last = ["prepare.log", "play.log", "play-previous.log"].into_iter().find_map(of);
     out
 }
 

@@ -491,7 +491,7 @@ pub fn write_world(s: &Settings, layer: Option<&Layer>) -> bool {
 }
 
 /// The upscaler's lines of the game's `settings.ini` as `s` chooses them, written now (not at
-/// PLAY). For AURIX's adoption of the LumeGX launcher's preset ([`Settings::adopt_lumegx_preset`]):
+/// PLAY). For AURIX's adoption of the base launcher's preset ([`Settings::adopt_lumegx_preset`]):
 /// that launcher left `upscaler = fsr` there, which [`sync_from_game`] would take back as a
 /// choice made in F10. Whether the file was written (no layer, no title or no file: not).
 ///
@@ -513,12 +513,12 @@ pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
 /// where the launcher's choice differs from the layer's own (one worker per logical processor).
 /// On an i3-10105 (4 cores, 8 threads), 4 workers served the same bytes as 8 in half the workers'
 /// time, with shorter waits for a worker and fewer slow frames (run ds1, 11/12/2026, measured
-/// with `LARP_DSTORAGE_WORKERS_ALTERNATE`); VODKA runs 4 on PCs with 16 GB or less. A bigger
+/// with `LARP_DSTORAGE_WORKERS_ALTERNATE`). A bigger
 /// processor keeps the layer's choice: nothing was measured there. `extra` still overrides it.
 ///
-/// AURIX 0.4.1: 9 to 16 threads keep the layer's one worker per thread again, as VODKA has it on
-/// a PC with more than 16 GB of RAM. Eight there (a Ryzen 7 5700X's 16 threads) left the map, the
-/// pause menu and a loaded save waiting longer on their burst of reads than in VODKA.
+/// AURIX 0.4.1: 9 to 16 threads keep the layer's one worker per thread again. Eight there (a Ryzen 7
+/// 5700X's 16 threads) left the map, the pause menu and a loaded save waiting longer on their
+/// burst of reads.
 /// AURIX 0.4.4: the workers that make the pipelines not made yet beside the game, so fewer of
 /// them are still to make when a new street asks for them: a quarter of the logical processors,
 /// 2 to 4 (two on a 4- or 8-thread CPU, whose game needs its cores; four on 16 threads).
@@ -536,7 +536,7 @@ fn storage_workers(logical: usize) -> Option<usize> {
 /// AURIX 0.4.1: the storage workers that always take reads (`LARP_DSTORAGE_STEADY`) on a PC with
 /// `logical` processors; the rest join only in a burst of reads (the map, the pause menu, a
 /// loaded save). 8 on 9 to 16 threads: the street streams as with the 8 workers of the 0.4.1
-/// test, whose FPS was good on a Ryzen 7 5700X, and a burst gets every thread as in VODKA.
+/// test, whose FPS was good on a Ryzen 7 5700X, and a burst gets every thread.
 fn steady_workers(logical: usize) -> Option<usize> {
     match logical {
         9..=16 => Some(8),
@@ -786,9 +786,10 @@ pub enum Mode {
     /// At once, held for no pipeline: each is made when first drawn, so the first minutes can
     /// stutter.
     Now,
-    /// Every known pipeline made before the game's menu.
+    /// The shaders were just prepared: the menu waits only for those earlier runs drew.
     Prepared,
-    /// Only the pipelines made; the game then closes by itself.
+    /// Only the pipelines made, with no window and no sound; the run then ends by itself
+    /// ([`crate::prepare`]).
     PrepareOnly,
 }
 
@@ -801,10 +802,13 @@ pub fn with_mode(e: &mut Vec<(String, String)>, mode: Mode) {
     match mode {
         Mode::Usual => {}
         Mode::Now => set("LARP_PIPELINE_HOLD", "none"),
-        Mode::Prepared => set("LARP_PIPELINE_HOLD", "all"),
+        Mode::Prepared => set("LARP_PIPELINE_HOLD", "drawn"),
         Mode::PrepareOnly => {
             set("LARP_PIPELINE_HOLD", "all");
             set("LARP_PREPARE_ONLY", "1");
+            // Nothing to show: no borderless window, no mod started for it.
+            set("LARP_DISPLAY_MODE", "windowed");
+            set("LARP_NO_MODS", "1");
         }
     }
     if mode != Mode::PrepareOnly {
@@ -814,7 +818,7 @@ pub fn with_mode(e: &mut Vec<(String, String)>, mode: Mode) {
 
 /// Writes the game's files (where the title id is known) and starts `larp.exe` with the
 /// environment, its output into `logs\play.log` and `logs\play-out.log`, no console window.
-pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<()> {
+pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     for d in ["data", "cache", "logs"] {
@@ -836,13 +840,25 @@ pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<()> {
     let mut env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
     with_mode(&mut env, mode);
     let logs = layer.home.join("logs");
+    if mode == Mode::PrepareOnly {
+        let file = crate::prepare::file(layer);
+        crate::prepare::clean(&file);
+        env.push(("LARP_PREPARE_FILE".to_owned(), file.display().to_string()));
+    }
     // AURIX 0.4.5: the run before's log kept as `play-previous.log`, so a new PLAY does not
     // erase the one a player was asked for.
-    let _ = std::fs::rename(logs.join("play.log"), logs.join("play-previous.log"));
-    let err = std::fs::File::create(logs.join("play.log"))?;
-    let out = std::fs::File::create(logs.join("play-out.log"))?;
+    // AURIX 0.4.7: a preparation has its own: no game was played.
+    let name = if mode == Mode::PrepareOnly { "prepare" } else { "play" };
+    if mode != Mode::PrepareOnly {
+        let _ = std::fs::rename(logs.join("play.log"), logs.join("play-previous.log"));
+    }
+    let err = std::fs::File::create(logs.join(format!("{name}.log")))?;
+    let out = std::fs::File::create(logs.join(format!("{name}-out.log")))?;
     let mut cmd = std::process::Command::new(&layer.exe);
-    cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(CREATE_NO_WINDOW);
+    // A preparation leaves the PC usable meanwhile.
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+    let flags = CREATE_NO_WINDOW | if mode == Mode::PrepareOnly { BELOW_NORMAL_PRIORITY_CLASS } else { 0 };
+    cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(flags);
     // The launcher's own LARP_* and AURIX_* variables are not passed on: only what it sets.
     for (k, _) in std::env::vars_os() {
         let upper = k.to_string_lossy().to_ascii_uppercase();
@@ -853,8 +869,7 @@ pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<()> {
     for (k, v) in &env {
         cmd.env(k, v);
     }
-    cmd.spawn()?;
-    Ok(())
+    Ok(cmd.spawn()?)
 }
 
 #[cfg(test)]
@@ -887,11 +902,11 @@ mod tests {
         assert_eq!(get(&e, "LARP_PIPELINE_HOLD").as_deref(), Some("none"));
         let mut e = base();
         with_mode(&mut e, Mode::Prepared);
-        assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY")), (Some("all"), None));
+        assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY")), (Some("drawn"), None));
         let mut e = base();
         with_mode(&mut e, Mode::PrepareOnly);
         assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY").as_deref()), (Some("all"), Some("1")));
-        assert_eq!(e.len(), 2);
+        assert_eq!((get(&e, "LARP_DISPLAY_MODE").as_deref(), get(&e, "LARP_NO_MODS").as_deref()), (Some("windowed"), Some("1")));
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1060,7 +1075,7 @@ mod tests {
         std::fs::write(game.join("MicrosoftGame.config"), format!("<Game><TitleId>{id}</TitleId></Game>")).unwrap();
         let data = d.join("data").join(id);
         std::fs::create_dir_all(&data).unwrap();
-        // As the LumeGX launcher left it with AURIX's preset in `extra`.
+        // As the base launcher left it with AURIX's preset in `extra`.
         std::fs::write(data.join("settings.ini"), "language = pt-BR\r\nupscaler = fsr\r\nupscaler_mode = native\r\nupscaler_sharpening = 1\r\nframe_generation = off\r\n").unwrap();
         let layer = layer_in(&d, true, false);
         let mut s = Settings::default();

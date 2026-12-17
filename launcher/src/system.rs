@@ -179,7 +179,7 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
     // A card without mesh shaders (RX 5000, Vega, Polaris, GTX): the layer runs the mesh
     // programs as compute passes (mesh records), and the frame is the processor's: an RX 5700 XT
     // played at a median of 11 frames a second on an i3-10105 and 21 to 24 on a Ryzen 5 5600
-    // (LumeGX-RDNA1 issue 2). No native there: at most quality, or DLSS quality through HelixSR.
+    // No native there: at most quality, or DLSS quality through HelixSR.
     // AURIX: quality, not the base's balanced: FSR quality ran inside the RX 5700 XT's 8 GB for a
     // 49-minute run (Ryzen 7 5700X, 17 to 25 frames a second in the city). And the frame rate the
     // screen's, as AURIX's own setup has it (the base capped these cards at 30).
@@ -197,7 +197,7 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
     // map was slow to open and close (the title waiting on its pool). Now 8 GB cards get the
     // title's own pool, which the layer lets grow while it is refused and the card has room (the
     // elastic budget, `larp-orcamento-elastico`), a level down (the base's own for 8 GB; the
-    // layer drops one more by itself if the card stays full), and VODKA's Performance world (80%
+    // layer drops one more by itself if the card stays full), and a Performance world (80%
     // draw distance, 65% people and cars). Under 7 GB: a budget and a lighter world still.
     let (texture, budget) = match tier {
         Memory::Large => ("full", "default"),
@@ -319,7 +319,7 @@ pub fn entry_card(gpu_upper: &str) -> bool {
 
 /// A number as .NET's `N0` gives it in `lang`: rounded, thousands by `,` (English) or `.`.
 pub fn n0(value: f64, lang: Lang) -> String {
-    let sep = if lang == Lang::Pt { '.' } else { ',' };
+    let sep = lang.marks().0;
     crate::paths::thousands(value.max(0.0).round() as u64, sep)
 }
 

@@ -36,9 +36,9 @@ index c002e13..3125d15 100644
      .host()
  }
 +
-+// AURIX: the samplers' level of detail and filtering, after VODKA PR #1578 (hodenbaer; also
-+// #1099 ilovetoscam, larp b43e9f4e, mythical) and the anisotropy floor of VIctory Bogdy
-+// (ByBogdy/victory-bogdy v2.4.0, GPL-3.0-or-later), adapted.
++// AURIX: the samplers' level of detail and filtering, and an anisotropy floor
++// (adapted from GPL-3.0-or-later code; see NOTICE).
++//
 +
 +/// `LARP_SECONDARY_BIAS=0` drops the console's secondary bias (the old behaviour); anything else
 +/// adds it to the primary one, as the console's sampler does. Read once.

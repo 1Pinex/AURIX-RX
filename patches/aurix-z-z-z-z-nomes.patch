@@ -1,0 +1,750 @@
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index f14f632..c3763e5 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -3,6 +3,17 @@
+ //! Every command reads the user's own files and writes only to stdout or to
+ //! the user's cache directory (outside the repository).
+ 
++/// AURIX: what this crate prints goes through [`larp_core::logging::aurix_names`], as the log does.
++macro_rules! println {
++    () => { ::std::println!() };
++    ($($arg:tt)*) => { ::std::println!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++#[allow(unused_macros)]
++macro_rules! eprintln {
++    () => { ::std::eprintln!() };
++    ($($arg:tt)*) => { ::std::eprintln!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++
+ mod advisor;
+ mod agility;
+ mod census;
+@@ -57,7 +68,7 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
+ 
+ #[derive(Parser)]
+ #[command(
+-    name = "larp",
++    name = "aurix",
+     version,
+     about = "Run an Xbox Series title natively on Windows"
+ )]
+@@ -83,7 +94,7 @@ enum Command {
+     },
+     /// Aggregate the imports of every PE image under the given paths and
+     /// show which ones our runtime covers. Defaults to the game directory
+-    /// (`LARP_GAME_DIR`).
++    /// (`AURIX_GAME_DIR`).
+     Census {
+         paths: Vec<PathBuf>,
+         /// Do not count host pass-through as covered.
+@@ -115,7 +126,7 @@ enum Command {
+     /// translator and report what it cannot handle yet.
+     Translate {
+         paths: Vec<PathBuf>,
+-        /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
++        /// Check emitted DXIL with dxil.dll's validator (`AURIX_DXIL`,
+         /// else the newest Windows SDK's).
+         #[arg(long)]
+         validate: bool,
+@@ -161,15 +172,15 @@ enum Command {
+         #[arg(last = true)]
+         title_args: Vec<String>,
+     },
+-    /// Show the paths the environment gives (`LARP_GAME_DIR`,
+-    /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
++    /// Show the paths the environment gives (`AURIX_GAME_DIR`,
++    /// `AURIX_CACHE_DIR`, `AURIX_DATA_DIR`) and check them.
+     Config,
+     /// Bundle the latest logs and settings into a `.zip` with the Windows
+     /// username stripped out for safe bug reports.
+     ZipLogs,
+     /// Export or import the F10 menu's settings as F10 > Export settings and
+     /// Import settings do, with the game not running (the launcher's buttons).
+-    /// `controls.ini` is the one a run finds (`LARP_CONTROLS_INI` first).
++    /// `controls.ini` is the one a run finds (`AURIX_CONTROLS_INI` first).
+     Settings {
+         #[command(subcommand)]
+         action: SettingsAction,
+@@ -181,10 +192,10 @@ enum Command {
+         /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
+         #[arg(long, value_name = "MB")]
+         mb: Option<u32>,
+-        /// Remove the "Larp (shader heap)" profile (requires Administrator).
++        /// Remove the "AURIX (shader heap)" profile (requires Administrator).
+         #[arg(long)]
+         remove: bool,
+-        /// Extra executable names to include alongside `larp.exe`.
++        /// Extra executable names to include alongside `aurix.exe`.
+         #[arg(long = "exe", value_name = "EXE")]
+         exes: Vec<String>,
+     },
+@@ -194,7 +205,7 @@ enum Command {
+ enum SettingsAction {
+     /// Write the export (the menu's three sections) to a file.
+     Export {
+-        /// The title's layer settings (`<LARP_DATA_DIR>\<title id>\settings.ini`).
++        /// The title's layer settings (`<AURIX_DATA_DIR>\<title id>\settings.ini`).
+         #[arg(long, value_name = "INI")]
+         settings: PathBuf,
+         /// The file to write.
+@@ -204,7 +215,7 @@ enum SettingsAction {
+     /// Apply an export: unknown keys ignored, invalid values, folders and
+     /// paths skipped, each value saved where the menu saves it.
+     Import {
+-        /// The title's layer settings (`<LARP_DATA_DIR>\<title id>\settings.ini`).
++        /// The title's layer settings (`<AURIX_DATA_DIR>\<title id>\settings.ini`).
+         #[arg(long, value_name = "INI")]
+         settings: PathBuf,
+         /// The export to apply.
+@@ -347,7 +358,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+         return Ok(paths);
+     }
+     let game = larp_core::Config::load()?.game_dir;
+-    anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
++    anyhow::ensure!(game.is_some(), "no paths given and AURIX_GAME_DIR is not set");
+     Ok(game.into_iter().collect())
+ }
+ 
+diff --git a/apps/larp/src/mods.rs b/apps/larp/src/mods.rs
+index 90e9267..a410586 100644
+--- a/apps/larp/src/mods.rs
++++ b/apps/larp/src/mods.rs
+@@ -58,6 +58,8 @@ fn find_mfg_dll() -> Option<PathBuf> {
+         }
+     }
+     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
++        candidates.push(local.join("AURIX").join("mfg").join("winmm.dll"));
++        // Where other builds keep it: still found there.
+         candidates.push(local.join("larp").join("mfg").join("winmm.dll"));
+         candidates.push(local.join("darner").join("mfg").join("winmm.dll"));
+     }
+@@ -69,7 +71,7 @@ pub fn load_mfg() {
+     let Some(dll) = find_mfg_dll() else {
+         if std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
+             tracing::warn!(
+-                "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found in mfg\\, %LOCALAPPDATA%\\larp\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
++                "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found in mfg\\ or %LOCALAPPDATA%\\AURIX\\mfg\\"
+             );
+         }
+         return;
+@@ -102,6 +104,7 @@ pub fn load_mods() {
+         }
+     }
+     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
++        dirs.push(local.join("AURIX").join("mods"));
+         dirs.push(local.join("larp").join("mods"));
+     }
+ 
+diff --git a/apps/larp/src/nvprofile.rs b/apps/larp/src/nvprofile.rs
+index 502db99..c277228 100644
+--- a/apps/larp/src/nvprofile.rs
++++ b/apps/larp/src/nvprofile.rs
+@@ -12,7 +12,9 @@ use anyhow::{Context, Result, bail};
+ /// The driver setting: the size of the shader heap, in bytes (a DWORD).
+ pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
+ /// Our profile's name.
+-pub const PROFILE: &str = "Larp (shader heap)";
++pub const PROFILE: &str = "AURIX (shader heap)";
++/// The name a profile made before AURIX 0.4.7 has: still used and removed.
++const OLD_PROFILE: &str = "Larp (shader heap)";
+ /// The sizes offered, MiB.
+ pub const SIZES_MB: [u32; 2] = [1024, 2048];
+ 
+@@ -351,14 +353,14 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
+     }
+     let bytes = bytes_of(mb);
+     let drs = Drs::open()?;
+-    let ours = match drs.find_profile(PROFILE)? {
+-        Some(handle) => handle,
+-        None => drs.create_profile(PROFILE)?,
++    let ours = match (drs.find_profile(PROFILE)?, drs.find_profile(OLD_PROFILE)?) {
++        (Some(handle), _) | (None, Some(handle)) => handle,
++        (None, None) => drs.create_profile(PROFILE)?,
+     };
+     drs.set_heap(ours, bytes)?;
+     for exe in exes {
+         match drs.profile_of(exe)? {
+-            Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
++            Some((_, name)) if name == PROFILE || name == OLD_PROFILE => println!("{exe}: already in \"{PROFILE}\""),
+             Some((handle, name)) => {
+                 drs.set_heap(handle, bytes)?;
+                 println!(
+@@ -380,15 +382,18 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
+ 
+ pub fn remove() -> Result<()> {
+     let drs = Drs::open()?;
+-    match drs.find_profile(PROFILE)? {
+-        Some(handle) => {
++    let mut removed = false;
++    for name in [PROFILE, OLD_PROFILE] {
++        if let Some(handle) = drs.find_profile(name)? {
+             drs.delete_profile(handle)?;
+-            drs.save()?;
+-            println!(
+-                "removed the profile \"{PROFILE}\"; the driver's own settings apply again"
+-            );
++            removed = true;
+         }
+-        None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
++    }
++    if removed {
++        drs.save()?;
++        println!("removed the profile \"{PROFILE}\"; the driver's own settings apply again");
++    } else {
++        println!("there is no profile \"{PROFILE}\": nothing to remove");
+     }
+     Ok(())
+ }
+diff --git a/apps/larp/src/ziplogs.rs b/apps/larp/src/ziplogs.rs
+index 7d9a568..6aa0615 100644
+--- a/apps/larp/src/ziplogs.rs
++++ b/apps/larp/src/ziplogs.rs
+@@ -164,7 +164,7 @@ fn newest_crash_contexts(temp: &Path, n: usize) -> Vec<PathBuf> {
+ }
+ 
+ pub fn run() -> Result<()> {
+-    let exe = std::env::current_exe().context("locating larp.exe")?;
++    let exe = std::env::current_exe().context("locating aurix.exe")?;
+     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
+     let root = bin_dir.parent().unwrap_or(bin_dir);
+ 
+diff --git a/crates/larp-core/src/logging.rs b/crates/larp-core/src/logging.rs
+index a1f98f7..374fa05 100644
+--- a/crates/larp-core/src/logging.rs
++++ b/crates/larp-core/src/logging.rs
+@@ -78,17 +78,43 @@ fn alias_aurix_variables() {
+ 
+ /// AURIX: the names the log shows, with the layer's own as AURIX's.
+ pub fn aurix_names(line: &str) -> String {
+-    const NAMES: [(&str, &str); 6] =
+-        [("LumeGX", "AURIX"), ("larp.exe", "aurix.exe"), ("LARP_", "AURIX_"), ("larp_", "aurix_"), ("larp:", "aurix:"), ("larp-", "aurix-")];
++    const NAMES: [(&str, &str); 8] = [
++        ("LumeGX", "AURIX"),
++        ("larp.exe", "aurix.exe"),
++        ("LARP_", "AURIX_"),
++        ("larp_", "aurix_"),
++        ("larp::", "aurix::"),
++        ("larp:", "aurix:"),
++        ("larp-", "aurix-"),
++        ("`larp ", "`aurix.exe "),
++    ];
+     let mut out = line.to_owned();
+     for (old, new) in NAMES {
+         if out.contains(old) {
+-            out = out.replace(old, new);
++            out = replace_names(&out, old, new);
+         }
+     }
+     out
+ }
+ 
++/// `old` as `new` in `text`, except where it begins a folder's or a file's name in a path: a
++/// path in the log has to name what is on the disk. The layer's own sources (`crates\...` in a
++/// panic) are none of those.
++fn replace_names(text: &str, old: &str, new: &str) -> String {
++    let mut out = String::with_capacity(text.len());
++    let mut from = 0;
++    for (at, _) in text.match_indices(old) {
++        let before = &text[..at];
++        let on_disk = before.ends_with(['\\', '/'])
++            && !["crates", "apps"].iter().any(|d| before[..before.len() - 1].ends_with(d));
++        out.push_str(&text[from..at]);
++        out.push_str(if on_disk { old } else { new });
++        from = at + old.len();
++    }
++    out.push_str(&text[from..]);
++    out
++}
++
+ /// Standard error with [`aurix_names`] applied to each event (one write each).
+ struct AurixStderr;
+ 
+@@ -133,5 +159,15 @@ mod aurix_name_tests {
+             "INFO aurix_gpu::dlss: set AURIX_XESS_PATH beside aurix.exe (AURIX)"
+         );
+         assert_eq!(aurix_names("frame: 16.6 ms"), "frame: 16.6 ms");
++        assert_eq!(aurix_names("menu: LARP_MFG_UNLOCKER=1"), "menu: AURIX_MFG_UNLOCKER=1");
++        assert_eq!(aurix_names("larp::mods: (`larp nv-profile` raises it)"), "aurix::mods: (`aurix.exe nv-profile` raises it)");
++        assert_eq!(aurix_names(r"panicked at crates\larp-gpu\src\host.rs:1"), r"panicked at crates\aurix-gpu\src\host.rs:1");
++    }
++
++    #[test]
++    fn a_path_keeps_the_names_on_the_disk() {
++        for path in [r"read C:\Games\larp-1.0\data\settings.ini", "D:/larp-amd/saves", r"%LOCALAPPDATA%\larp\mods"] {
++            assert_eq!(aurix_names(path), path);
++        }
+     }
+ }
+diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
+index c2f4466..75389d1 100644
+--- a/crates/larp-game/src/settings.rs
++++ b/crates/larp-game/src/settings.rs
+@@ -497,8 +497,8 @@ pub const SETTINGS: &[Setting] = &[
+     Setting {
+         key: "darner_mouse",
+         page: Page::Picture,
+-        label: "Mouse and keyboard (Darner)",
+-        about: "The mouse turns the camera 1:1 and keys come from bindings.ini (Darner's format). Click into the window to capture the mouse; F6 lets it go; [ and ] change the sensitivity. Off: the mouse turns the right stick as before.",
++        label: "Mouse and keyboard (1:1 camera)",
++        about: "The mouse turns the camera 1:1 and keys come from bindings.ini. Click into the window to capture the mouse; F6 lets it go; [ and ] change the sensitivity. Off: the mouse turns the right stick as before.",
+         target: Target::DarnerMouse,
+         choices: SWITCH,
+         when: When::Now,
+@@ -561,7 +561,7 @@ pub const SETTINGS: &[Setting] = &[
+         key: "taa",
+         page: Page::Picture,
+         label: "Temporal anti-aliasing",
+-        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default; automatically 0 when DLSS, FSR, or DittoSR is active unless overridden here or by LARP_KEEP_GAME_TAA=1).",
++        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default; automatically 0 when DLSS, FSR, or DittoSR is active unless overridden here or by AURIX_KEEP_GAME_TAA=1).",
+         // graphics.taa: frame_settings_apply_sharpen_taa_fsr (> 0, == 1).
+         target: field(0x4CC, Kind::I32),
+         choices: &[c("0", 0.0), c("1", 1.0), c("2", 2.0)],
+diff --git a/crates/larp-gpu/src/aftermath.rs b/crates/larp-gpu/src/aftermath.rs
+index 884c17e..70b75bc 100644
+--- a/crates/larp-gpu/src/aftermath.rs
++++ b/crates/larp-gpu/src/aftermath.rs
+@@ -12,7 +12,7 @@
+ //! running, with the driver's setting changed for the whole machine.
+ //!
+ //! The folder then holds, for a fault:
+-//! - `larp-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
++//! - `aurix-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
+ //!   opens it;
+ //! - the same name with `.json`: the dump decoded by the library, without
+ //!   the shaders' lines (that needs each shader's code by the driver's hash
+@@ -353,7 +353,7 @@ unsafe extern "C" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void)
+     }
+     // SAFETY: the library's data, valid for this call.
+     let bytes = unsafe { std::slice::from_raw_parts(dump.cast::<u8>(), size as usize) };
+-    let path = lib.folder.join(format!("larp-{}-{}.nv-gpudmp", std::process::id(), stamp()));
++    let path = lib.folder.join(format!("aurix-{}-{}.nv-gpudmp", std::process::id(), stamp()));
+     match std::fs::write(&path, bytes) {
+         Ok(()) => tracing::error!(path = %path.display(), bytes = size, "Aftermath: the card driver's dump of a fault"),
+         Err(error) => tracing::error!(path = %path.display(), %error, "Aftermath: the dump could not be written"),
+@@ -405,5 +405,5 @@ unsafe extern "C" fn on_debug_info(data: *const c_void, size: u32, _user: *mut c
+ unsafe extern "C" fn on_description(add: AddDescription, _user: *mut c_void) {
+     // SAFETY: the library's function, called on this thread before the
+     // callback returns, as it asks.
+-    unsafe { add(KEY_APPLICATION, c"larp".as_ptr()) };
++    unsafe { add(KEY_APPLICATION, c"AURIX".as_ptr()) };
+ }
+diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
+index 45ea34b..cd406ba 100644
+--- a/crates/larp-hle/src/lib.rs
++++ b/crates/larp-hle/src/lib.rs
+@@ -28,6 +28,17 @@ macro_rules! assert_layout {
+     }};
+ }
+ 
++/// AURIX: what this crate prints goes through [`larp_core::logging::aurix_names`], as the log does.
++macro_rules! println {
++    () => { ::std::println!() };
++    ($($arg:tt)*) => { ::std::println!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++#[allow(unused_macros)]
++macro_rules! eprintln {
++    () => { ::std::eprintln!() };
++    ($($arg:tt)*) => { ::std::eprintln!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++
+ pub mod firstperson;
+ mod host;
+ pub mod modules;
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+index ab182a9..fa89e54 100644
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -350,14 +350,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
+         key: "right_stick_mouse",
+         aliases: &["rightstickmouse"],
+         label: "Mouse -> Right stick",
+-        about: "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
++        about: "Hold under AURIX_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+         default_text: "Alt",
+     },
+     ControlMeta {
+         key: "walk",
+         aliases: &[],
+         label: "Walk (hold)",
+-        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
++        about: "Hold to walk slowly: the left stick is shortened to walk_scale (AURIX_WALK_SCALE, 0.4). Unbound unless set here or by AURIX_WALK_KEY.",
+         default_text: "none",
+     },
+     ControlMeta {
+@@ -993,6 +993,11 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
+     }
+ }
+ 
++/// The first line of a `controls.ini` written here.
++const CONTROLS_HEADER: &str = "# Mouse & Keyboard controls for AURIX (editable live via F10 -> Controls)";
++/// The same line as written before AURIX 0.4.7; made the new one when the file is saved.
++const OLD_CONTROLS_HEADER: &str = "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)";
++
+ /// Updates `key = value` inside an INI text in place while preserving comments,
+ /// sections, and unrelated lines. Removes duplicate `aliases` so old alias keys
+ /// cannot shadow a newly edited value.
+@@ -1017,11 +1022,11 @@ fn upsert_ini_key(text: &str, key: &str, aliases: &[&str], value: &str) -> Strin
+             }
+             continue;
+         }
+-        out_lines.push(raw_line.to_owned());
++        out_lines.push(if trimmed == OLD_CONTROLS_HEADER { CONTROLS_HEADER } else { raw_line }.to_owned());
+     }
+     if !replaced {
+         if out_lines.is_empty() {
+-            out_lines.push("# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned());
++            out_lines.push(CONTROLS_HEADER.to_owned());
+         }
+         out_lines.push(format!("{key} = {value}"));
+     }
+@@ -1112,7 +1117,7 @@ fn store() -> &'static Mutex<LiveStore> {
+         if loaded_path.is_none() {
+             tracing::warn!(
+                 searched = %tried.join("; "),
+-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
++                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your AURIX folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
+             );
+         }
+ 
+@@ -1304,7 +1309,7 @@ pub(crate) fn live_enabled() -> bool {
+ 
+ pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
+     if controls_mode() == ControlsMode::Pad {
+-        return Err("fixed by LARP_CONTROLS=pad".to_owned());
++        return Err("fixed by AURIX_CONTROLS=pad".to_owned());
+     }
+     mutate_and_save(|s| {
+         s.enabled = on;
+@@ -1888,7 +1893,7 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
+ 
+ fn default_controls_ini_text(keyboard_driving: bool) -> String {
+     let mut lines = vec![
+-        "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned(),
++        CONTROLS_HEADER.to_owned(),
+         "enabled = 1".to_owned(),
+         "sensitivity = 1.00".to_owned(),
+         "invert_y = 0".to_owned(),
+diff --git a/crates/larp-hle/src/settings/extra.rs b/crates/larp-hle/src/settings/extra.rs
+index 00a3f6a..071dbfd 100644
+--- a/crates/larp-hle/src/settings/extra.rs
++++ b/crates/larp-hle/src/settings/extra.rs
+@@ -284,7 +284,7 @@ pub fn shader_heap_is(read: Option<Option<u32>>) {
+ /// nothing to say).
+ fn heap_line(read: Option<Option<u32>>) -> Option<String> {
+     Some(match read? {
+-        None => "shader heap: 512 MiB, the driver's default (`larp nv-profile` raises it)".to_owned(),
++        None => "shader heap: 512 MiB, the driver's default (`aurix.exe nv-profile` raises it)".to_owned(),
+         Some(mb) => format!("shader heap: {mb} MiB, from the driver profile"),
+     })
+ }
+@@ -349,7 +349,7 @@ mod tests {
+         assert_eq!(heap_line(None), None);
+         assert_eq!(
+             heap_line(Some(None)).as_deref(),
+-            Some("shader heap: 512 MiB, the driver's default (`larp nv-profile` raises it)")
++            Some("shader heap: 512 MiB, the driver's default (`aurix.exe nv-profile` raises it)")
+         );
+         assert_eq!(heap_line(Some(Some(2048))).as_deref(), Some("shader heap: 2048 MiB, from the driver profile"));
+     }
+diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
+index c3787ee..dc70e94 100644
+--- a/crates/larp-hle/src/settings/look.rs
++++ b/crates/larp-hle/src/settings/look.rs
+@@ -504,7 +504,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+                 }
+             }
+             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+-                Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
++                Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&larp_core::logging::aurix_names(var)])),
+                 None if act & RESET != 0 => menu::change(s, o, None),
+                 None => {
+                     let count = s.opts[o].def.choices.len() + 1;
+@@ -947,7 +947,7 @@ fn view(s: &State) -> View {
+                 }
+             }
+             match (&opt.env, opt.def.env) {
+-                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
++                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&larp_core::logging::aurix_names(var), text])),
+                 _ => {
+                     let when = opt.when(s.live);
+                     let soon = matches!(when, When::Now | When::Reset);
+diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
+index b3317de..144bb14 100644
+--- a/crates/larp-hle/src/settings/menu.rs
++++ b/crates/larp-hle/src/settings/menu.rs
+@@ -640,7 +640,7 @@ fn act_on(s: &mut State, act: u32) {
+     } else if act & CONFIRM != 0 && !special(o) {
+         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+             Some(var) => {
+-                s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
++                s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&larp_core::logging::aurix_names(var)]));
+             }
+             None => s.menu.edit = Some(index(s.opts[o].wanted)),
+         }
+@@ -866,7 +866,7 @@ fn act_on_controls(s: &mut State, act: u32) {
+         match cur {
+             ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
+                 s.menu.note = Some(
+-                    "Fixed by LARP_CONTROLS=pad in the environment: not changed here.".to_owned(),
++                    "Fixed by AURIX_CONTROLS=pad in the environment: not changed here.".to_owned(),
+                 );
+             }
+             ControlRow::Bind(control_idx) => start_rebind(s, control_idx),
+@@ -1065,7 +1065,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
+             } else {
+                 "now"
+             },
+-            "Enable PC mouse & keyboard input (controllers still work; LARP_CONTROLS=pad locks off).",
++            "Enable PC mouse & keyboard input (controllers still work; AURIX_CONTROLS=pad locks off).",
+         ),
+         ControlRow::Sensitivity => (
+             "Mouse sensitivity",
+@@ -1365,7 +1365,7 @@ fn show_classic(s: &State) {
+     let (effect, effect_tone, state_line) = match selected {
+         Some(o) => match (&o.env, o.def.env) {
+             (Some((text, _)), Some(var)) => (
+-                larp_core::i18n::format("menu.effect.env", &[&var, text]),
++                larp_core::i18n::format("menu.effect.env", &[&larp_core::logging::aurix_names(var), text]),
+                 Tone::Fixed,
+                 String::new(),
+             ),
+diff --git a/crates/larp-hle/src/settings/share.rs b/crates/larp-hle/src/settings/share.rs
+index b16463f..a7076df 100644
+--- a/crates/larp-hle/src/settings/share.rs
++++ b/crates/larp-hle/src/settings/share.rs
+@@ -3,7 +3,7 @@
+ //! The file names every setting the menu has by its stable key, in three
+ //! sections: `[settings]` (the options of `settings.ini`), `[menu]` (the
+ //! menu's own file and the start options) and `[controls]` (the Controls tab:
+-//! `controls.ini`). It is self-describing: `[larp-settings]` has a `format`
++//! `controls.ini`). It is self-describing: `[aurix-settings]` has a `format`
+ //! and a `version`.
+ //!
+ //! Nothing machine-specific goes in: no folder (the pipeline cache), no
+@@ -247,7 +247,7 @@ fn last_line_wins(lines: &[Line]) -> Vec<&Line> {
+ pub(super) fn plan(lines: &[Line]) -> Plan {
+     let mut plan = Plan::default();
+     for l in last_line_wins(lines) {
+-        if l.section == HEADER {
++        if l.section == HEADER || l.section == OLD_FORMAT {
+             continue;
+         }
+         let name = format!("{}.{}", l.section, l.key);
+@@ -388,7 +388,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
+     for (i, pick) in std::mem::take(&mut plan.settings) {
+         let key = SETTINGS[i].key;
+         if let Some(var) = s.opts[i].def.env.filter(|_| s.opts[i].env.is_some()) {
+-            plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {var} in the environment")));
++            plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {} in the environment", larp_core::logging::aurix_names(var))));
+             continue;
+         }
+         if s.opts[i].wanted != pick && matches!(s.opts[i].when(s.live), When::Start(_)) {
+@@ -434,7 +434,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
+     let mut controls = std::mem::take(&mut plan.controls);
+     if controls.enabled.is_some() && mouse::controls_mode() == mouse::ControlsMode::Pad {
+         controls.enabled = None;
+-        plan.skipped.push((format!("{CONTROLS_SECTION}.enabled"), "fixed by LARP_CONTROLS=pad".to_owned()));
++        plan.skipped.push((format!("{CONTROLS_SECTION}.enabled"), "fixed by AURIX_CONTROLS=pad".to_owned()));
+     }
+     let controls_count = controls.count();
+     // Read before the import changes them: what runs now against what is asked.
+diff --git a/crates/larp-loader/src/crash.rs b/crates/larp-loader/src/crash.rs
+index 3f26120..0388fd5 100644
+--- a/crates/larp-loader/src/crash.rs
++++ b/crates/larp-loader/src/crash.rs
+@@ -38,9 +38,14 @@ static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
+ /// crash can be read after the console is gone.
+ pub fn log_crashes_to(file: std::path::PathBuf) {
+     if LOG.set(file).is_ok() {
+-        let print = std::panic::take_hook();
+         std::panic::set_hook(Box::new(move |info| {
+-            print(info);
++            // As the standard hook prints it, under AURIX's names; the stack with
++            // RUST_BACKTRACE set, as there.
++            let stack = std::backtrace::Backtrace::capture();
++            eprintln!("\nthread '{}' {info}", std::thread::current().name().unwrap_or("<unnamed>"));
++            if stack.status() == std::backtrace::BacktraceStatus::Captured {
++                eprintln!("stack backtrace:\n{stack}");
++            }
+             append_to_log(&format!(
+                 "larp: panic on thread {:?}: {info}\n{}",
+                 std::thread::current().name().unwrap_or("?"),
+@@ -65,6 +70,7 @@ fn append_to_log(text: &str) {
+     let now = std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+         .map_or(0, |d| d.as_secs());
++    let text = larp_core::logging::aurix_names(text);
+     let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+     if let Ok(mut f) = opened {
+         let _ = write!(f, "unix time {now}, process {}\n{text}\n", std::process::id());
+diff --git a/crates/larp-loader/src/lib.rs b/crates/larp-loader/src/lib.rs
+index c0f794b..e39a6b7 100644
+--- a/crates/larp-loader/src/lib.rs
++++ b/crates/larp-loader/src/lib.rs
+@@ -21,6 +21,18 @@
+ //!    point on a thread with the stack size the image asks for; from then
+ //!    on, pass every thread start and end on to the attached images.
+ 
++/// AURIX: what this crate prints goes through [`larp_core::logging::aurix_names`], as the log does.
++#[allow(unused_macros)]
++macro_rules! println {
++    () => { ::std::println!() };
++    ($($arg:tt)*) => { ::std::println!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++#[allow(unused_macros)]
++macro_rules! eprintln {
++    () => { ::std::eprintln!() };
++    ($($arg:tt)*) => { ::std::eprintln!("{}", ::larp_core::logging::aurix_names(&::std::format!($($arg)*))) };
++}
++
+ pub mod clzero;
+ mod console_insn;
+ mod insn_counts;
+diff --git a/locales/de.json b/locales/de.json
+index ec74c1d..f8e5408 100644
+--- a/locales/de.json
++++ b/locales/de.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "Belichtung (EV)",
+     "setting.first_person.about": "Sicht aus den Augen der Figur, zu Fuß und im Fahrzeug (im Spiel vorhanden, aber ohne Taste). F7 schaltet sie ebenfalls um. Nur Spielversion 1.0.2.1.",
+     "setting.first_person.label": "Ego-Perspektive",
+-    "setting.darner_mouse.about": "Die Maus dreht die Kamera 1:1, die Tasten kommen aus bindings.ini (Darners Format). In das Fenster klicken, um die Maus einzufangen; F6 gibt sie frei; [ und ] ändern die Empfindlichkeit. Aus: Die Maus bewegt wie bisher den rechten Stick.",
+-    "setting.darner_mouse.label": "Maus und Tastatur (Darner)",
++    "setting.darner_mouse.about": "Die Maus dreht die Kamera 1:1, die Tasten kommen aus bindings.ini. In das Fenster klicken, um die Maus einzufangen; F6 gibt sie frei; [ und ] ändern die Empfindlichkeit. Aus: Die Maus bewegt wie bisher den rechten Stick.",
++    "setting.darner_mouse.label": "Maus und Tastatur (Kamera 1:1)",
+     "setting.frame_generation.about": "Zwischenbilder pro Titelframe: eins bis drei (2x bis 4x; FSR erzeugt eins). Benötigt DLSS oder FSR.",
+     "setting.frame_generation.label": "Frame-Generierung",
+     "setting.frame_generator.about": "Erzeuger für Zwischenbilder: NVIDIA DLSS oder AMD FSR. Beide funktionieren mit jedem Upscaler.",
+diff --git a/locales/en.json b/locales/en.json
+index 7f0a8f7..68a3521 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -50,9 +50,9 @@
+     "controls.bind.handbrake.label": "Driving handbrake (A)",
+     "controls.bind.handbrake.about": "Vehicle handbrake when keyboard_driving=1 (yields to X in Cinematic Camera for Auto Drive).",
+     "controls.bind.right_stick_mouse.label": "Mouse -> Right stick",
+-    "controls.bind.right_stick_mouse.about": "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
++    "controls.bind.right_stick_mouse.about": "Hold under AURIX_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+     "controls.bind.walk.label": "Walk (hold)",
+-    "controls.bind.walk.about": "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
++    "controls.bind.walk.about": "Hold to walk slowly: the left stick is shortened to walk_scale (AURIX_WALK_SCALE, 0.4). Unbound unless set here or by AURIX_WALK_KEY.",
+     "controls.bind.horn.label": "Horn (in vehicle)",
+     "controls.bind.horn.about": "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Unbound by default.",
+     "controls.bind.radio_wheel.label": "Radio / vehicle menu (in vehicle)",
+@@ -364,8 +364,8 @@
+     "setting.exposure.label": "Exposure (EV)",
+     "setting.first_person.about": "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
+     "setting.first_person.label": "First-person view",
+-    "setting.darner_mouse.about": "The mouse turns the camera 1:1 and keys come from bindings.ini (Darner's format). Click into the window to capture the mouse; F6 lets it go; [ and ] change the sensitivity. Off: the mouse turns the right stick as before.",
+-    "setting.darner_mouse.label": "Mouse and keyboard (Darner)",
++    "setting.darner_mouse.about": "The mouse turns the camera 1:1 and keys come from bindings.ini. Click into the window to capture the mouse; F6 lets it go; [ and ] change the sensitivity. Off: the mouse turns the right stick as before.",
++    "setting.darner_mouse.label": "Mouse and keyboard (1:1 camera)",
+     "setting.frame_generation.about": "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.",
+     "setting.frame_generation.label": "Frame generation",
+     "setting.frame_generator.about": "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, or AMD FSR's. Either works with either upscaler.",
+diff --git a/locales/es.json b/locales/es.json
+index 282015b..b354175 100644
+--- a/locales/es.json
++++ b/locales/es.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "Exposición (EV)",
+     "setting.first_person.about": "La vista desde los ojos del personaje, a pie y conduciendo (el título la tiene, pero ningún control la alcanza). F7 también la activa. Solo build 1.0.2.1.",
+     "setting.first_person.label": "Vista en primera persona",
+-    "setting.darner_mouse.about": "El ratón gira la cámara 1:1 y las teclas vienen de bindings.ini (formato de Darner). Haz clic en la ventana para capturar el ratón; F6 lo suelta; [ y ] cambian la sensibilidad. Desactivado: el ratón mueve el stick derecho, como antes.",
+-    "setting.darner_mouse.label": "Ratón y teclado (Darner)",
++    "setting.darner_mouse.about": "El ratón gira la cámara 1:1 y las teclas vienen de bindings.ini. Haz clic en la ventana para capturar el ratón; F6 lo suelta; [ y ] cambian la sensibilidad. Desactivado: el ratón mueve el stick derecho, como antes.",
++    "setting.darner_mouse.label": "Ratón y teclado (cámara 1:1)",
+     "setting.frame_generation.about": "Imágenes generadas entre los fotogramas del juego: una, dos o tres por cada uno (2x a 4x; FSR genera una). Necesita escalado DLSS o FSR.",
+     "setting.frame_generation.label": "Generación de fotogramas",
+     "setting.frame_generator.about": "Qué genera las imágenes entre fotogramas: la generación de NVIDIA DLSS o la de AMD FSR. Cualquiera funciona con cualquier escalador.",
+diff --git a/locales/fr.json b/locales/fr.json
+index 2312557..dc6d493 100644
+--- a/locales/fr.json
++++ b/locales/fr.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "Exposition (EV)",
+     "setting.first_person.about": "Vue depuis les yeux du personnage, à pied et en conduisant (présente dans le jeu, sans commande pour l'activer). F7 la bascule aussi. Version du jeu 1.0.2.1 uniquement.",
+     "setting.first_person.label": "Vue à la première personne",
+-    "setting.darner_mouse.about": "La souris tourne la caméra en 1:1 et les touches viennent de bindings.ini (format de Darner). Cliquez dans la fenêtre pour capturer la souris ; F6 la relâche ; [ et ] changent la sensibilité. Désactivé : la souris déplace le stick droit, comme avant.",
+-    "setting.darner_mouse.label": "Souris et clavier (Darner)",
++    "setting.darner_mouse.about": "La souris tourne la caméra en 1:1 et les touches viennent de bindings.ini. Cliquez dans la fenêtre pour capturer la souris ; F6 la relâche ; [ et ] changent la sensibilité. Désactivé : la souris déplace le stick droit, comme avant.",
++    "setting.darner_mouse.label": "Souris et clavier (caméra 1:1)",
+     "setting.frame_generation.about": "Images générées entre chaque image du titre : 1 à 3 (2x à 4x ; FSR en génère 1). Nécessite DLSS ou FSR.",
+     "setting.frame_generation.label": "Génération d'images",
+     "setting.frame_generator.about": "Générateur d'images intermédiaires : NVIDIA DLSS ou AMD FSR. Compatible avec les deux upscalers.",
+diff --git a/locales/pl.json b/locales/pl.json
+index 08c444d..fa0b4be 100644
+--- a/locales/pl.json
++++ b/locales/pl.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "Ekspozycja (EV)",
+     "setting.first_person.about": "Widok oczami postaci, pieszo i w pojeździe (gra go ma, ale żadne sterowanie go nie włącza). F7 też go przełącza. Tylko wersja gry 1.0.2.1.",
+     "setting.first_person.label": "Widok z pierwszej osoby",
+-    "setting.darner_mouse.about": "Mysz obraca kamerę 1:1, a klawisze pochodzą z bindings.ini (format Darnera). Kliknij w okno, aby przechwycić mysz; F6 ją zwalnia; [ i ] zmieniają czułość. Wyłączone: mysz porusza prawą gałką, jak wcześniej.",
+-    "setting.darner_mouse.label": "Mysz i klawiatura (Darner)",
++    "setting.darner_mouse.about": "Mysz obraca kamerę 1:1, a klawisze pochodzą z bindings.ini. Kliknij w okno, aby przechwycić mysz; F6 ją zwalnia; [ i ] zmieniają czułość. Wyłączone: mysz porusza prawą gałką, jak wcześniej.",
++    "setting.darner_mouse.label": "Mysz i klawiatura (kamera 1:1)",
+     "setting.frame_generation.about": "Dodatkowe klatki generowane między klatkami gry: 1 do 3 (2x do 4x; FSR robi 1). Wymaga DLSS lub FSR.",
+     "setting.frame_generation.label": "Generowanie klatek",
+     "setting.frame_generator.about": "Generator klatek pośrednich: NVIDIA DLSS lub AMD FSR. Działa z każdym upscalerem.",
+diff --git a/locales/pt-BR.json b/locales/pt-BR.json
+index 82701b3..785aff6 100644
+--- a/locales/pt-BR.json
++++ b/locales/pt-BR.json
+@@ -367,8 +367,8 @@
+     "setting.frame_generator.about": "O que gera os quadros entre os quadros do jogo: geração de quadros NVIDIA DLSS ou AMD FSR. Ambas funcionam com qualquer upscaler.",
+     "setting.first_person.about": "A visão dos olhos do personagem, a pé e dirigindo (o jogo tem essa vista, mas nenhum controle a alcança). F7 também alterna. Somente na build 1.0.2.1.",
+     "setting.first_person.label": "Visão em primeira pessoa",
+-    "setting.darner_mouse.about": "O mouse gira a câmera 1:1 e as teclas vêm do bindings.ini (no formato do Darner). Clique na janela para capturar o mouse; F6 o solta; [ e ] mudam a sensibilidade. Desativado: o mouse move o analógico direito, como antes.",
+-    "setting.darner_mouse.label": "Mouse e teclado (Darner)",
++    "setting.darner_mouse.about": "O mouse gira a câmera 1:1 e as teclas vêm do bindings.ini. Clique na janela para capturar o mouse; F6 o solta; [ e ] mudam a sensibilidade. Desativado: o mouse move o analógico direito, como antes.",
++    "setting.darner_mouse.label": "Mouse e teclado (câmera 1:1)",
+     "setting.frame_generator.label": "Gerador de quadros",
+     "setting.frame_rate.about": "Quadros por segundo que o jogo pretende atingir: o intervalo de quadros solicitado e o menor incremento do relógio do jogo.",
+     "setting.frame_rate.label": "Limite de taxa de quadros",
+diff --git a/locales/tr.json b/locales/tr.json
+index ce2e9eb..cc6b5b1 100644
+--- a/locales/tr.json
++++ b/locales/tr.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "Pozlama (EV)",
+     "setting.first_person.about": "Karakterin gözünden görünüm, yürürken ve sürerken (oyunda var ama hiçbir kontrol açmıyor). F7 de değiştirir. Yalnızca oyun sürümü 1.0.2.1.",
+     "setting.first_person.label": "Birinci şahıs görünümü",
+-    "setting.darner_mouse.about": "Fare kamerayı 1:1 döndürür, tuşlar bindings.ini dosyasından gelir (Darner biçimi). Fareyi yakalamak için pencereye tıklayın; F6 bırakır; [ ve ] hassasiyeti değiştirir. Kapalı: fare eskisi gibi sağ çubuğu hareket ettirir.",
+-    "setting.darner_mouse.label": "Fare ve klavye (Darner)",
++    "setting.darner_mouse.about": "Fare kamerayı 1:1 döndürür, tuşlar bindings.ini dosyasından gelir. Fareyi yakalamak için pencereye tıklayın; F6 bırakır; [ ve ] hassasiyeti değiştirir. Kapalı: fare eskisi gibi sağ çubuğu hareket ettirir.",
++    "setting.darner_mouse.label": "Fare ve klavye (1:1 kamera)",
+     "setting.frame_generation.about": "Oyun kareleri arasına eklenen kare sayısı: 1 ila 3 (2x–4x; FSR 1 kare üretir). DLSS veya FSR gerekir.",
+     "setting.frame_generation.label": "Kare üretimi",
+     "setting.frame_generator.about": "Ara kare üreteci: NVIDIA DLSS veya AMD FSR. Her iki ölçekleyiciyle de çalışır.",
+diff --git a/locales/zh-CN.json b/locales/zh-CN.json
+index 180b825..5e757b6 100644
+--- a/locales/zh-CN.json
++++ b/locales/zh-CN.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "曝光 (EV)",
+     "setting.first_person.about": "以角色视角观看，步行和驾驶时均可（游戏自带但没有按键可开启）。也可按 F7 切换。仅限游戏版本 1.0.2.1。",
+     "setting.first_person.label": "第一人称视角",
+-    "setting.darner_mouse.about": "鼠标以 1:1 转动镜头，按键来自 bindings.ini（Darner 的格式）。点击窗口以捕获鼠标；F6 释放；[ 和 ] 调整灵敏度。关闭：鼠标像以前一样控制右摇杆。",
+-    "setting.darner_mouse.label": "鼠标和键盘（Darner）",
++    "setting.darner_mouse.about": "鼠标以 1:1 转动镜头，按键来自 bindings.ini。点击窗口以捕获鼠标；F6 释放；[ 和 ] 调整灵敏度。关闭：鼠标像以前一样控制右摇杆。",
++    "setting.darner_mouse.label": "鼠标和键盘（镜头 1:1）",
+     "setting.frame_generation.about": "在游戏帧之间生成 1 到 3 帧（2x 到 4x，FSR 固定生成 1 帧）。需开启 DLSS 或 FSR 超分。",
+     "setting.frame_generation.label": "帧生成",
+     "setting.frame_generator.about": "选择生成中间帧的技术：NVIDIA DLSS 帧生成或 AMD FSR。两者可与任意超分搭配。",
+diff --git a/locales/zh-TW.json b/locales/zh-TW.json
+index 0b078b3..a563ed5 100644
+--- a/locales/zh-TW.json
++++ b/locales/zh-TW.json
+@@ -238,8 +238,8 @@
+     "setting.exposure.label": "曝光 (EV)",
+     "setting.first_person.about": "以角色視角觀看，步行和駕駛時皆可（遊戲內建但沒有按鍵可開啟）。也可按 F7 切換。僅限遊戲版本 1.0.2.1。",
+     "setting.first_person.label": "第一人稱視角",
+-    "setting.darner_mouse.about": "滑鼠以 1:1 轉動鏡頭，按鍵來自 bindings.ini（Darner 的格式）。點擊視窗以擷取滑鼠；F6 釋放；[ 和 ] 調整靈敏度。關閉：滑鼠像以前一樣控制右搖桿。",
+-    "setting.darner_mouse.label": "滑鼠和鍵盤（Darner）",
++    "setting.darner_mouse.about": "滑鼠以 1:1 轉動鏡頭，按鍵來自 bindings.ini。點擊視窗以擷取滑鼠；F6 釋放；[ 和 ] 調整靈敏度。關閉：滑鼠像以前一樣控制右搖桿。",
++    "setting.darner_mouse.label": "滑鼠和鍵盤（鏡頭 1:1）",
+     "setting.frame_generation.about": "在遊戲幀之間生成 1 到 3 幀（2x 到 4x，FSR 固定生成 1 幀）。需開啟 DLSS 或 FSR 超分。",
+     "setting.frame_generation.label": "幀生成",
+     "setting.frame_generator.about": "選擇生成中間幀的技術：NVIDIA DLSS 幀生成或 AMD FSR。兩者可與任意超分搭配。",

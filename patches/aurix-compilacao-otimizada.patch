@@ -8,7 +8,7 @@ index c3cded3..52d7d4e 100644
  # `larp-gpu`, and without this nothing is inlined over that line.
 -lto = "thin"
 +# AURIX: the whole program as one unit (fat LTO, one code generation unit),
-+# as Vodka NoMesh's `vodka-perf` profile does: slower to build, more inlined.
++# slower to build, more inlined.
 +lto = "fat"
 +codegen-units = 1
  

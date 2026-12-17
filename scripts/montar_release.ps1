@@ -49,6 +49,7 @@ Copy-Item (Join-Path $Raiz "config\controls.example.ini") $Pasta
 Copy-Item (Join-Path $Raiz "LICENSE") $Pasta
 Copy-Item (Join-Path $Raiz "NOTICE") $Pasta
 Copy-Item (Join-Path $Raiz "LEIA-ME.txt") $Pasta
+Copy-Item (Join-Path $Raiz "README.txt") $Pasta
 if ($Repo) { Set-Content -Path (Join-Path $Pasta "update.txt") -Value "# De onde o launcher baixa as versões novas`r`n$Repo" -Encoding utf8 }
 
 # Atualização: tudo o que está acima, sem configuração de quem joga.

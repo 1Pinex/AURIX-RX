@@ -3,8 +3,7 @@
 //! settings picked, and how much of the card's video memory they need.
 //!
 //! The video-memory fit (pieces against 88% of the card's memory, "tight" within 0.55 GB,
-//! trimming the settings until they fit) follows the idea of Vodka's launcher (skuza-oss/vodka,
-//! `budget.ts` and `vram-fit.ts`, GPL-3.0-or-later), with AURIX's own costs for its textures,
+//! trimming the settings until they fit) uses AURIX's own costs for its textures,
 //! streaming budget, world and upscalers. The estimates are rough: the frame rate one is
 //! calibrated by the player's own last session when there is one.
 
@@ -225,7 +224,7 @@ pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f
         c += 0.06;
     } else if up.starts_with("dlss ") {
         // HelixSR's DLSS on a card without Tensor Cores: Quality ran at FSR Balanced's frame rate
-        // on the RX 5700 XT (LumeGX's changelog); its native (DLAA) cost 300 to 400 ms a frame.
+        // on the RX 5700 XT; its native (DLAA) cost 300 to 400 ms a frame.
         c += if nvidia || up != "dlss native" { 0.03 } else { 7.0 };
     }
     if s.get("console") == "series-x" {
@@ -342,6 +341,7 @@ impl Estimate {
     }
 
     /// The middle of the game's range.
+    #[cfg(test)]
     pub fn mid(&self) -> f64 {
         (self.lo + self.hi) / 2.0
     }
@@ -394,10 +394,10 @@ pub struct Fit {
     pub verdict: Verdict,
 }
 
-/// Within this much of the budget is tight (Vodka's margin).
+/// Within this much of the budget is tight.
 const TIGHT_GB: f64 = 0.55;
 
-/// The output's own cost above 1080p (Vodka's: up to 0.5 GB at 1440p, then 0.6 GB per 4.6 MP).
+/// The output's own cost above 1080p (up to 0.5 GB at 1440p, then 0.6 GB per 4.6 MP).
 fn output_cost(w: u32, h: u32) -> f64 {
     let px = f64::from(w) * f64::from(h);
     if px <= 3_686_400.0 { (px - 2_073_600.0).max(0.0) * 0.5 / 1_612_800.0 } else { 0.5 + (px - 3_686_400.0) * 0.6 / 4_608_000.0 }

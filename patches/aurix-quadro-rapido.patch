@@ -105,7 +105,7 @@ index 6becbb5..6c8d160 100644
      crate::entrysteps::ev(crate::entrysteps::EV_HASH_SHARD);
 -    let mut shared = shard(key).lock().unwrap_or_else(|e| e.into_inner());
 +    // A view kept and not met is found under the shard's read lock, so
-+    // threads that only look it up do not wait on each other (Vodka NoMesh).
++    // threads that only look it up do not wait on each other.
 +    {
 +        let shared = shard(key).read().unwrap_or_else(|e| e.into_inner());
 +        if let Some(found) = shared.as_ref().and_then(|m| m.get(&key))

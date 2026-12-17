@@ -19,8 +19,7 @@ jobs:
         with:
           path: aurix
 
-      # A main do código-base depois do PR #45 (rdna1-speed: os ganhos medidos na RX 5700 XT),
-      # fixada neste commit.
+      # O código-base, fixado neste commit (com os ganhos medidos na RX 5700 XT).
       - name: Código-base (e9e35c8)
         shell: pwsh
         run: |
@@ -53,7 +52,7 @@ jobs:
           cargo test --locked -p larp-formats --lib bcpack
           cargo test --locked -p larp-game --lib prompts
           cargo test --locked -p larp-hle --lib -- the_last_device_used inflate_cache the_workers_past_the_steady the_store_queue_is_smaller screen_effects a_choice_of_every_option
-          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic refusal_streak smaller_texture_heaps aurix_tests the_kept_cap blocks_given_back_are_kept fg_pacing fg_mvfg prepare_only_takes_a_yes motion_scale_is_in_depth_grid_pixels
+          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic refusal_streak smaller_texture_heaps aurix_tests the_kept_cap blocks_given_back_are_kept fg_pacing fg_mvfg prepare_only_takes_a_yes the_launchers_line motion_scale_is_in_depth_grid_pixels
           cargo test --locked -p larp-hle --lib -- every_start_option the_export_never_has what_is_exported_is_imported a_file_that_is_not_an_export paths_are_made_absolute a_long_path_keeps
           cargo test --locked -p larp-core --lib -- aurix_name_tests
 
@@ -94,7 +93,7 @@ jobs:
           AURIX RX - versão de teste ($sha), não é release.
           Copie por cima da sua pasta do AURIX (faça uma cópia da pasta antes):
             AURIX Launcher.exe            -> na pasta principal
-            bin\aurix.exe                 -> na pasta bin (o launcher apaga o larp.exe antigo)
+            bin\aurix.exe                 -> na pasta bin (o launcher apaga o executável antigo)
             bin\shader-replace-aurix      -> na pasta bin (pasta nova)
           Para voltar, use a cópia da pasta.
           "@
