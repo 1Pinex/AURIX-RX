@@ -1464,7 +1464,7 @@ fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32
 
 /// The presets as one segmented control: a well, the picked one in the accent. The index
 /// clicked, if any. Each item: its label, picked, enabled, its tip.
-fn segmented(ui: &mut egui::Ui, items: &[(String, bool, bool, String)]) -> Option<usize> {
+fn segmented(ui: &mut egui::Ui, salt: &str, items: &[(String, bool, bool, String)]) -> Option<usize> {
     let f = strong();
     let widths: Vec<f32> = items.iter().map(|i| ui.painter().layout_no_wrap(i.0.clone(), f.clone(), c::TEXT).size().x + 26.0).collect();
     let total = widths.iter().sum::<f32>() + 6.0 + 2.0 * (items.len().saturating_sub(1)) as f32;
@@ -1476,7 +1476,9 @@ fn segmented(ui: &mut egui::Ui, items: &[(String, bool, bool, String)]) -> Optio
         let r = Rect::from_min_size(pos2(x, outer.top() + 3.0), vec2(widths[n], 30.0));
         x += widths[n] + 2.0;
         let sense = if *enabled { Sense::click() } else { Sense::hover() };
-        let resp = ui.interact(r, ui.scope_id().with(("seg", n)), sense);
+        // Each control's own ids (`salt`): rows share their `Ui`'s id, and a repeated id keeps only the
+        // last row's button of that place clickable.
+        let resp = ui.interact(r, ui.make_persistent_id(("seg", salt, n)), sense);
         let p = ui.painter();
         let (fill, ink, f) = if *picked {
             (Some(c::ACCENT), c::ACCENT_FG, head_font(13.5))
@@ -1557,7 +1559,7 @@ impl App {
             if seg {
                 let on = ui.is_enabled();
                 let items: Vec<(String, bool, bool, String)> = values.iter().zip(&labels).map(|(v, l)| (l.clone(), *v == cur, on, String::new())).collect();
-                if let Some(n) = segmented(ui, &items)
+                if let Some(n) = segmented(ui, key, &items)
                     && values[n] != cur
                 {
                     cur = values[n].clone();
@@ -2143,7 +2145,7 @@ impl App {
         // The picked preset's own line under its name (Vodka shows one); the general one when
         // none is picked.
         let note = items.iter().find(|i| i.1).map_or_else(|| self.t("presets_note").to_owned(), |i| i.3.clone());
-        card(ui, self.t("presets_row"), &note, true, |ui| picked = segmented(ui, &items));
+        card(ui, self.t("presets_row"), &note, true, |ui| picked = segmented(ui, "presets", &items));
         match picked {
             Some(0) => self.s.set("upscaler", play::GAME_NATIVE),
             Some(n) if n > base.len() => {
