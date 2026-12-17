@@ -12,6 +12,7 @@
 #![windows_subsystem = "windows"]
 
 mod deps;
+mod library;
 mod paths;
 mod perf;
 mod play;

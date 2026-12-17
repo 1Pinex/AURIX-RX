@@ -60,6 +60,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // drawn a frame or two late, in place of holding the frame (the short drops to 1 frame a second).
     ("pipeline_wait", "4"),
     ("mesh_batch", "128"),
+    // AURIX 0.4.6: the mods folder's .dll and .asi loaded at the start (`off`: `LARP_NO_MODS`).
+    ("mods", "on"),
     ("extra", ""),
     ("close_on_play", "on"),
     ("last_tab", "game"),

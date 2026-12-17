@@ -1,5 +1,5 @@
 //! The window: the header (name, version, status, language), the pages on the left (Game,
-//! Display, Quality, Controls, Advanced, Tools), the footer (close on play, PLAY), as
+//! Display, Quality, Controls, Advanced, Saves, Mods, Logs, System), the footer (PLAY and its menu), as
 //! `launcher.ps1` drew them, and the work behind them (the base's release check, the downloads)
 //! on threads of their own so that the window is never held.
 //!
@@ -19,7 +19,7 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{deps, perf, play, services};
+use crate::{deps, library, perf, play, services};
 
 /// The palette: a graphite frame, a page a step lighter, an AMD-red accent.
 mod ui_colors {
@@ -107,15 +107,25 @@ fn spaced(s: &str, font: FontId, color: Color32, spacing: f32) -> egui::text::La
     job
 }
 
-/// The pages: id, text key, glyph, the key of the line under its title.
-const PAGES: [(&str, &str, char, &str); 6] = [
+/// The pages: id, text key, glyph, the key of the line under its title. AURIX 0.4.6: Saves,
+/// Mods and Logs; the rail groups the settings (1 to 4) and the rest (5 on).
+const PAGES: [(&str, &str, char, &str); 9] = [
     ("game", "tab_game", '\u{E7FC}', "meta_game"),
     ("display", "tab_display", '\u{E7F4}', "meta_display"),
     ("quality", "tab_quality", '\u{E91B}', "meta_quality"),
     ("controls", "tab_controls", '\u{E962}', "meta_controls"),
     ("advanced", "tab_advanced", '\u{E9E9}', "meta_advanced"),
+    ("saves", "tab_saves", '\u{E74E}', "meta_saves"),
+    ("mods", "tab_mods", '\u{EA86}', "meta_mods"),
+    ("logs", "tab_logs", '\u{E9D9}', "meta_logs"),
     ("tools", "tab_tools", '\u{E90F}', "meta_tools"),
 ];
+const P_ADVANCED: usize = 4;
+const P_SAVES: usize = 5;
+const P_MODS: usize = 6;
+const P_LOGS: usize = 7;
+/// The rail's group titles: before which page, and the text key.
+const RAIL_GROUPS: [(usize, &str); 2] = [(1, "rail_settings"), (P_SAVES, "rail_more")];
 
 /// The rail's width and the footer's height.
 const RAIL_W: f32 = 224.0;
@@ -391,6 +401,33 @@ pub struct App {
     trim_undo: Option<Vec<(&'static str, String)>>,
     /// The processor's logical cores (the estimate's processor weight).
     threads: usize,
+    /// AURIX 0.4.6: how the next start goes (PLAY's menu); back to the usual once started.
+    play_mode: play::Mode,
+    /// A "prepare shaders only" run is under way: its end is told.
+    prep_running: bool,
+    /// The shaders kept on disk, read on a thread of their own, and whether the end of a
+    /// preparation waits on the next reading to be told.
+    shaders: Option<library::Shaders>,
+    shaders_rx: Option<Receiver<library::Shaders>>,
+    prep_report: bool,
+    /// The Logs page.
+    log: LogView,
+    /// The Saves page: when it was read, the saves, the copies' count.
+    saves_seen: Option<(std::time::Instant, Vec<library::Entry>, usize)>,
+    /// The Mods page: when it was read, the mods.
+    mods_seen: Option<(std::time::Instant, Vec<library::Mod>)>,
+}
+
+/// The Logs page: the text last read, when, and its switches.
+#[derive(Default)]
+struct LogView {
+    text: String,
+    read_at: Option<std::time::Instant>,
+    changed: i64,
+    bytes: u64,
+    follow: bool,
+    problems: bool,
+    previous: bool,
 }
 
 impl App {
@@ -433,6 +470,13 @@ impl App {
             let _ = tx.send(system::hardware(layer.as_ref()));
         });
         let check = if !root.packaged { Check::Dev } else { Check::Idle };
+        let shaders_rx = root.layer.clone().map(|l| {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(library::shaders(&l));
+            });
+            rx
+        });
         App {
             saved: loaded,
             game_was_running: false,
@@ -461,6 +505,14 @@ impl App {
             live: None,
             trim_undo: None,
             threads: std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
+            play_mode: play::Mode::Usual,
+            prep_running: false,
+            shaders: None,
+            shaders_rx,
+            prep_report: false,
+            log: LogView { follow: true, ..Default::default() },
+            saves_seen: None,
+            mods_seen: None,
             root,
         }
     }
@@ -943,17 +995,73 @@ impl App {
         }
         let _ = self.s.save(&self.root.ini());
         self.saved = self.s.clone();
-        match play::start(&self.s, &layer) {
+        let mode = std::mem::take(&mut self.play_mode);
+        match play::start(&self.s, &layer, mode) {
             Ok(()) => {
                 // PLAY wrote the game's files.
                 self.adopt_unwritten = false;
-                if self.s.on("close_on_play") {
+                if mode == play::Mode::PrepareOnly {
+                    // The launcher stays open to tell when the shaders are made.
+                    self.prep_running = true;
+                    self.say(self.t("prep_started"), Kind::Info);
+                } else if self.s.on("close_on_play") {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             Err(e) => {
                 self.say(fmt(self.t("m_failed"), &[&e.to_string()]), Kind::Error);
             }
+        }
+    }
+
+    /// PLAY from its menu: the start `mode`, then PLAY's checks.
+    fn play_as(&mut self, ctx: &egui::Context, mode: play::Mode) {
+        self.play_mode = mode;
+        self.play(ctx, 0);
+    }
+
+    /// The shaders kept on disk read again, on a thread of their own.
+    fn read_shaders(&mut self) {
+        if self.shaders_rx.is_some() {
+            return;
+        }
+        let Some(l) = self.root.layer.clone() else { return };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(library::shaders(&l));
+        });
+        self.shaders_rx = Some(rx);
+    }
+
+    /// The shaders' lines: what is ready, the last preparation, and a note while no list is kept.
+    fn shader_lines(&self) -> Vec<(String, Color32)> {
+        let Some(sh) = &self.shaders else { return vec![(self.t("sh_reading").to_owned(), c::MUTED)] };
+        let mut out = Vec::new();
+        if sh.pipelines == 0 {
+            out.push((self.t("sh_none").to_owned(), c::WARN));
+        } else {
+            out.push((fmt(self.t("sh_ready"), &[&thousands(sh.pipelines), &paths::format_bytes(sh.bytes)]), c::GOOD));
+        }
+        if let Some((made, ms)) = sh.last {
+            out.push((fmt(self.t("sh_last"), &[&thousands(made), &duration(ms)]), c::MUTED));
+        }
+        if !sh.listed {
+            out.push((self.t("sh_unlisted").to_owned(), c::MUTED));
+        }
+        out
+    }
+
+    /// When a Unix time was, in words ("2 h ago").
+    fn ago(&self, when: i64) -> String {
+        let s = (paths::unix_now() - when).max(0);
+        if s < 60 {
+            self.t("ago_now").to_owned()
+        } else if s < 3600 {
+            fmt(self.t("ago_min"), &[&(s / 60).to_string()])
+        } else if s < 48 * 3600 {
+            fmt(self.t("ago_h"), &[&(s / 3600).to_string()])
+        } else {
+            fmt(self.t("ago_d"), &[&(s / 86400).to_string()])
         }
     }
 
@@ -1082,9 +1190,14 @@ impl App {
             let running = paths::game_running();
             self.live = if running { self.root.layer.as_ref().and_then(|l| perf::read_log(&l.home.join("logs").join("play.log"), 0.0, 256 << 10)) } else { None };
             if self.game_was_running && !running {
+                // AURIX 0.4.6: the shaders read again; a preparation's end told once read.
+                if std::mem::take(&mut self.prep_running) {
+                    self.prep_report = true;
+                }
+                self.read_shaders();
                 self.take_last_session();
                 play::sync_from_game(&mut self.s, self.root.layer.as_ref());
-                // The game was the LumeGX launcher's run: its file's upscaler is that launcher's.
+                // The game was another launcher's run: its file's upscaler is that launcher's.
                 if self.adopt_unwritten {
                     self.s.set("upscaler", play::GAME_NATIVE);
                     self.adopt_unwritten = !play::write_upscaler(&self.s, self.root.layer.as_ref());
@@ -1111,6 +1224,19 @@ impl App {
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.stopping.is_some() { 250 } else { 2000 }));
+        if let Some(rx) = &self.shaders_rx
+            && let Ok(sh) = rx.try_recv()
+        {
+            self.shaders_rx = None;
+            if std::mem::take(&mut self.prep_report) {
+                let msg = match sh.last.filter(|_| sh.last_newest) {
+                    Some((made, ms)) => fmt(self.t("prep_done"), &[&thousands(made), &duration(ms)]),
+                    None => self.t("prep_ended").to_owned(),
+                };
+                self.say(msg, Kind::Info);
+            }
+            self.shaders = Some(sh);
+        }
         if let Some(rx) = &self.hw_rx
             && let Ok(hw) = rx.try_recv()
         {
@@ -1285,7 +1411,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -1430,6 +1556,48 @@ fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], cur
         return true;
     }
     false
+}
+
+/// What PLAY's menu was asked for: a start, or a page.
+#[derive(Clone, Copy)]
+enum MenuPick {
+    Start(play::Mode),
+    Page(usize),
+}
+
+/// A row of PLAY's menu: a glyph, a name and a line under it.
+fn menu_row(ui: &mut egui::Ui, glyph: &str, title: &str, note: &str) -> egui::Response {
+    let w = ui.available_width();
+    let note_galley = ui.painter().layout(note.to_owned(), small(), c::MUTED, w - 50.0);
+    let h = 34.0 + note_galley.size().y;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(6), c::RAISE_HI);
+    }
+    let ink = if resp.hovered() { c::ACCENT } else { c::MUTED };
+    paint_text(ui, pos2(r.left() + 20.0, r.top() + 19.0), Align2::CENTER_CENTER, glyph, icon(15.0), ink);
+    paint_text(ui, pos2(r.left() + 40.0, r.top() + 9.0), Align2::LEFT_TOP, title, strong(), c::TEXT);
+    ui.painter().galley(pos2(r.left() + 40.0, r.top() + 28.0), note_galley, c::MUTED);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A count with its thousands apart ("23.410").
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Milliseconds as seconds or minutes ("45 s", "3 min 20 s").
+fn duration(ms: u64) -> String {
+    let s = (ms + 500) / 1000;
+    if s < 90 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
 /// A button, filled and borderless: the accent's (`primary`) or a raised one.
@@ -1601,10 +1769,31 @@ impl App {
         let pill = Rect::from_min_size(pos2(x + 1.0, name.bottom() + 4.0), vec2(by.size().x + 14.0, by.size().y + 3.0));
         ui.painter().rect_filled(pill, CornerRadius::same(4), c::ACCENT);
         ui.painter().galley(pill.center() - by.size() / 2.0 + vec2(0.6, 0.0), by, c::ACCENT_FG);
-        // The pages.
-        let top = pill.bottom() + 26.0;
+        // The pages, the settings and the rest under a small title each; on a short window
+        // closer together, then without the titles, then over the version card.
+        let top = pill.bottom() + 20.0;
+        let lang_y = rect.bottom() - 16.0 - 34.0;
+        let card_top = lang_y - 12.0 - 70.0;
+        let n_pages = PAGES.len() as f32;
+        let group_h = 24.0;
+        let fits = |bottom: f32, groups: bool| (bottom - 8.0 - top - if groups { group_h * RAIL_GROUPS.len() as f32 } else { 0.0 }) / n_pages;
+        let (step, groups, show_card) = if fits(card_top, true) >= 36.0 {
+            (fits(card_top, true).min(45.0), true, true)
+        } else if fits(lang_y, true) >= 34.0 {
+            (fits(lang_y, true).min(45.0), true, false)
+        } else {
+            (fits(lang_y, false).max(28.0), false, false)
+        };
+        let mut y = top;
         for (n, (_, key, glyph, _)) in PAGES.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(rect.left() + 12.0, top + 45.0 * n as f32), vec2(rect.width() - 24.0, 42.0));
+            if groups && let Some((_, g)) = RAIL_GROUPS.iter().find(|(at, _)| *at == n) {
+                let job = spaced(self.t(g), head_font(10.0), c::SUBTLE, 1.1);
+                let galley = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(rect.left() + 24.0, y + group_h - galley.size().y - 5.0), galley, c::SUBTLE);
+                y += group_h;
+            }
+            let r = Rect::from_min_size(pos2(rect.left() + 12.0, y), vec2(rect.width() - 24.0, step - 3.0));
+            y += step;
             let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(fmt(self.t("nav_tip"), &[&format!("Ctrl+{}", n + 1)]));
             if resp.clicked() {
                 self.page = n;
@@ -1614,7 +1803,7 @@ impl App {
             let p = ui.painter();
             if sel {
                 p.rect_filled(r, CornerRadius::same(8), c::RAISE);
-                p.rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 11.0), vec2(3.0, 20.0)), CornerRadius::same(2), c::ACCENT);
+                p.rect_filled(Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), vec2(3.0, 20.0)), CornerRadius::same(2), c::ACCENT);
             } else if hover {
                 p.rect_filled(r, CornerRadius::same(8), c::HOVER);
             }
@@ -1629,7 +1818,6 @@ impl App {
             paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), font(14.5, "semibold"), ink);
         }
         // The language, at the bottom.
-        let lang_y = rect.bottom() - 16.0 - 34.0;
         paint_text(ui, pos2(x, lang_y + 17.0), Align2::LEFT_CENTER, self.t("lang"), strong(), c::SUBTLE);
         let mut lang_value = match self.lang {
             Lang::Pt => "pt".to_owned(),
@@ -1650,7 +1838,10 @@ impl App {
             self.lang_arg = None;
         }
         // The version card above it: AURIX's version, by Pinex, the base's (a newer one told of).
-        let card = Rect::from_min_size(pos2(rect.left() + 12.0, lang_y - 12.0 - 70.0), vec2(rect.width() - 24.0, 70.0));
+        if !show_card {
+            return;
+        }
+        let card = Rect::from_min_size(pos2(rect.left() + 12.0, card_top), vec2(rect.width() - 24.0, 70.0));
         let newer = matches!(self.check, Check::New(_));
         let tip = if newer { self.t("ver_tip_new") } else { self.t("ver_tip") };
         let resp = ui.interact(card, ui.scope_id().with("version"), Sense::click()).on_hover_text(tip);
@@ -1781,13 +1972,32 @@ impl App {
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE_FRAME));
         // PLAY, bottom right.
         let play_label = self.t("play");
-        let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(16.0), c::TEXT).size().x) + 76.0).max(176.0);
+        // AURIX 0.4.6: PLAY is two parts, the start and, on its right, an arrow that opens the
+        // other ways to start (PLAY's menu).
+        const ARROW_W: f32 = 40.0;
+        let main_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(16.0), c::TEXT).size().x) + 76.0).max(176.0);
+        let play_w = main_w + ARROW_W;
         let play_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - play_w, rect.center().y - 23.0), vec2(play_w, 46.0));
         let enabled = self.root.layer.is_some() && self.task.is_none();
         let mut clicked = false;
+        let mut menu_pick: Option<MenuPick> = None;
+        let shader_lines = self.shader_lines();
+        let menu_texts: Vec<(&'static str, &'static str, &'static str)> = vec![
+            ("\u{E768}", self.t("pm_now"), self.t("pm_now_note")),
+            ("\u{E9F5}", self.t("pm_prepared"), self.t("pm_prepared_note")),
+            ("\u{E896}", self.t("pm_only"), self.t("pm_only_note")),
+            ("\u{E713}", self.t("pm_options"), self.t("pm_options_note")),
+            ("\u{EA86}", self.t("pm_mods"), self.t("pm_mods_note")),
+        ];
+        let more_tip = self.t("play_more_tip");
+        let mut menu_opened = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(play_rect), |ui| {
             ui.add_enabled_ui(enabled, |ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(play_w, 46.0), Sense::click());
+                let (whole, _) = ui.allocate_exact_size(vec2(play_w, 46.0), Sense::hover());
+                let r = Rect::from_min_size(whole.min, vec2(main_w, 46.0));
+                let arrow = Rect::from_min_max(pos2(r.right(), whole.top()), whole.max);
+                let resp = ui.interact(r, ui.scope_id().with("play_main"), Sense::click());
+                let arrow_resp = ui.interact(arrow, ui.scope_id().with("play_more"), Sense::click()).on_hover_text(more_tip);
                 let on = ui.is_enabled();
                 let fill = if !on {
                     c::RAISE
@@ -1804,10 +2014,51 @@ impl App {
                         ui.painter().rect_filled(r.expand(grow), CornerRadius::same(8 + grow as u8), Color32::from_rgba_unmultiplied(237, 28, 46, alpha));
                     }
                 }
-                ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+                ui.painter().rect_filled(whole, CornerRadius::same(8), fill);
+                let arrow_fill = if !on {
+                    c::RAISE
+                } else if arrow_resp.is_pointer_button_down_on() {
+                    c::ACCENT_DOWN
+                } else if arrow_resp.hovered() {
+                    c::ACCENT_HOVER
+                } else {
+                    c::ACCENT
+                };
+                ui.painter().rect_filled(arrow, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, arrow_fill);
+                ui.painter().vline(arrow.left(), arrow.y_range().shrink(9.0), Stroke::new(1.0, if on { c::ACCENT_DOWN } else { c::LINE }));
+                let ink = if on { c::ACCENT_FG } else { c::SUBTLE };
+                let ac = arrow.center();
+                ui.painter().add(egui::Shape::convex_polygon(vec![pos2(ac.x - 5.0, ac.y + 3.0), pos2(ac.x + 5.0, ac.y + 3.0), pos2(ac.x, ac.y - 3.0)], ink, Stroke::NONE));
                 if resp.has_focus() {
                     ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(6), Stroke::new(1.5, c::ACCENT_FG), StrokeKind::Inside);
                 }
+                let popup = egui::Popup::menu(&arrow_resp).align(egui::RectAlign::TOP_END).gap(8.0).width(360.0).show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (n, (glyph, title, note)) in menu_texts.iter().enumerate() {
+                        if menu_row(ui, glyph, title, note).clicked() {
+                            menu_pick = Some(match n {
+                                0 => MenuPick::Start(play::Mode::Now),
+                                1 => MenuPick::Start(play::Mode::Prepared),
+                                2 => MenuPick::Start(play::Mode::PrepareOnly),
+                                3 => MenuPick::Page(P_ADVANCED),
+                                _ => MenuPick::Page(P_MODS),
+                            });
+                        }
+                        if n == 2 {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 6, bottom: 8 }).show(ui, |ui| {
+                        for (line, color) in &shader_lines {
+                            ui.add(egui::Label::new(RichText::new(line).font(small()).color(*color)).wrap());
+                        }
+                    });
+                });
+                menu_opened = popup.is_some();
                 let tw = ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(16.0), c::TEXT).size().x);
                 let left = r.center().x - (12.0 + 11.0 + tw) / 2.0;
                 let cy = r.center().y;
@@ -1896,8 +2147,17 @@ impl App {
             paint_text(ui, pos2(sw.right() + 10.0, tr.center().y), Align2::LEFT_CENTER, cap, body(), if resp.hovered() { c::TEXT } else { c::MUTED });
         }
         self.s.set("close_on_play", if close { "on" } else { "off" });
+        if menu_opened && self.shaders.is_none() {
+            self.read_shaders();
+        }
         if clicked {
-            self.play(ctx, 0);
+            self.play_as(ctx, play::Mode::Usual);
+        }
+        if let Some(mode) = menu_pick {
+            match mode {
+                MenuPick::Start(m) => self.play_as(ctx, m),
+                MenuPick::Page(p) => self.page = p,
+            }
         }
     }
 
@@ -2220,7 +2480,7 @@ impl App {
         banner(ui, self.t("pad_note"), false);
     }
 
-    fn page_advanced(&mut self, ui: &mut egui::Ui) {
+    fn page_advanced(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         head(ui, self.t("grp_debug"), true);
         self.picker_card(ui, "perf_panel", "perf", "perf_note", true);
         head(ui, self.t("grp_audio"), false);
@@ -2228,6 +2488,22 @@ impl App {
         head(ui, self.t("grp_pipelines"), false);
         self.toggle_card(ui, "pipelines_all", "all_pipes", "all_pipes_note", true);
         self.picker_card(ui, "pipeline_wait", "wait", "wait_note", true);
+        // AURIX 0.4.6: what is prepared, and a preparation alone (PLAY's menu has it too).
+        if self.shaders.is_none() {
+            self.read_shaders();
+        }
+        let note = self.shader_lines().into_iter().map(|(l, _)| l).collect::<Vec<_>>().join("\n");
+        let can = self.root.layer.is_some() && self.task.is_none() && !self.game_was_running;
+        let label = self.t("b_prepare");
+        let mut go = false;
+        card(ui, self.t("t_shaders"), &note, can, |ui| {
+            if button(ui, label, false, 124.0, 34.0).clicked() {
+                go = true;
+            }
+        });
+        if go {
+            self.play_as(ctx, play::Mode::PrepareOnly);
+        }
         head(ui, self.t("grp_draws"), false);
         self.picker_card(ui, "mesh_batch", "mesh_batch", "mesh_batch_note", true);
         head(ui, self.t("grp_extra"), false);
@@ -2244,25 +2520,240 @@ impl App {
         self.s.set("extra", extra.trim());
     }
 
+    /// AURIX 0.4.6: the game's saves, and copies of them.
+    fn page_saves(&mut self, ui: &mut egui::Ui) {
+        let Some(layer) = self.root.layer.clone() else {
+            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
+            return;
+        };
+        let id = paths::title_id(self.s.get("game_dir"));
+        let Some(dir) = library::saves_dir(&layer, id.as_deref()) else {
+            ui.label(RichText::new(self.t("sv_no_game")).font(body()).color(c::MUTED));
+            return;
+        };
+        let backups = library::backups_dir(&layer);
+        if self.saves_seen.as_ref().is_none_or(|(t, _, _)| t.elapsed().as_secs() >= 5) {
+            self.saves_seen = Some((std::time::Instant::now(), library::entries(&dir), library::entries(&backups).len()));
+        }
+        let (list, copies) = self.saves_seen.as_ref().map(|(_, l, n)| (l.clone(), *n)).unwrap_or_default();
+        let bw = ["b_open", "b_backup", "b_open_backups"].iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), strong(), c::TEXT).size().x) + 32.0).fold(110.0, f32::max);
+        let mut act = "";
+        head(ui, self.t("sv_folder"), true);
+        card(ui, self.t("sv_folder"), &dir.display().to_string(), true, |ui| {
+            if button(ui, self.t("b_open"), false, bw, 34.0).clicked() {
+                act = "open";
+            }
+        });
+        card(ui, self.t("sv_backup"), &fmt(self.t("sv_backup_note"), &[&copies.to_string()]), true, |ui| {
+            if button(ui, self.t("b_open_backups"), false, bw, 34.0).clicked() {
+                act = "copies";
+            }
+            if button(ui, self.t("b_backup"), true, bw, 34.0).clicked() {
+                act = "backup";
+            }
+        });
+        head(ui, self.t("tab_saves"), false);
+        if list.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.t("sv_none")).font(body()).color(c::MUTED));
+        }
+        for e in &list {
+            let line = format!("{} · {}", paths::format_bytes(e.bytes), self.ago(e.changed));
+            card(ui, &e.name, "", true, |ui| {
+                ui.label(RichText::new(line).font(desc()).color(c::NOTE));
+            });
+        }
+        match act {
+            "open" | "copies" => {
+                let d = if act == "open" { &dir } else { &backups };
+                let _ = std::fs::create_dir_all(d);
+                paths::open(&d.display().to_string());
+            }
+            "backup" => {
+                if paths::game_running() {
+                    self.say(self.t("m_close_game"), Kind::Warning);
+                } else {
+                    match library::back_up(&dir, &backups, &paths::stamp_now()) {
+                        Ok(to) => self.say(fmt(self.t("m_backup_done"), &[&to.display().to_string()]), Kind::Info),
+                        Err(e) => self.say(fmt(self.t("m_backup_failed"), &[&e.to_string()]), Kind::Error),
+                    }
+                    self.saves_seen = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// AURIX 0.4.6: the mods folder's mods, each on or off, and all of them.
+    fn page_mods(&mut self, ui: &mut egui::Ui) {
+        let Some(layer) = self.root.layer.clone() else {
+            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
+            return;
+        };
+        let dir = library::mods_dir(&layer);
+        if self.mods_seen.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() >= 3) {
+            self.mods_seen = Some((std::time::Instant::now(), library::mods(&dir)));
+        }
+        let list = self.mods_seen.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+        head(ui, self.t("md_load"), true);
+        self.toggle_card(ui, "mods", "md_load", "md_load_note", true);
+        let mut open = false;
+        card(ui, self.t("md_folder"), &dir.display().to_string(), true, |ui| {
+            if button(ui, self.t("b_open"), false, 110.0, 34.0).clicked() {
+                open = true;
+            }
+        });
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new(self.t("md_note")).font(desc()).color(c::NOTE)).wrap());
+        head(ui, self.t("md_list"), false);
+        if list.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.t("md_none")).font(body()).color(c::MUTED));
+        }
+        let all_on = self.s.on("mods");
+        let (on, off) = (self.t("on"), self.t("off"));
+        let mut switched: Option<library::Mod> = None;
+        for m in &list {
+            let mut v = m.on;
+            card(ui, &m.name, "", all_on, |ui| {
+                if toggle(ui, &mut v, on, off) {
+                    switched = Some(m.clone());
+                }
+            });
+        }
+        if open {
+            let _ = std::fs::create_dir_all(&dir);
+            paths::open(&dir.display().to_string());
+        }
+        if let Some(m) = switched {
+            if let Err(e) = library::switch(&m) {
+                self.say(fmt(self.t("m_mod_failed"), &[&m.name, &e.to_string()]), Kind::Error);
+            }
+            self.mods_seen = None;
+        }
+    }
+
+    /// AURIX 0.4.6: the run's log, live (read again every second while this page is shown).
+    fn page_logs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(layer) = self.root.layer.clone() else {
+            ui.label(RichText::new(self.t("m_no_layer")).font(body()).color(c::MUTED));
+            return;
+        };
+        let logs = layer.home.join("logs");
+        let name = if self.log.previous { "play-previous.log" } else { "play.log" };
+        let file = logs.join(name);
+        if self.log.read_at.is_none_or(|t| t.elapsed().as_millis() >= 1000) {
+            self.log.read_at = Some(std::time::Instant::now());
+            let meta = std::fs::metadata(&file).ok();
+            let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let changed = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            if (changed, bytes) != (self.log.changed, self.log.bytes) {
+                self.log.text = library::tail(&file, 256 << 10).unwrap_or_default();
+                self.log.changed = changed;
+                self.log.bytes = bytes;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        // The switches and the buttons.
+        let items = vec![(self.t("lg_live").to_owned(), !self.log.previous, true, String::new()), (self.t("lg_previous").to_owned(), self.log.previous, true, String::new())];
+        let mut act = "";
+        ui.horizontal(|ui| {
+            if let Some(n) = segmented(ui, "log_file", &items) {
+                let previous = n == 1;
+                if previous != self.log.previous {
+                    self.log.previous = previous;
+                    self.log = LogView { follow: self.log.follow, problems: self.log.problems, previous, ..Default::default() };
+                }
+            }
+            ui.add_space(12.0);
+            let (follow, problems) = (self.t("lg_follow"), self.t("lg_problems"));
+            ui.checkbox(&mut self.log.follow, RichText::new(follow).font(body()));
+            ui.checkbox(&mut self.log.problems, RichText::new(problems).font(body()));
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if button(ui, self.t("b_open"), false, 96.0, 32.0).clicked() {
+                act = "open";
+            }
+            if button(ui, self.t("lg_copy"), false, 96.0, 32.0).clicked() {
+                act = "copy";
+            }
+            if button(ui, self.t("b_zip"), false, 96.0, 32.0).clicked() {
+                act = "zip";
+            }
+        });
+        ui.add_space(10.0);
+        let (mut warns, mut errors) = (0usize, 0usize);
+        let mut shown: Vec<(&str, u8)> = Vec::new();
+        for line in self.log.text.lines() {
+            let lv = library::level(line);
+            match lv {
+                2 => errors += 1,
+                1 => warns += 1,
+                _ => {}
+            }
+            if !self.log.problems || lv > 0 {
+                shown.push((line, lv));
+            }
+        }
+        let skip = shown.len().saturating_sub(1500);
+        let info = if self.log.bytes == 0 {
+            self.t("lg_empty").to_owned()
+        } else {
+            format!(
+                "{}  ·  {}",
+                fmt(self.t("lg_file"), &[name, &paths::format_bytes(self.log.bytes), &self.ago(self.log.changed)]),
+                fmt(self.t("lg_count"), &[&thousands((shown.len() - skip) as u64), &warns.to_string(), &errors.to_string()])
+            )
+        };
+        ui.label(RichText::new(info).font(small()).color(c::MUTED));
+        ui.add_space(6.0);
+        let mut job = egui::text::LayoutJob::default();
+        let mono = FontId::new(12.0, FontFamily::Monospace);
+        for (line, lv) in &shown[skip..] {
+            let color = match lv {
+                2 => c::BAD,
+                1 => c::WARN,
+                _ => c::MUTED,
+            };
+            job.append(line, 0.0, egui::TextFormat { font_id: mono.clone(), color, ..Default::default() });
+            job.append("\n", 0.0, egui::TextFormat { font_id: mono.clone(), color, ..Default::default() });
+        }
+        job.wrap.max_width = f32::INFINITY;
+        let height = (ui.ctx().content_rect().height() - 360.0).max(240.0);
+        egui::Frame::new().fill(c::FRAME).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, c::LINE)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::both().id_salt("log_lines").max_height(height).auto_shrink([false, false]).stick_to_bottom(self.log.follow).show(ui, |ui| {
+                ui.add(egui::Label::new(job).selectable(true).extend());
+            });
+        });
+        match act {
+            "open" => {
+                let _ = std::fs::create_dir_all(&logs);
+                paths::open(&logs.display().to_string());
+            }
+            "copy" => {
+                ctx.copy_text(self.log.text.clone());
+                self.say(self.t("lg_copied"), Kind::Info);
+            }
+            "zip" => {
+                if services::log_zip(&layer).is_none() {
+                    self.say(self.t("m_no_zip"), Kind::Warning);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn page_tools(&mut self, ui: &mut egui::Ui) {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), strong(), c::TEXT).size().x) + 32.0).fold(124.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
         let mut act = "";
-        card(ui, self.t("t_logs"), self.t("t_logs_note"), true, |ui| {
-            if button(ui, self.t("b_open"), false, bw, 34.0).clicked() {
-                act = "logs";
-            }
-        });
         card(ui, self.t("t_zip"), self.t("t_zip_note"), true, |ui| {
             if button(ui, self.t("b_zip"), false, bw, 34.0).clicked() {
                 act = "zip";
-            }
-        });
-        card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
-            if button(ui, self.t("b_open"), false, bw, 34.0).clicked() {
-                act = "saves";
             }
         });
         card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
@@ -2642,7 +3133,10 @@ impl eframe::App for App {
                         1 => self.page_display(ui),
                         2 => self.page_quality(ui),
                         3 => self.page_controls(ui),
-                        4 => self.page_advanced(ui),
+                        4 => self.page_advanced(ui, &ctx),
+                        P_SAVES => self.page_saves(ui),
+                        P_MODS => self.page_mods(ui),
+                        P_LOGS => self.page_logs(ui, &ctx),
                         _ => self.page_tools(ui),
                     }
                 });
@@ -2650,7 +3144,7 @@ impl eframe::App for App {
         });
         self.s.set("last_tab", PAGES[self.page].0);
         if enter && self.root.layer.is_some() {
-            self.play(&ctx, 0);
+            self.play_as(&ctx, play::Mode::Usual);
         }
         self.show_update(&ctx);
         if let Some(then) = self.show_dialog(&ctx) {

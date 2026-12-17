@@ -1,0 +1,75 @@
+diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
+index 6c3d59b..c2f4466 100644
+--- a/crates/larp-game/src/settings.rs
++++ b/crates/larp-game/src/settings.rs
+@@ -398,9 +398,9 @@ pub const SETTINGS: &[Setting] = &[
+         key: "lens_flares",
+         page: Page::Picture,
+         label: "Lens flares",
+-        about: "The glow and flares the sun and strong lights leave on the lens. Soft keeps half of the title's, off removes them. Works at once.",
++        about: "The glow and flares the sun and strong lights leave on the lens. Soft keeps about a third of the title's, off removes them. Works at once.",
+         target: Target::LensFlares,
+-        choices: &[c("off", 0.0), c("soft", 0.5), c("on", 1.0)],
++        choices: &[c("off", 0.0), c("soft", 0.35), c("on", 1.0)],
+         when: When::Now,
+         env: None,
+     },
+diff --git a/crates/larp-hle/src/screenfx.rs b/crates/larp-hle/src/screenfx.rs
+index febe575..8ed5854 100644
+--- a/crates/larp-hle/src/screenfx.rs
++++ b/crates/larp-hle/src/screenfx.rs
+@@ -13,7 +13,9 @@
+ //! - the lens flares: `postfx_lens_flares_intensity`, the glow and the
+ //!   flares the sun and strong lights leave on the lens, which on AURIX's
+ //!   players' screens washed the picture yellow and bright while the sun was
+-//!   in view. AURIX's default is soft: half the title's strength;
++//!   in view, and at night left street lamps in an orange haze. AURIX's
++//!   default is soft: about a third of the title's strength (half until
++//!   0.4.6);
+ //! - the vignette: `postfx_vignette_intensity` 0 and the requested vignettes
+ //!   dropped; and the screen gradient (`postfx_grad_*`) white, its default;
+ //! - the film grain: `postfx_noise` 0, its default.
+@@ -60,7 +62,7 @@ const FILM_GRAIN: &[Neutral] = &[(0x28f, 1, 0.0)];
+ const LENS_FLARES: &[Neutral] = &[(0x33c, 1, 0.0)];
+ 
+ /// The strength of a soft effect: a part of the title's.
+-pub const SOFT: f32 = 0.5;
++pub const SOFT: f32 = 0.35;
+ 
+ /// A screen effect of the title's with a row of its own.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -307,7 +309,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn screen_effects_soft_lens_flares_keep_half_and_come_back() {
++    fn screen_effects_soft_lens_flares_keep_a_part_and_come_back() {
+         assert_eq!(Effect::LensFlares.neutral(), &[(0x33c, 1, 0.0)]);
+         assert_eq!(Effect::FilmGrain.neutral(), &[(0x28f, 1, 0.0)]);
+         let before = values();
+diff --git a/locales/en.json b/locales/en.json
+index 3c280f8..7f0a8f7 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -273,7 +273,7 @@
+     "menu.choice.dlss_fg_absent": "NVIDIA DLSS (needs an NVIDIA card)",
+     "menu.choice.dlss_fg": "NVIDIA DLSS",
+     "setting.lens_flares.label": "Sun and lens glare",
+-    "setting.lens_flares.about": "The glow and flares the sun and strong lights leave on the lens. Soft keeps half of the game's, off removes them. Works at once.",
++    "setting.lens_flares.about": "The glow and flares the sun and strong lights leave on the lens. Soft keeps about a third of the game's, off removes them. Works at once.",
+     "setting.vignette.label": "Vignette",
+     "setting.vignette.about": "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Works at once.",
+     "setting.film_grain.label": "Film grain",
+diff --git a/locales/pt-BR.json b/locales/pt-BR.json
+index b370190..82701b3 100644
+--- a/locales/pt-BR.json
++++ b/locales/pt-BR.json
+@@ -273,7 +273,7 @@
+     "menu.choice.dlss_fg_absent": "NVIDIA DLSS (precisa de placa NVIDIA)",
+     "menu.choice.dlss_fg": "NVIDIA DLSS",
+     "setting.lens_flares.label": "Brilho do sol na lente",
+-    "setting.lens_flares.about": "O brilho e os reflexos que o sol e luzes fortes deixam na lente. Suave mantém metade do jogo, desativado tira. Vale na hora.",
++    "setting.lens_flares.about": "O brilho e os reflexos que o sol e luzes fortes deixam na lente. Suave mantém cerca de um terço do jogo, desativado tira. Vale na hora.",
+     "setting.vignette.label": "Vinheta",
+     "setting.vignette.about": "Os cantos e bordas escurecidos da imagem, também ao mirar ou correr. Desativado tira. Vale na hora.",
+     "setting.film_grain.label": "Granulado de filme",

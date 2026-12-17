@@ -699,6 +699,14 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         set(&mut e, "LARP_AMBIENT_FLOOR", floor.into());
         set(&mut e, "LARP_AMBIENT_AO", ao.into());
     }
+    // AURIX 0.4.6: at night a lamp's bulb in view counted up to 4 times the screen's light in
+    // the fill around it (the layer's default), which spread its orange over walls and the
+    // street and flared as the camera passed it: 2.5 times at most. Costs nothing.
+    set(&mut e, "LARP_AMBIENT_CAP", "2.5".into());
+    // AURIX 0.4.6: the Mods page's switch; the game loads none while it is off.
+    if !s.on("mods") {
+        set(&mut e, "LARP_NO_MODS", "1".into());
+    }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
@@ -769,9 +777,44 @@ pub fn share(layer: &Layer, game_dir: &str, file: &Path, export: bool, lang: &st
     }
 }
 
+/// How PLAY starts the game (AURIX 0.4.6, the menu beside PLAY).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// As the settings say (Advanced > all pipelines before the menu).
+    #[default]
+    Usual,
+    /// At once, held for no pipeline: each is made when first drawn, so the first minutes can
+    /// stutter.
+    Now,
+    /// Every known pipeline made before the game's menu.
+    Prepared,
+    /// Only the pipelines made; the game then closes by itself.
+    PrepareOnly,
+}
+
+/// `mode`'s variables over the settings' (and over the player's own).
+pub fn with_mode(e: &mut Vec<(String, String)>, mode: Mode) {
+    let mut set = |k: &str, v: &str| {
+        e.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+        e.push((k.to_owned(), v.to_owned()));
+    };
+    match mode {
+        Mode::Usual => {}
+        Mode::Now => set("LARP_PIPELINE_HOLD", "none"),
+        Mode::Prepared => set("LARP_PIPELINE_HOLD", "all"),
+        Mode::PrepareOnly => {
+            set("LARP_PIPELINE_HOLD", "all");
+            set("LARP_PREPARE_ONLY", "1");
+        }
+    }
+    if mode != Mode::PrepareOnly {
+        e.retain(|(n, _)| !n.eq_ignore_ascii_case("LARP_PREPARE_ONLY"));
+    }
+}
+
 /// Writes the game's files (where the title id is known) and starts `larp.exe` with the
 /// environment, its output into `logs\play.log` and `logs\play-out.log`, no console window.
-pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
+pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     for d in ["data", "cache", "logs"] {
@@ -790,7 +833,8 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
         set_ini_values(&data.join("settings.ini"), &file)?;
         set_ini_values(&data.join("menu_style.ini"), &menu)?;
     }
-    let env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
+    let mut env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
+    with_mode(&mut env, mode);
     let logs = layer.home.join("logs");
     // AURIX 0.4.5: the run before's log kept as `play-previous.log`, so a new PLAY does not
     // erase the one a player was asked for.
@@ -799,9 +843,10 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     let out = std::fs::File::create(logs.join("play-out.log"))?;
     let mut cmd = std::process::Command::new(&layer.exe);
     cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(CREATE_NO_WINDOW);
-    // The launcher's own LARP_* variables are not passed on: only what it sets.
+    // The launcher's own LARP_* and AURIX_* variables are not passed on: only what it sets.
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_ascii_uppercase().starts_with("LARP_") {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("LARP_") || upper.starts_with("AURIX_") {
             cmd.env_remove(&k);
         }
     }
@@ -828,6 +873,25 @@ mod tests {
             std::fs::write(bin.join("dlss").join("nvngx_dlss.dll"), b"x").unwrap();
         }
         Layer { exe: bin.join("larp.exe"), bin, replace: None, home: dir.to_path_buf() }
+    }
+
+    #[test]
+    fn play_menu_modes_set_the_hold() {
+        let base = || vec![("LARP_PIPELINE_HOLD".to_owned(), "drawn".to_owned()), ("LARP_PREPARE_ONLY".to_owned(), "1".to_owned())];
+        let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let mut e = base();
+        with_mode(&mut e, Mode::Usual);
+        assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY")), (Some("drawn"), None));
+        let mut e = base();
+        with_mode(&mut e, Mode::Now);
+        assert_eq!(get(&e, "LARP_PIPELINE_HOLD").as_deref(), Some("none"));
+        let mut e = base();
+        with_mode(&mut e, Mode::Prepared);
+        assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY")), (Some("all"), None));
+        let mut e = base();
+        with_mode(&mut e, Mode::PrepareOnly);
+        assert_eq!((get(&e, "LARP_PIPELINE_HOLD").as_deref(), get(&e, "LARP_PREPARE_ONLY").as_deref()), (Some("all"), Some("1")));
+        assert_eq!(e.len(), 2);
     }
 
     fn scratch(name: &str) -> PathBuf {

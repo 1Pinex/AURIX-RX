@@ -1,0 +1,238 @@
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 307391c..607bc8b 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -267,7 +267,7 @@ pub fn status() -> String {
+     if !crate::dlss::on() {
+         return larp_core::i18n::text("status.fg_needs_upscaler").to_owned();
+     }
+-    let count = asked.min(most);
++    let count = fitted(asked.min(most));
+     let mut said = if (running(), generated_each()) != (Some(generator), count) {
+         larp_core::i18n::format("status.fg_next_present", &[&generator.name()])
+     } else {
+@@ -280,6 +280,9 @@ pub fn status() -> String {
+     if asked > most {
+         said.push(' ');
+         said.push_str(&larp_core::i18n::format("status.fg_most", &[&(most + 1)]));
++    } else if count < asked.min(most) {
++        said.push(' ');
++        said.push_str(&larp_core::i18n::format("status.fg_fit", &[&REFRESH_HZ.load(Relaxed), &(count + 1)]));
+     }
+     said
+ }
+@@ -304,11 +307,46 @@ fn asked() -> u32 {
+     ASKED.load(Relaxed)
+ }
+ 
++/// AURIX: the most generated pictures the screen can show at the title's pace
++/// ([`crate::fgcadence::display_fit`]; 0: no limit), as of the last frames.
++static DISPLAY_FIT: AtomicU32 = AtomicU32::new(0);
++
++/// AURIX: the refresh rate (Hz; 0: not known) of the screen the swap chain is on.
++static REFRESH_HZ: AtomicU32 = AtomicU32::new(0);
++
++/// Whether frame generation fits the screen (`LARP_FG_FIT_DISPLAY`, on unless `0`).
++fn fit_display() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LARP_FG_FIT_DISPLAY").map_or(true, |v| v.trim() != "0"))
++}
++
++/// The count asked within what the screen can show.
++fn fitted(count: u32) -> u32 {
++    match DISPLAY_FIT.load(Relaxed) {
++        0 => count,
++        fit => count.min(fit),
++    }
++}
++
++/// Reads the refresh rate of the screen `swap_chain` is on into [`REFRESH_HZ`].
++fn read_refresh(swap_chain: &IDXGISwapChain3) {
++    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
++    // SAFETY: the swap chain's output and its description; a sized mode to fill.
++    let hz = unsafe { swap_chain.GetContainingOutput() }.ok().and_then(|o| unsafe { o.GetDesc() }.ok()).map_or(0, |d| {
++        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
++        let ok = unsafe { EnumDisplaySettingsW(windows::core::PCWSTR(d.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) };
++        if ok.as_bool() && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 0 }
++    });
++    if REFRESH_HZ.swap(hz, Relaxed) != hz && hz != 0 {
++        tracing::info!("frame generation: the screen refreshes {hz} times a second; no more pictures are shown than it can");
++    }
++}
++
+ /// The generator asked for, and the count asked for within what it offers.
+ fn wanted() -> (Generator, u32) {
+     let generator = chosen();
+     match OFFERED[generator.index()].get() {
+-        Some(Ok(most)) if can(generator) => (generator, asked().min(*most)),
++        Some(Ok(most)) if can(generator) => (generator, fitted(asked().min(*most))),
+         _ => (generator, 0),
+     }
+ }
+@@ -940,6 +978,8 @@ struct Presenting {
+     interval: Duration,
+     /// The pace of the title's presents.
+     cadence: crate::fgcadence::Cadence,
++    /// AURIX: how many generated pictures the screen can show ([`DISPLAY_FIT`]).
++    fit: crate::fgcadence::Fit,
+     /// The fence value behind the first generated picture shown and when
+     /// it was asked for: [`pacer`] moves what waits by the time the card
+     /// took to make it.
+@@ -971,6 +1011,7 @@ impl Presenting {
+     fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
+         // SAFETY: plain object creation.
+         let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
++        read_refresh(swap_chain);
+         Some(Presenting {
+             swap_chain: swap_chain.clone(),
+             window,
+@@ -985,6 +1026,7 @@ impl Presenting {
+             last: None,
+             interval: Duration::from_micros(33_333),
+             cadence: crate::fgcadence::Cadence::default(),
++            fit: crate::fgcadence::Fit::default(),
+             anchor: None,
+             earlier: None,
+             anew: true,
+@@ -1162,6 +1204,8 @@ impl Presenting {
+     /// The pace starts over (a new swap chain, new buffers).
+     fn reset_cadence(&mut self) {
+         self.cadence = crate::fgcadence::Cadence::default();
++        self.fit = crate::fgcadence::Fit::default();
++        read_refresh(&self.swap_chain);
+         self.last = None;
+         self.interval = Duration::from_micros(33_333);
+         self.step = self.interval;
+@@ -1560,6 +1604,10 @@ pub(crate) fn present(
+         match p.cadence.observe(p.step) {
+             Some(interval) => {
+                 p.interval = interval;
++                if fit_display() {
++                    let fit = p.fit.observe(crate::fgcadence::display_fit(interval, REFRESH_HZ.load(Relaxed)));
++                    DISPLAY_FIT.store(fit.unwrap_or(0), Relaxed);
++                }
+                 true
+             }
+             None => false,
+diff --git a/crates/larp-gpu/src/fgcadence.rs b/crates/larp-gpu/src/fgcadence.rs
+index 1c36f2a..d1ccd3a 100644
+--- a/crates/larp-gpu/src/fgcadence.rs
++++ b/crates/larp-gpu/src/fgcadence.rs
+@@ -34,6 +34,57 @@ impl Cadence {
+     }
+ }
+ 
++/// AURIX: the most generated pictures to each of the title's frames that the
++/// screen can show, at `refresh_hz`, for the title's pace `interval`: each
++/// picture keeps at least one refresh. More would reach the screen between
++/// two refreshes, torn into one another (the layers of repeated frames in
++/// motion) or never seen, for work the card did for nothing. Never under one:
++/// frame generation stays on as asked. `None`: the refresh is not known.
++pub(crate) fn display_fit(interval: Duration, refresh_hz: u32) -> Option<u32> {
++    if refresh_hz < 30 || interval.is_zero() {
++        return None;
++    }
++    // 5% to spare: a title at 60 a second on a 120 Hz screen keeps 2x.
++    let slots = (interval.as_secs_f64() * 1.05 * f64::from(refresh_hz)).floor() as u32;
++    Some(slots.saturating_sub(1).max(1))
++}
++
++/// Title frames a new fit must hold for before it is taken (one and a half
++/// seconds at 60 a second): a hitch or a short burst changes nothing.
++const FIT_HOLD: u32 = 90;
++
++/// AURIX: [`display_fit`] as frame generation takes it: the first at once,
++/// a change once it has held for [`FIT_HOLD`] frames.
++#[derive(Default)]
++pub(crate) struct Fit {
++    current: Option<u32>,
++    candidate: Option<u32>,
++    held: u32,
++}
++
++impl Fit {
++    pub(crate) fn observe(&mut self, fit: Option<u32>) -> Option<u32> {
++        if self.current.is_none() && self.held == 0 {
++            self.current = fit;
++            self.held = 1;
++            return self.current;
++        }
++        if fit == self.current {
++            self.candidate = None;
++        } else if fit == self.candidate {
++            self.held += 1;
++            if self.held >= FIT_HOLD {
++                self.current = fit;
++                self.candidate = None;
++            }
++        } else {
++            self.candidate = fit;
++            self.held = 1;
++        }
++        self.current
++    }
++}
++
+ /// A step between presents within the bounds the pace keeps to.
+ pub(crate) fn clamp_step(step: Duration) -> Duration {
+     step.clamp(MIN_INTERVAL, MAX_INTERVAL)
+@@ -90,6 +141,35 @@ mod tests {
+         assert_eq!(c.observe(ms(125)), Some(ms(125)));
+     }
+ 
++    #[test]
++    fn fg_pacing_fits_the_screen() {
++        let hz = |fps: u64, refresh: u32| display_fit(Duration::from_micros(1_000_000 / fps), refresh);
++        // 55 a second: a 144 Hz screen shows 2x, a 165 Hz one 3x, 240 Hz 4x.
++        assert_eq!(hz(55, 144), Some(1));
++        assert_eq!(hz(55, 165), Some(2));
++        assert_eq!(hz(55, 240), Some(3));
++        // 60 a second on 120 Hz keeps 2x; a 60 Hz screen never turns it off.
++        assert_eq!(hz(60, 120), Some(1));
++        assert_eq!(hz(60, 60), Some(1));
++        assert_eq!(hz(40, 144), Some(2));
++        assert_eq!(hz(60, 0), None);
++    }
++
++    #[test]
++    fn fg_pacing_fit_changes_only_once_it_holds() {
++        let mut f = Fit::default();
++        assert_eq!(f.observe(Some(1)), Some(1));
++        for _ in 0..FIT_HOLD - 1 {
++            assert_eq!(f.observe(Some(3)), Some(1));
++        }
++        assert_eq!(f.observe(Some(3)), Some(3));
++        // A short burst back: kept.
++        for _ in 0..10 {
++            assert_eq!(f.observe(Some(1)), Some(3));
++        }
++        assert_eq!(f.observe(Some(3)), Some(3));
++    }
++
+     #[test]
+     fn fg_pacing_steps_are_kept_in_bounds() {
+         assert_eq!(clamp_step(ms(1)), ms(4));
+diff --git a/locales/en.json b/locales/en.json
+index a473a73..3c280f8 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -552,6 +552,7 @@
+     "status.fg_dlss_active": "DLSS generates {0} to each frame ({1}x).",
+     "status.fg_fsr_active": "FSR generates {0} to each frame ({1}x), by {2}.",
+     "status.fg_most": "Its most is {0}x.",
++    "status.fg_fit": "(fitted to the {0} Hz screen: {1}x)",
+     "status.fg_needs_upscaler": "Needs the layer's upscaler (DLSS or FSR) on.",
+     "status.fg_next_present": "{0}: taken at the title's next present.",
+     "status.fsr_answers": "FSR answers.",
+diff --git a/locales/pt-BR.json b/locales/pt-BR.json
+index d67d155..b370190 100644
+--- a/locales/pt-BR.json
++++ b/locales/pt-BR.json
+@@ -552,6 +552,7 @@
+     "status.fg_dlss_active": "DLSS gera {0} para cada quadro ({1}x).",
+     "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
+     "status.fg_most": "O máximo é {0}x.",
++    "status.fg_fit": "(ajustada à tela de {0} Hz: {1}x)",
+     "status.fg_needs_upscaler": "Precisa do upscaler da camada (DLSS ou FSR) ativado.",
+     "status.fg_next_present": "{0}: será aplicado na próxima apresentação do jogo.",
+     "status.fsr_answers": "FSR responde.",
