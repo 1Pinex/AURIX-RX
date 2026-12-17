@@ -118,10 +118,6 @@ impl Settings {
             keyboard |= key == "keyboard";
             s.set(key, value.trim());
         }
-        // AURIX 0.4.3: MVFG, which the layer has no generator for, is FSR 2x (what it ran).
-        if s.get("frame_generation").starts_with("mvfg") {
-            s.set("frame_generation", "fsr 2x");
-        }
         // A file from before the keyboard's scheme was chosen: Darner's where its switch was on.
         if !keyboard && !text.trim().is_empty() {
             s.set("keyboard", if s.on("darner_mouse") { "darner" } else { "classic" });
@@ -171,7 +167,9 @@ impl Settings {
         }
         let pieces: Vec<&str> = self.get("extra").split(';').map(str::trim).filter(|p| !p.is_empty()).collect();
         let is_preset = |p: &&str| {
-            p.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("LARP_UPSCALER") && v.trim().eq_ignore_ascii_case("dlss"))
+            p.split_once('=').is_some_and(|(k, v)| {
+                (k.trim().eq_ignore_ascii_case("LARP_UPSCALER") || k.trim().eq_ignore_ascii_case("AURIX_UPSCALER")) && v.trim().eq_ignore_ascii_case("dlss")
+            })
         };
         if !pieces.iter().any(is_preset) {
             return false;
@@ -269,6 +267,27 @@ impl Settings {
         true
     }
 
+    /// AURIX 0.4.6: the variables in `extra` under AURIX's name (`LARP_X=1` as `AURIX_X=1`), which
+    /// the launcher passes on as the layer's. Whether it changed anything.
+    pub fn adopt_aurix_names(&mut self) -> bool {
+        let extra = self.get("extra").to_owned();
+        let renamed: Vec<String> = extra
+            .split(';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.get(..5) {
+                Some(head) if head.eq_ignore_ascii_case("LARP_") => format!("AURIX_{}", &p[5..]),
+                _ => p.to_owned(),
+            })
+            .collect();
+        let renamed = renamed.join("; ");
+        if renamed == extra {
+            return false;
+        }
+        self.set("extra", renamed);
+        true
+    }
+
     /// The choices back to their defaults, but the game folder (`game_dir`) and what
     /// [`RESET_KEEPS`] names.
     pub fn reset(&mut self, game_dir: &str) {
@@ -359,6 +378,15 @@ mod tests {
         assert_eq!(s.get("bogus"), "");
         let back = Settings::parse(&s.text());
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_variables_take_aurix_names() {
+        let mut s = Settings::default();
+        s.set("extra", "LARP_MESH_SKIP_BINDS=1; larp_x=2 ;AURIX_Y=3");
+        assert!(s.adopt_aurix_names());
+        assert_eq!(s.get("extra"), "AURIX_MESH_SKIP_BINDS=1; AURIX_x=2; AURIX_Y=3");
+        assert!(!s.adopt_aurix_names());
     }
 
     #[test]

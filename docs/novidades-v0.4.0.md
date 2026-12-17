@@ -34,4 +34,3 @@ Sombras, luz e shaders continuam os mesmos.
 
 ---
 Projeto em desenvolvimento. Testou em outra placa? Abra uma issue com a placa, o processador e o FPS do F9.
-Código aberto (GPL-3.0), baseado no LumeGX-RDNA1 e com partes do Vodka.

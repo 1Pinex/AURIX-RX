@@ -43,6 +43,11 @@ pub fn has_xess(layer: Option<&Layer>) -> bool {
     layer.is_some_and(|l| l.bin.join("xess").join("libxess_fg.dll").is_file() && l.bin.join("xess").join("libxell.dll").is_file())
 }
 
+/// Intel's XeSS upscaler (`libxess.dll`, AURIX 0.4.6) beside its frame generation.
+pub fn has_xess_sr(layer: Option<&Layer>) -> bool {
+    layer.is_some_and(|l| l.bin.join("xess").join("libxess.dll").is_file())
+}
+
 /// Intel's frame generation's multiplier for a choice of the picker (`xess 2x` to `4x`).
 fn xess_factor(choice: &str) -> Option<&'static str> {
     match choice {
@@ -80,9 +85,11 @@ fn frame_generation(file: &mut Values, choice: &str, layer: Option<&Layer>) {
         // upscaler's DLSS choice falls back to FSR.
         "dlss 2x" if !dlss_runs(layer) && has_fsr(layer) => ("fsr", "2x"),
         "dlss 2x" => ("dlss", "2x"),
-        // AURIX 0.4.3: MVFG, which the layer has no generator for (it ran FSR's, one frame),
-        // is FSR 2x by name.
-        "fsr 2x" | "mvfg 2x" | "mvfg 3x" | "mvfg 4x" => ("fsr", "2x"),
+        "fsr 2x" => ("fsr", "2x"),
+        // AURIX 0.4.6: MVFG, the layer's own generator, which any card runs.
+        "mvfg 2x" => ("mvfg", "2x"),
+        "mvfg 3x" => ("mvfg", "3x"),
+        "mvfg 4x" => ("mvfg", "4x"),
         _ => {
             file.push(("frame_generation", "off".into()));
             return;
@@ -133,6 +140,12 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     {
         up = format!("fsr {mode}");
     }
+    // XeSS with its DLL gone: the same mode by FSR.
+    if let Some(mode) = mode_of(&up, "xess ")
+        && !has_xess_sr(layer)
+    {
+        up = format!("fsr {mode}");
+    }
     if up == GAME_NATIVE {
         // DLSS asked with none given to the layer ([`environment`]): the title's own at 100%.
         // Frame generation as chosen: FSR's runs beside any upscaler. FSR 2x showed a
@@ -144,6 +157,11 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
         frame_generation(&mut file, s.get("frame_generation"), layer);
     } else if let Some(mode) = mode_of(&up, "dlss ") {
         file.push(("upscaler", "dlss".into()));
+        file.push(("upscaler_mode", mode.into()));
+        file.push(("upscaler_sharpening", s.get("sharpening").into()));
+        frame_generation(&mut file, s.get("frame_generation"), layer);
+    } else if let Some(mode) = mode_of(&up, "xess ") {
+        file.push(("upscaler", "xess".into()));
         file.push(("upscaler_mode", mode.into()));
         file.push(("upscaler_sharpening", s.get("sharpening").into()));
         frame_generation(&mut file, s.get("frame_generation"), layer);
@@ -309,6 +327,9 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
         (Some(up @ ("fsr" | "dlss")), Some(mode)) if mode_of(&format!("x {mode}"), "x ").is_some() => {
             put(s, "upscaler", format!("{up} {mode}"));
         }
+        (Some("xess"), Some(mode)) if has_xess_sr(Some(layer)) && mode_of(&format!("x {mode}"), "x ").is_some() => {
+            put(s, "upscaler", format!("xess {mode}"));
+        }
         (Some("off"), _) => put(s, "upscaler", "game taa".to_owned()),
         _ => {}
     }
@@ -327,6 +348,7 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
             // FSR makes one frame: 3x and 4x of FSR's are 2x.
             (Some("2x" | "3x" | "4x"), Some("fsr")) => put(s, "frame_generation", "fsr 2x".to_owned()),
             (Some("2x"), Some("dlss")) => put(s, "frame_generation", "dlss 2x".to_owned()),
+            (Some(n @ ("2x" | "3x" | "4x")), Some("mvfg")) => put(s, "frame_generation", format!("mvfg {n}")),
             _ => {}
         },
     }
@@ -578,7 +600,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     // own frame generation stays off with it (`frame_generation`'s `_` arm).
     // AURIX 0.4.3: its folder always, so that F10 can turn it on; the multiplier and the FSR
     // version from the menu's file ([`menu_choices`]), or as variables with no files written.
-    if has_xess(Some(layer)) {
+    if has_xess(Some(layer)) || has_xess_sr(Some(layer)) {
         set(&mut e, "LARP_XESS_PATH", bin.join("xess").display().to_string());
         if !files_written && let Some(factor) = xess_factor(s.get("frame_generation")) {
             set(&mut e, "LARP_XESS_FG", factor.into());
@@ -680,11 +702,13 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
-        let ok = name.len() > 5
-            && name[..5].eq_ignore_ascii_case("LARP_")
-            && name[5..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if ok {
-            set(&mut e, &name.to_ascii_uppercase(), value.trim().to_owned());
+        // AURIX_<NAME> (AURIX 0.4.6) or the older LARP_<NAME>: the layer reads LARP_<NAME>.
+        let rest = [6, 5].into_iter().find_map(|n| {
+            let head = name.get(..n)?;
+            (head.eq_ignore_ascii_case(if n == 6 { "AURIX_" } else { "LARP_" })).then(|| &name[n..])
+        });
+        if let Some(rest) = rest.filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+            set(&mut e, &format!("LARP_{}", rest.to_ascii_uppercase()), value.trim().to_owned());
         }
     }
     e
@@ -843,8 +867,7 @@ mod tests {
         // AURIX's default is borderless; this test is about a window with its frame.
         s.set("window_mode", "windowed");
         s.set("upscaler", "dlss quality");
-        // An MVFG choice from before 0.4.3 is FSR 2x.
-        s.set("frame_generation", "mvfg 3x");
+        s.set("frame_generation", "fsr 2x");
         let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
         let get = |k: &str| file.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("upscaler"), Some("fsr"));
@@ -860,6 +883,40 @@ mod tests {
         assert!(file.contains(&("borderless", "off".into())));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn mvfg_is_the_layers_own_generator_at_each_rate() {
+        let d = scratch("mvfg");
+        let mut s = Settings::default();
+        s.set("upscaler", "fsr quality");
+        for n in ["2x", "3x", "4x"] {
+            s.set("frame_generation", &format!("mvfg {n}"));
+            let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
+            let get = |k: &str| file.iter().find(|(name, _)| *name == k).map(|(_, v)| v.clone());
+            assert_eq!(get("frame_generator").as_deref(), Some("mvfg"));
+            assert_eq!(get("frame_generation").as_deref(), Some(n));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn xess_upscales_with_its_dll_and_falls_back_to_fsr_without() {
+        let d = scratch("xess-sr");
+        let mut s = Settings::default();
+        s.set("upscaler", "xess quality");
+        let get = |file: &Values, k: &str| file.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let layer = layer_in(&d, true, false);
+        let (file, _) = menu_choices(&s, Some(&layer));
+        assert_eq!(get(&file, "upscaler").as_deref(), Some("fsr"));
+        assert_eq!(get(&file, "upscaler_mode").as_deref(), Some("quality"));
+        std::fs::create_dir_all(layer.bin.join("xess")).unwrap();
+        std::fs::write(layer.bin.join("xess").join("libxess.dll"), b"x").unwrap();
+        assert!(has_xess_sr(Some(&layer)));
+        let (file, _) = menu_choices(&s, Some(&layer));
+        assert_eq!(get(&file, "upscaler").as_deref(), Some("xess"));
+        assert_eq!(get(&file, "upscaler_mode").as_deref(), Some("quality"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -977,12 +1034,12 @@ mod tests {
     #[test]
     fn f10_settings_are_shared_by_larps_own_command() {
         let ini = Path::new("H\\data\\7952987A\\settings.ini");
-        let file = Path::new("C:\\x\\LumeGX-config.ini");
+        let file = Path::new("C:\\x\\aurix-settings-export.ini");
         let words = |export: bool| -> Vec<String> {
             share_args(ini, file, export, "pt-BR").iter().map(|a| a.to_string_lossy().into_owned()).collect()
         };
-        assert_eq!(words(true), ["--lang", "pt-BR", "settings", "export", "--settings", "H\\data\\7952987A\\settings.ini", "--out", "C:\\x\\LumeGX-config.ini"]);
-        assert_eq!(words(false), ["--lang", "pt-BR", "settings", "import", "--settings", "H\\data\\7952987A\\settings.ini", "--file", "C:\\x\\LumeGX-config.ini"]);
+        assert_eq!(words(true), ["--lang", "pt-BR", "settings", "export", "--settings", "H\\data\\7952987A\\settings.ini", "--out", "C:\\x\\aurix-settings-export.ini"]);
+        assert_eq!(words(false), ["--lang", "pt-BR", "settings", "import", "--settings", "H\\data\\7952987A\\settings.ini", "--file", "C:\\x\\aurix-settings-export.ini"]);
     }
 
     #[test]
@@ -1156,12 +1213,13 @@ mod tests {
         let mut s = Settings::default();
         s.set("game_dir", "D:\\G");
         s.set("audio_lock", "off");
-        s.set("extra", "larp_audio_lock=1; LARP_X = y ;bad=1; LARP_=z; LARP_DSTORAGE_WORKERS=6");
+        s.set("extra", "larp_audio_lock=1; LARP_X = y ;bad=1; LARP_=z; AURIX_=z; aurix_ab=2; LARP_DSTORAGE_WORKERS=6");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("LARP_GAME_DIR"), Some("D:\\G"));
         assert_eq!(get("LARP_AUDIO_LOCK"), Some("1"));
         assert_eq!(get("LARP_X"), Some("y"));
+        assert_eq!(get("LARP_AB"), Some("2"));
         // The storage workers the launcher may pick give way to `extra`'s.
         assert_eq!(get("LARP_DSTORAGE_WORKERS"), Some("6"));
         assert_eq!(e.iter().filter(|(n, _)| n == "LARP_DSTORAGE_WORKERS").count(), 1);

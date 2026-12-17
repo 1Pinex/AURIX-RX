@@ -41,10 +41,13 @@ if ($Shaders) {
 } else {
     Copy-Item -Recurse (Join-Path $Base "bin\shader-replace") (Join-Path $Pasta "bin\shader-replace")
 }
-foreach ($a in "VERSION", "controls.example.ini") {
+foreach ($a in "VERSION") {
     $f = Join-Path $Base $a; if (Test-Path $f) { Copy-Item $f $Pasta }
 }
+# O exemplo de controles do AURIX (com os nomes AURIX_ das variáveis).
+Copy-Item (Join-Path $Raiz "config\controls.example.ini") $Pasta
 Copy-Item (Join-Path $Raiz "LICENSE") $Pasta
+Copy-Item (Join-Path $Raiz "NOTICE") $Pasta
 Copy-Item (Join-Path $Raiz "LEIA-ME.txt") $Pasta
 if ($Repo) { Set-Content -Path (Join-Path $Pasta "update.txt") -Value "# De onde o launcher baixa as versões novas`r`n$Repo" -Encoding utf8 }
 

@@ -220,6 +220,9 @@ pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f
     let up = s.get("upscaler");
     if up.starts_with("fsr ") {
         c += 0.03;
+    } else if up.starts_with("xess ") {
+        // XeSS's DP4a path on cards without XMX: heavier than FSR.
+        c += 0.06;
     } else if up.starts_with("dlss ") {
         // HelixSR's DLSS on a card without Tensor Cores: Quality ran at FSR Balanced's frame rate
         // on the RX 5700 XT (LumeGX's changelog); its native (DLAA) cost 300 to 400 ms a frame.
@@ -421,7 +424,7 @@ pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
     let up = s.get("upscaler");
     let upscaler = if up.starts_with("fsr ") {
         0.1
-    } else if up.starts_with("dlss ") {
+    } else if up.starts_with("xess ") || up.starts_with("dlss ") {
         0.2
     } else {
         0.0

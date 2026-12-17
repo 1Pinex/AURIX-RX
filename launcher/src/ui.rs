@@ -423,6 +423,7 @@ impl App {
         }
         // AURIX 0.4.4: the pipeline wait (only the launcher's file: nothing of the game's to write).
         s.adopt_aurix_043();
+        s.adopt_aurix_names();
         let adopt_unwritten = adopted && (paths::game_running() || !play::write_upscaler(&s, root.layer.as_ref()));
         let lang = Self::lang_of(lang_arg.as_deref().unwrap_or(s.get("ui_language")));
         let page = page_arg.filter(|&p| p < PAGES.len()).unwrap_or_else(|| PAGES.iter().position(|p| p.0 == s.get("last_tab")).unwrap_or(0));
@@ -825,6 +826,13 @@ impl App {
                     let key = format!("v_fsr_{m}");
                     v.push((format!("fsr {m}"), self.t(&key).to_owned()));
                 }
+                // Intel XeSS (any card with Shader Model 6.4), once its DLL is fetched.
+                if play::has_xess_sr(self.root.layer.as_ref()) {
+                    for m in ["native", "quality", "balanced", "performance"] {
+                        let key = format!("v_xess_{m}");
+                        v.push((format!("xess {m}"), self.t(&key).to_owned()));
+                    }
+                }
                 v.push((play::GAME_NATIVE.into(), t("v_game_native")));
                 v.push(("game taa".into(), t("v_game_taa")));
                 v
@@ -844,6 +852,9 @@ impl App {
                     ("off".to_owned(), t("v_off_f")),
                     ("fsr 2x".to_owned(), "FSR 2×".to_owned()),
                 ];
+                for n in ["2", "3", "4"] {
+                    v.push((format!("mvfg {n}x"), format!("MVFG {n}×")));
+                }
                 if self.has_nvidia {
                     v.push(("dlss 2x".into(), "DLSS 2×".into()));
                 }
@@ -1016,7 +1027,7 @@ impl App {
         };
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let done = paths::pick_ini(title, "LumeGX-config.ini", export).map(|file| {
+            let done = paths::pick_ini(title, "aurix-settings-export.ini", export).map(|file| {
                 let result = play::share(&layer, &game_dir, &file, export, lang);
                 (file, result)
             });
@@ -2002,7 +2013,7 @@ impl App {
                 None => rows.push(("st_helixsr", Dot::Warn, self.t("helixsr_missing").to_owned(), String::new(), Some(deps::Set::Helixsr))),
             }
         }
-        if play::has_xess(l) {
+        if play::has_xess(l) && play::has_xess_sr(l) {
             rows.push(("st_xess", Dot::Good, found.clone(), l.map(|l| l.bin.join("xess").display().to_string()).unwrap_or_default(), None));
         } else {
             rows.push(("st_xess", Dot::Warn, self.t("xess_missing").to_owned(), String::new(), Some(deps::Set::Xess)));

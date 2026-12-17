@@ -22,4 +22,3 @@ AURIX RX is a launcher and graphics layer tuned for AMD Radeon RX cards, built f
 
 ---
 Tried it on another Radeon card? Open an issue with your card, CPU and FPS.
-Open source (GPL-3.0), built on LumeGX-RDNA1 with parts of Vodka and VIctory Bogdy.

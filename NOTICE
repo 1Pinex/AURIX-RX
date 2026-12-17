@@ -1,0 +1,15 @@
+AURIX RX
+Copyright (C) 2026 Pinex
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE.
+
+AURIX RX is a modified work. It contains code, changed by Pinex in 2026, from
+the following GPL-3.0-or-later projects, whose copyright stays with their
+authors:
+- LumeGX-RDNA1 (github.com/gabztoo/LumeGX-RDNA1)
+- Vodka (github.com/skuza-oss)
+- Vodka NoMesh (github.com/cgz12345/vodka-legacy)
+- VIctory Bogdy (github.com/ByBogdy/victory-bogdy)

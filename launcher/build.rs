@@ -21,11 +21,6 @@ fn main() {
     };
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let base = std::fs::read_to_string(manifest.join("..").join("..").join("VERSION"))
-        .ok()
-        .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "0.0.0".to_owned());
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned());
     let nums: Vec<u32> = version.split(['.', '-']).filter_map(|p| p.parse().ok()).chain(std::iter::repeat(0)).take(4).collect();
     let icon = manifest.join("assets").join("aurix.ico");
@@ -48,7 +43,7 @@ fn main() {
          \x20     VALUE \"FileVersion\", \"{version}\"\r\n\
          \x20     VALUE \"ProductVersion\", \"{version}\"\r\n\
          \x20     VALUE \"OriginalFilename\", \"AURIX Launcher.exe\"\r\n\
-         \x20     VALUE \"LegalCopyright\", \"GPL-3.0-or-later. Based on LumeGX-RDNA1 {base}\"\r\n\
+         \x20     VALUE \"LegalCopyright\", \"AURIX RX by Pinex. GPL-3.0-or-later\"\r\n\
          \x20   END\r\n\
          \x20 END\r\n\
          \x20 BLOCK \"VarFileInfo\"\r\n\

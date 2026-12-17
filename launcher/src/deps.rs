@@ -43,7 +43,9 @@ const DLSS_FILES: [(&str, &str); 2] = [
 
 const XESS_URL: &str = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip";
 const XESS_SHA: &str = "88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990";
-const XESS_FILES: [(&str, &str); 2] = [
+const XESS_FILES: [(&str, &str); 3] = [
+    // AURIX 0.4.6: the XeSS upscaler (77 MB), loaded by the game only when XeSS is the upscaler.
+    ("libxess.dll", "251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7"),
     ("libxess_fg.dll", "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27"),
     ("libxell.dll", "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7"),
 ];
@@ -113,7 +115,7 @@ pub fn install(bin: &Path, set: Set, progress: &Progress) -> Result<Vec<String>>
         return install_helixsr(bin, &say);
     }
     let mut done = Vec::new();
-    let temp = std::env::temp_dir().join("larp-deps");
+    let temp = std::env::temp_dir().join("aurix-deps");
     std::fs::create_dir_all(&temp)?;
     match set {
         Set::Helixsr => unreachable!("installed above"),

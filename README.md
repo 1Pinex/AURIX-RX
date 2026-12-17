@@ -17,28 +17,17 @@ travar. É um projeto em andamento: novas versões saem aqui e o próprio launch
 - **Ajuste por placa:** o launcher lê a placa e a RAM e sugere a configuração que cabe nelas.
 - **Streaming elástico:** quando o jogo pede mais memória de streaming de uma vez (abrir ou fechar
   o mapa, voltar por uma rua) e a placa tem espaço, o limite cresce na hora e depois volta ao do
-  jogo. Ruas carregam inteiras e o mapa abre e fecha sem ficar esperando. Se o jogo for recusado
-  muitas vezes seguidas, ele cede a vez para as tarefas que liberam memória, em vez de girar em vão.
-- **Menos memória perdida em placas pequenas:** abaixo de 10 GB, as texturas ficam em blocos de
-  32 MB em vez de 64 MB, o que sobra menos espaço vazio na placa.
-- **Texturas mais rápidas:** a descompressão das texturas usa AVX2 no processador, de 2,5 a 3,4
-  vezes mais rápida, e volta sozinha ao caminho antigo em processador sem AVX2.
-- **Envio leve para a placa:** cópias que já chegam em ordem vão direto, e a memória de envio
-  parada volta ao sistema.
-- **Quadro preparado mais rápido:** o motor descarta de cara as buscas de descritores que não
-  podem bater e deixa vários núcleos lerem os descritores guardados ao mesmo tempo.
-- **Compilação otimizada:** o motor é compilado como um programa só (LTO completo).
+  jogo.
+- **Menos memória perdida em placas pequenas:** abaixo de 10 GB, as texturas ficam em blocos menores.
+- **Texturas mais rápidas:** descompressão com AVX2 no processador, com volta automática ao caminho
+  antigo em processador sem AVX2.
+- **Envio leve para a placa** e **quadro preparado mais rápido**.
+- **Upscalers:** FSR, Intel XeSS e DLSS (com a placa ou o runtime que cada um precisa).
+- **Geração de quadros:** FSR, MVFG (2×, 3× e 4× em qualquer placa) e Intel XeSS.
 - **Painel F9 em três toques:** só FPS, painel completo ou escondido.
+- **Menu F10 completo** nas cores do AURIX, com exportar e importar configurações.
 - **Atualizar pelo aviso:** clique no aviso de versão nova no canto e depois em **Atualizar e
   reiniciar**.
-- **Menu F10 e painel F9 nas cores do AURIX:** fundo escuro, vermelho do AURIX como destaque,
-  barra vermelha na opção escolhida e linha vermelha sob o título.
-- **Botões que trocam na hora:** com os ícones em Automático, os botões na tela mudam para
-  teclado, PlayStation ou Xbox conforme o que você usa por último, também com o controle ligado
-  depois de abrir o jogo.
-- Sombras, luz e shaders são os do código-base, sem mudança.
-
-Feito sobre o LumeGX-RDNA1 e com partes do Vodka NoMesh e do VIctory Bogdy, todos software livre GPL-3.0.
 
 ## Requisitos
 - Windows 10 ou 11, 64 bits, driver de vídeo recente
@@ -87,22 +76,6 @@ cache de shaders ficam como estão.
 | Luz de interiores | ligada (sem ray tracing os interiores ficariam escuros) |
 | Espera por pipeline | 4 ms por quadro |
 
-Na v0.4.0 (streaming em 2000 MB, texturas 2 níveis abaixo, distância 50%) a RX 5700 XT + Ryzen 7
-5700X fez **17 a 25 FPS reais na cidade** com uns 6 GB de memória de vídeo, mas com ruas carregando
-aos poucos e o mapa lento. A v0.4.1 volta o streaming ao do jogo e a distância perto da do Vodka;
-quem estava com a configuração de fábrica da 0.4.0 passa para a nova sozinho, uma vez. Quem mudou
-algum desses valores mantém os seus.
-
-A partir da v0.4.4, um objeto cujo pipeline ainda não ficou pronto espera no máximo 4 ms por
-quadro e aparece um ou dois quadros depois, em vez de segurar o quadro até o pipeline ficar pronto
-(eram as quedas curtas para 1 FPS ao entrar numa área nova). Mais threads preparam os pipelines
-ao lado do jogo em processadores de 12 threads ou mais. Quem já usava 8 ou 16 ms mantém o seu.
-
-A v0.4.5 deixa a geração de quadros com um ritmo mais estável em movimento rápido, suaviza o
-brilho do sol na lente (opção **Brilho do sol na lente**, também no F10 > Imagem), completa o
-menu F10 com as opções do launcher e traz um visual novo para o launcher, com fundo translúcido
-(desligável em Ferramentas > Este launcher).
-
 ## Ajuste automático por placa
 Na primeira abertura, e no botão **Configurações recomendadas** da página Jogo, o launcher lê a
 placa, a tela e a RAM e propõe as opções. A ideia é o jogo ocupar no máximo uns 3/4 da memória
@@ -137,73 +110,12 @@ processador e na memória de vídeo.
   para você anexar numa [issue](../../issues).
 
 ## Compilar (para quem quer mexer)
-O AURIX RX é uma versão modificada de uma camada de compatibilidade de código aberto
-(LumeGX-RDNA1, a `main` depois do PR #45, commit `e9e35c8`).
-- `launcher/`: o código do AURIX Launcher. Copie para `apps/aurix-launcher` do código-base e
-  adicione ao `members` do `Cargo.toml` da raiz. `cargo build --release -p aurix-launcher`.
-  O painel de desempenho do launcher (`launcher/src/perf.rs`: FPS medido no `logs\play.log`,
-  FPS estimado e uso de memória de vídeo com "Ajustar para caber") segue a ideia do medidor de
-  memória de vídeo do Vodka (skuza-oss, `budget.ts`), GPL-3.0-or-later.
-- `patches/larp-f9-overlay.patch`: o painel do F9 em três estados.
-- `patches/larp-bcpack-avx2.patch`: descompressão das texturas (BCPack) com AVX2, de 2,5 a 3,4
-  vezes mais rápida no processador, com volta automática ao caminho antigo em CPU sem AVX2.
-  Adaptada do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), que a trouxe do Vodka (skuza-oss),
-  ambos GPL-3.0-or-later.
-- `patches/larp-envio-leve.patch`: envio de dados para a placa mais leve. As cópias que já chegam
-  em ordem vão direto para a fila de cópia, sem reordenar, e a memória de envio que ficou parada
-  por 5 segundos é devolvida (no máximo 4 blocos sobrando). Adaptado do Vodka NoMesh
-  (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
-- `patches/larp-quadro-rapido.patch`: cada conjunto de descritores do quadro guarda um filtro dos
-  endereços que usa, e uma mudança de memória que não pode tocar nele pula o conjunto sem trancar.
-  Os descritores guardados entre quadros são lidos com trava de leitura, então vários núcleos leem
-  juntos. Adaptado do Vodka NoMesh (cgz12345/vodka-legacy v0.8.6), GPL-3.0-or-later.
-- `patches/larp-compilacao-otimizada.patch`: o perfil `release` passa a LTO completo com uma unidade
-  de código (como o perfil `vodka-perf` do Vodka NoMesh). Compila mais devagar.
-- `patches/larp-visual-aurix.patch`: o menu F10 e o painel F9 na paleta do AURIX (vermelho como
-  destaque, barra na opção escolhida, linha sob o título), na organização do Vodka.
-- `patches/larp-botoes-ao-vivo.patch`: os ícones dos botões trocam na hora pelo último aparelho
-  usado (teclado e mouse, controle PlayStation ou Xbox). Adaptado do Vodka (skuza-oss, 0.4.6),
-  GPL-3.0-or-later.
-- `patches/larp-orcamento-elastico.patch`: o orçamento de streaming do jogo cresce em passos de
-  32 MB enquanto ele é recusado e a placa tem espaço abaixo da meta, e volta ao do jogo depois de
-  300 quadros calmos ou com a placa cheia. Só com o orçamento do próprio jogo (sem
-  `--stream-budget`); `LARP_STREAM_ELASTIC=0` desliga. Depois de 16 recusas seguidas sem nada
-  liberado, cada nova recusa cede a vez da thread (larpcity #6659). Adaptado do Vodka (LarpCity PR
-  #5691), GPL-3.0-or-later.
-- `patches/larp-pouca-vram.patch`: blocos de textura de 32 MB em placas com menos de 10 GB (ou com
-  menos de 4 GB livres abaixo da meta na primeira textura); `LARP_TEXHEAP_BLOCK_MB` escolhe outro
-  tamanho. Adaptado do Vodka (#871), GPL-3.0-or-later.
-- `patches/larp-nitidez.patch`: as texturas usam os dois ajustes de detalhe que o jogo dá a cada
-  amostrador (o segundo era ignorado), como no console; `LARP_SECONDARY_BIAS=0` volta ao antigo. E
-  `LARP_ANISOTROPY=<2..16>` dá um mínimo de filtro anisotrópico aos amostradores anisotrópicos do
-  jogo (o launcher escolhe 8× em placas de 8 GB). Adaptado do Vodka (PR #1578) e do VIctory Bogdy
-  (ByBogdy/victory-bogdy v2.4.0), GPL-3.0-or-later.
-- `patches/larp-volta-rapida.patch`: mapa, menu de pausa e carregar jogo mais rápidos. Os blocos
-  zlib já descompactados ficam na RAM para o mesmo pedido (até 512 MB com 32 GB;
-  `LARP_INFLATE_CACHE_MB`). Com `LARP_ARENA_KEEP=<MB>` (desligado por padrão: com ele, partes do
-  mundo piscaram em movimento numa RX 5700 XT), a memória de streaming devolvida fica reservada
-  para o próximo pedido do mesmo tamanho.
-  Com `LARP_DSTORAGE_STEADY=<n>`, só as `n` primeiras tarefas de leitura pegam pedidos sempre; as
-  outras entram quando mais de 2×`n` pedidos esperam (o launcher põe 8 em processadores de 9 a 16
-  threads). Adaptado do Vodka (skuza-oss: warm pool do larpcity #6758 e `inflate_cache`),
-  GPL-3.0-or-later.
-- `patches/larp-marca-aurix.patch`: o nome AURIX no lugar de LARP no que aparece para quem joga:
-  título da janela, título do menu F10 e textos que citam o programa. Numa instalação, o
-  `larp.exe` compilado vai como `bin\aurix.exe` (o launcher ainda aceita o `larp.exe` da 0.4.1 e o
-  apaga depois de atualizar). O código, os créditos e a licença continuam os do LumeGX-RDNA1.
-- `patches/larp-xess-no-menu.patch`: no menu F10, a geração de quadros Intel XeSS (2x a 4x) em
-  Quadros e a versão do FSR em Upscaling, guardadas no arquivo do menu e lidas pelo launcher, que
-  mostra o mesmo que o F10.
-- `patches/larp-z-barra-vermelha.patch`: a barra de "Compilando pipelines" no vermelho do launcher.
-- `patches/larp-z-pouca-ram.patch`: em PCs com menos de 24 GB de RAM, o cache de blocos já
-  descomprimidos guarda até 128 MB (eram 192) e a fila de gravação do cache em disco até 64 MB
-  (eram 256). Em PCs de 24 GB ou mais nada muda.
-- `scripts/montar_release.ps1`: monta os zips de uma versão nova (`bin\aurix.exe`).
+- `launcher/`: o código do AURIX Launcher (Rust, egui).
+- `patches/`: as mudanças do AURIX no motor, aplicadas em ordem de nome com `git apply` sobre o
+  código-base indicado em `.github/workflows/release.yml`.
+- `scripts/montar_release.ps1`: monta os zips de uma versão nova.
 
-Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
-`cargo build --release --locked -p larp`. O build também compila os shaders de substituição em
-`target\shader-replace`; numa instalação, eles vão para `bin\shader-replace-aurix`, e o
-`target\release\larp.exe` vai como `bin\aurix.exe`.
+A compilação completa (motor, shaders e launcher) roda em **Actions > Publicar versão**.
 
 ## Licença
-GPL-3.0-or-later, como o código em que é baseado. Veja [LICENSE](LICENSE).
+GPL-3.0-or-later. Veja [LICENSE](LICENSE) e [NOTICE](NOTICE).

@@ -10,7 +10,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 336] = [
+static EN: [(&str, &str); 340] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -51,7 +51,7 @@ static EN: [(&str, &str); 336] = [
     ("draw_scale_note", "Lower: fewer far objects, less work for the processor"),
     ("exposure", "Exposure (EV)"),
     ("exposure_note", "Brighter or darker picture; double-click: back to 0"),
-    ("extra", "LARP_NAME=value; separated by ;  (docs\\environment-variables.md)"),
+    ("extra", "AURIX_NAME=value; separated by ;"),
     ("extra_title", "Environment variables"),
     ("first_person", "First-person view at the start"),
     ("first_person_note", "F7 switches while playing"),
@@ -239,7 +239,7 @@ static EN: [(&str, &str); 336] = [
     ("st_game", "Game folder"),
     ("st_helixsr", "DLSS by HelixSR, optional"),
     ("st_layer", "Game (aurix.exe)"),
-    ("st_xess", "Intel XeSS frame generation, optional"),
+    ("st_xess", "Intel XeSS upscaler and frame generation, optional"),
     ("stop", "STOP"),
     ("stop_tip", "Close the game (the launcher stays open)"),
     ("stopping", "CLOSING…"),
@@ -253,7 +253,7 @@ static EN: [(&str, &str); 336] = [
     ("t_logs", "Logs"),
     ("t_logs_note", "play.log is the last run's log, play-previous.log the one before"),
     ("t_page", "Project page"),
-    ("t_page_note", "News, versions and the source code on GitHub. AURIX RX is free software (GPL-3.0), built on LumeGX-RDNA1 with parts of Vodka NoMesh"),
+    ("t_page_note", "News, versions and the source code on GitHub. AURIX RX is free software (GPL-3.0); its license and notices are in the repository"),
     ("t_reset", "Default options"),
     ("t_reset_note", "Every option back to its default; the game folder and the language stay"),
     ("t_saves", "Saves and settings"),
@@ -339,6 +339,10 @@ static EN: [(&str, &str); 336] = [
     ("v_very_slow", "very slow"),
     ("v_windowed", "Windowed"),
     ("v_xbox", "Xbox (the game's own)"),
+    ("v_xess_balanced", "XeSS Balanced (58%)"),
+    ("v_xess_native", "XeSS native (anti-aliasing only)"),
+    ("v_xess_performance", "XeSS Performance (50%)"),
+    ("v_xess_quality", "XeSS Quality (67%)"),
     ("ver_base", "version {0}"),
     ("ver_tip", "Version and updates (Tools)"),
     ("ver_tip_new", "Click to update"),
@@ -346,10 +350,10 @@ static EN: [(&str, &str); 336] = [
     ("wait_note", "A new pipeline may show a frame late"),
     ("window", "Window mode"),
     ("window_note", "Alt+Enter switches while playing"),
-    ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
+    ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS upscaler and frame generation choices"),
 ];
 
-static PT: [(&str, &str); 336] = [
+static PT: [(&str, &str); 340] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -390,7 +394,7 @@ static PT: [(&str, &str); 336] = [
     ("draw_scale_note", "Menor: menos objetos ao longe, menos trabalho para o processador"),
     ("exposure", "Exposição (EV)"),
     ("exposure_note", "Imagem mais clara ou mais escura; clique duplo: volta a 0"),
-    ("extra", "LARP_NOME=valor; separados por ;  (docs\\environment-variables.md)"),
+    ("extra", "AURIX_NOME=valor; separados por ;"),
     ("extra_title", "Variáveis de ambiente"),
     ("first_person", "Primeira pessoa ao abrir"),
     ("first_person_note", "F7 alterna durante o jogo"),
@@ -578,7 +582,7 @@ static PT: [(&str, &str); 336] = [
     ("st_game", "Pasta do jogo"),
     ("st_helixsr", "DLSS pelo HelixSR, opcional"),
     ("st_layer", "Jogo (aurix.exe)"),
-    ("st_xess", "Geração de quadros Intel XeSS, opcional"),
+    ("st_xess", "Upscaler e geração de quadros Intel XeSS, opcional"),
     ("stop", "PARAR"),
     ("stop_tip", "Fechar o jogo (o launcher continua aberto)"),
     ("stopping", "FECHANDO…"),
@@ -592,7 +596,7 @@ static PT: [(&str, &str); 336] = [
     ("t_logs", "Logs"),
     ("t_logs_note", "play.log é o log da última sessão, play-previous.log o da anterior"),
     ("t_page", "Página do projeto"),
-    ("t_page_note", "Novidades, versões e o código-fonte no GitHub. O AURIX RX é software livre (GPL-3.0), feito sobre o LumeGX-RDNA1 com partes do Vodka NoMesh"),
+    ("t_page_note", "Novidades, versões e o código-fonte no GitHub. O AURIX RX é software livre (GPL-3.0); a licença e os avisos estão no repositório"),
     ("t_reset", "Opções padrão"),
     ("t_reset_note", "Todas as opções voltam ao padrão; a pasta do jogo e o idioma ficam"),
     ("t_saves", "Saves e ajustes"),
@@ -678,6 +682,10 @@ static PT: [(&str, &str); 336] = [
     ("v_very_slow", "muito lento"),
     ("v_windowed", "Em janela"),
     ("v_xbox", "Xbox (os do próprio jogo)"),
+    ("v_xess_balanced", "XeSS Equilibrado (58%)"),
+    ("v_xess_native", "XeSS nativo (só antialiasing)"),
+    ("v_xess_performance", "XeSS Desempenho (50%)"),
+    ("v_xess_quality", "XeSS Qualidade (67%)"),
     ("ver_base", "versão {0}"),
     ("ver_tip", "Versão e atualizações (Ferramentas)"),
     ("ver_tip_new", "Clique para atualizar"),
@@ -685,7 +693,7 @@ static PT: [(&str, &str); 336] = [
     ("wait_note", "Um pipeline novo pode aparecer um frame depois"),
     ("window", "Modo de janela"),
     ("window_note", "Alt+Enter alterna durante o jogo"),
-    ("xess_missing", "ausente: Baixar (73 MB) para as opções de geração de quadros Intel XeSS"),
+    ("xess_missing", "ausente: Baixar (73 MB) para as opções de upscaler e geração de quadros Intel XeSS"),
 ];
 
 /// The text of `key` in `lang` (the key itself where it has none, so that a missing one shows).

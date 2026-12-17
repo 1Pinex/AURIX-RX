@@ -9,9 +9,9 @@ COMO JOGAR
 
 TECLAS
 F9  - 1o toque: FPS | 2o toque: painel completo (VRAM, RAM, GPU) | 3o toque: esconde
-F10 - menu da camada (com o jogo aberto)
+F10 - menu do AURIX (com o jogo aberto)
 
 ATUALIZAR
 O launcher avisa quando sai versao nova: aperte "Atualizar". Configuracoes e saves ficam.
 
-Nenhum arquivo do jogo vem neste pacote. Licenca: GPL-3.0-or-later (arquivo LICENSE).
+Nenhum arquivo do jogo vem neste pacote. Licenca: GPL-3.0-or-later (arquivos LICENSE e NOTICE).
