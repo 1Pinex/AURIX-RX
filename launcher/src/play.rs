@@ -753,6 +753,9 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     }
     let env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
     let logs = layer.home.join("logs");
+    // AURIX 0.4.5: the run before's log kept as `play-previous.log`, so a new PLAY does not
+    // erase the one a player was asked for.
+    let _ = std::fs::rename(logs.join("play.log"), logs.join("play-previous.log"));
     let err = std::fs::File::create(logs.join("play.log"))?;
     let out = std::fs::File::create(logs.join("play-out.log"))?;
     let mut cmd = std::process::Command::new(&layer.exe);

@@ -52,7 +52,7 @@ jobs:
         run: |
           cargo test --locked -p larp-formats --lib bcpack
           cargo test --locked -p larp-game --lib prompts
-          cargo test --locked -p larp-hle --lib -- the_last_device_used inflate_cache the_workers_past_the_steady
+          cargo test --locked -p larp-hle --lib -- the_last_device_used inflate_cache the_workers_past_the_steady the_store_queue_is_smaller
           cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic refusal_streak smaller_texture_heaps aurix_tests the_kept_cap blocks_given_back_are_kept
           cargo test --locked -p larp-hle --lib -- every_start_option the_export_never_has
 

@@ -190,6 +190,9 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
   Quadros e a versão do FSR em Upscaling, guardadas no arquivo do menu e lidas pelo launcher, que
   mostra o mesmo que o F10.
 - `patches/larp-z-barra-vermelha.patch`: a barra de "Compilando pipelines" no vermelho do launcher.
+- `patches/larp-z-pouca-ram.patch`: em PCs com menos de 24 GB de RAM, o cache de blocos já
+  descomprimidos guarda até 128 MB (eram 192) e a fila de gravação do cache em disco até 64 MB
+  (eram 256). Em PCs de 24 GB ou mais nada muda.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova (`bin\aurix.exe`).
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
