@@ -10,7 +10,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 324] = [
+static EN: [(&str, &str); 328] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -157,6 +157,7 @@ static EN: [(&str, &str); 324] = [
     ("m_saves_found", "This folder has no game saves yet, and another folder beside it has some:\n\n{0}\n({1} save files, the newest from {2})\n\nCopy its saves and game settings here? The other folder is left as it is."),
     ("m_share_failed", "Not done: {0}"),
     ("m_share_no_game", "Choose the game folder first (Game tab): F10's settings are kept with the game's data."),
+    ("m_stop_stuck", "The game could not be closed. Close aurix.exe in the Task Manager (Ctrl+Shift+Esc)."),
     ("m_update_aurix", "AURIX RX v{1} is out (you have v{0}).\n\nDownload and install it now? Close the game first. Your settings, saves and shader cache are kept; the launcher opens again by itself."),
     ("m_update_failed", "The update could not be installed:\n\n{0}\n\nNothing was changed. Try again with the game closed."),
     ("mesh_batch", "Mesh draw batch"),
@@ -234,6 +235,9 @@ static EN: [(&str, &str); 324] = [
     ("st_helixsr", "DLSS by HelixSR, optional"),
     ("st_layer", "Game (aurix.exe)"),
     ("st_xess", "Intel XeSS frame generation, optional"),
+    ("stop", "STOP"),
+    ("stop_tip", "Close the game (the launcher stays open)"),
+    ("stopping", "CLOSING…"),
     ("subtitle", "Made for AMD Radeon · RDNA"),
     ("t_cache", "Shader cache"),
     ("t_cache_note", "Clear it only after an update that breaks it"),
@@ -337,7 +341,7 @@ static EN: [(&str, &str); 324] = [
     ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
 ];
 
-static PT: [(&str, &str); 324] = [
+static PT: [(&str, &str); 328] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -484,6 +488,7 @@ static PT: [(&str, &str); 324] = [
     ("m_saves_found", "Esta pasta ainda não tem saves do jogo, e outra pasta ao lado dela tem:\n\n{0}\n({1} arquivos de save, o mais novo de {2})\n\nCopiar os saves e as configurações do jogo para cá? A outra pasta fica como está."),
     ("m_share_failed", "Não deu certo: {0}"),
     ("m_share_no_game", "Escolha a pasta do jogo primeiro (aba Jogo): os ajustes do F10 ficam junto dos dados do jogo."),
+    ("m_stop_stuck", "Não deu para fechar o jogo. Feche o aurix.exe no Gerenciador de Tarefas (Ctrl+Shift+Esc)."),
     ("m_update_aurix", "Saiu o AURIX RX v{1} (você tem a v{0}).\n\nBaixar e instalar agora? Feche o jogo antes. Suas configurações, saves e o cache de shaders ficam; o launcher abre de novo sozinho."),
     ("m_update_failed", "Não deu para instalar a atualização:\n\n{0}\n\nNada foi alterado. Tente de novo com o jogo fechado."),
     ("mesh_batch", "Lote de desenho de malhas"),
@@ -561,6 +566,9 @@ static PT: [(&str, &str); 324] = [
     ("st_helixsr", "DLSS pelo HelixSR, opcional"),
     ("st_layer", "Jogo (aurix.exe)"),
     ("st_xess", "Geração de quadros Intel XeSS, opcional"),
+    ("stop", "PARAR"),
+    ("stop_tip", "Fechar o jogo (o launcher continua aberto)"),
+    ("stopping", "FECHANDO…"),
     ("subtitle", "Feito para AMD Radeon · RDNA"),
     ("t_cache", "Cache de shaders"),
     ("t_cache_note", "Limpe só depois de uma atualização que o quebre"),

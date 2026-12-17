@@ -492,6 +492,13 @@ pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
 /// AURIX 0.4.1: 9 to 16 threads keep the layer's one worker per thread again, as VODKA has it on
 /// a PC with more than 16 GB of RAM. Eight there (a Ryzen 7 5700X's 16 threads) left the map, the
 /// pause menu and a loaded save waiting longer on their burst of reads than in VODKA.
+/// AURIX 0.4.4: the workers that make the pipelines not made yet beside the game, so fewer of
+/// them are still to make when a new street asks for them: a quarter of the logical processors,
+/// 2 to 4 (two on a 4- or 8-thread CPU, whose game needs its cores; four on 16 threads).
+fn background_pipeline_workers(logical: usize) -> usize {
+    (logical / 4).clamp(2, 4)
+}
+
 fn storage_workers(logical: usize) -> Option<usize> {
     match logical {
         5..=8 => Some(4),
@@ -619,12 +626,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         _ => {}
     }
     let _ = stamp;
-    // The pipelines (`play-rx5700xt.cmd`): the menu waits for the ones earlier runs drew, and two
-    // workers make the rest beside the game (more take the cores a 4-core CPU's game needs); or
-    // the menu waits for every one of them.
+    // The pipelines (`play-rx5700xt.cmd`): the menu waits for the ones earlier runs drew, and
+    // workers make the rest beside the game; or the menu waits for every one of them.
     set(&mut e, "LARP_PIPELINE_HOLD", if s.on("pipelines_all") { "all" } else { "drawn" }.into());
-    set(&mut e, "LARP_PIPELINE_BACKGROUND_THREADS", "2".into());
     let logical = std::thread::available_parallelism().map_or(0, |n| n.get());
+    set(&mut e, "LARP_PIPELINE_BACKGROUND_THREADS", background_pipeline_workers(logical).to_string());
     if let Some(n) = storage_workers(logical) {
         set(&mut e, "LARP_DSTORAGE_WORKERS", n.to_string());
     }
@@ -1094,6 +1100,16 @@ mod tests {
         assert_eq!(steady_workers(12), Some(8));
         assert_eq!(steady_workers(8), None);
         assert_eq!(steady_workers(24), None);
+    }
+
+    #[test]
+    fn pipeline_workers_beside_the_game_by_processors() {
+        assert_eq!(background_pipeline_workers(0), 2);
+        assert_eq!(background_pipeline_workers(4), 2);
+        assert_eq!(background_pipeline_workers(8), 2);
+        assert_eq!(background_pipeline_workers(12), 3);
+        assert_eq!(background_pipeline_workers(16), 4);
+        assert_eq!(background_pipeline_workers(32), 4);
     }
 
     #[test]

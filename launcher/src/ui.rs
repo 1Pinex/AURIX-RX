@@ -305,6 +305,9 @@ pub struct App {
     /// while the launcher is open, what its F10 menu changed is taken back.
     game_was_running: bool,
     game_checked: Option<std::time::Instant>,
+    /// AURIX 0.4.4: STOP pressed, the game closing on a thread of its own: the processes that
+    /// could not be ended.
+    stopping: Option<Receiver<Vec<u32>>>,
     /// AURIX's preset adopted from the LumeGX launcher's (`extra`) and the game's file not yet
     /// written to match (the game ran): written when it ends, in place of what it holds.
     adopt_unwritten: bool,
@@ -349,6 +352,8 @@ impl App {
                 play::write_upscaler(&s, root.layer.as_ref());
             }
         }
+        // AURIX 0.4.4: the pipeline wait (only the launcher's file: nothing of the game's to write).
+        s.adopt_aurix_043();
         let adopt_unwritten = adopted && (paths::game_running() || !play::write_upscaler(&s, root.layer.as_ref()));
         let lang = Self::lang_of(lang_arg.as_deref().unwrap_or(s.get("ui_language")));
         let page = page_arg.filter(|&p| p < PAGES.len()).unwrap_or_else(|| PAGES.iter().position(|p| p.0 == s.get("last_tab")).unwrap_or(0));
@@ -362,6 +367,7 @@ impl App {
             saved: loaded,
             game_was_running: false,
             game_checked: None,
+            stopping: None,
             adopt_unwritten,
             s,
             lang,
@@ -865,6 +871,24 @@ impl App {
         }
     }
 
+    /// AURIX 0.4.4's STOP: this folder's game closed (any game when none is this folder's), on a
+    /// thread of its own: asked to close as its window's close button would, ended after 10 s.
+    fn stop_game(&mut self) {
+        let mut pids = self.root.layer.as_ref().map(|l| paths::game_processes_of(&l.exe)).unwrap_or_default();
+        if pids.is_empty() {
+            pids = paths::game_processes();
+        }
+        if pids.is_empty() {
+            self.game_checked = None;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(paths::stop_game(&pids, std::time::Duration::from_secs(10)));
+        });
+        self.stopping = Some(rx);
+    }
+
     /// NVIDIA's shader heap for `larp.exe`: asked about while it is under 1 GB (and once more
     /// after a crash with the card stopped, where it was declined). Never blocks the start:
     /// true when it asks, the start going on from either answer.
@@ -990,7 +1014,17 @@ impl App {
                 self.saved = read;
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        if let Some(rx) = &self.stopping
+            && let Ok(left) = rx.try_recv()
+        {
+            self.stopping = None;
+            // Looked at again at once: STOP goes away and F10's changes are taken back.
+            self.game_checked = None;
+            if !left.is_empty() {
+                self.say(self.t("m_stop_stuck").to_owned(), Kind::Error);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(if self.stopping.is_some() { 250 } else { 2000 }));
         if let Some(rx) = &self.hw_rx
             && let Ok(hw) = rx.try_recv()
         {
@@ -1634,6 +1668,38 @@ impl App {
                 clicked = resp.on_hover_text(self.t("play_tip")).clicked();
             });
         });
+        // AURIX 0.4.4: STOP, left of PLAY, only while the game runs: closes the game, not the
+        // launcher.
+        let mut anchor = play_rect.left();
+        if self.game_was_running || self.stopping.is_some() {
+            let busy = self.stopping.is_some();
+            let stop_label = if busy { self.t("stopping") } else { self.t("stop") };
+            let stop_w = (ui.fonts_mut(|f| f.layout_no_wrap(stop_label.to_owned(), cond(16.0), c::TEXT).size().x) + 64.0).max(140.0);
+            let stop_rect = Rect::from_min_size(pos2(play_rect.left() - 12.0 - stop_w, rect.center().y - 23.0), vec2(stop_w, 46.0));
+            anchor = stop_rect.left();
+            let resp = ui.interact(stop_rect, ui.scope_id().with("stop"), if busy { Sense::hover() } else { Sense::click() });
+            let fill = if busy {
+                c::RAISE
+            } else if resp.is_pointer_button_down_on() {
+                c::RAISE
+            } else if resp.hovered() {
+                c::RAISE_HI
+            } else {
+                c::RAISE
+            };
+            ui.painter().rect_filled(stop_rect, CornerRadius::same(8), fill);
+            ui.painter().rect_stroke(stop_rect, CornerRadius::same(8), Stroke::new(1.5, c::ACCENT), StrokeKind::Inside);
+            let tw = ui.fonts_mut(|f| f.layout_no_wrap(stop_label.to_owned(), cond(16.0), c::TEXT).size().x);
+            let left = stop_rect.center().x - (11.0 + 10.0 + tw) / 2.0;
+            let cy = stop_rect.center().y;
+            let color = if busy { c::SUBTLE } else { c::ACCENT_FG };
+            // A square, the stop sign.
+            ui.painter().rect_filled(Rect::from_min_size(pos2(left, cy - 5.5), vec2(11.0, 11.0)), CornerRadius::same(2), if busy { c::SUBTLE } else { c::ACCENT });
+            paint_text(ui, pos2(left + 21.0, cy), Align2::LEFT_CENTER, stop_label, cond(16.0), color);
+            if !busy && resp.on_hover_text(self.t("stop_tip")).clicked() {
+                self.stop_game();
+            }
+        }
         // The state, bottom left (a click on "something is missing" opens Game).
         let ok = self.ok();
         let label = if ok { self.t("ready") } else { self.t("missing") };
@@ -1651,15 +1717,15 @@ impl App {
         // "Close on play" and the Enter keycap, left of PLAY; dropped, in that order, when the
         // window is too narrow for them.
         let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::MUTED).size().x) + 16.0;
-        let key = Rect::from_min_size(pos2(play_rect.left() - 16.0 - kw, rect.center().y - 12.0), vec2(kw, 24.0));
+        let key = Rect::from_min_size(pos2(anchor - 16.0 - kw, rect.center().y - 12.0), vec2(kw, 24.0));
         let cap = self.t("close_on_play");
         let cap_w = ui.fonts_mut(|f| f.layout_no_wrap(cap.to_owned(), body(), c::TEXT).size().x);
         let toggle_w = 42.0 + 10.0 + cap_w;
         let free_left = state.right() + 24.0;
         let (show_key, tx) = if key.left() - 24.0 - toggle_w >= free_left {
             (true, key.left() - 24.0 - toggle_w)
-        } else if play_rect.left() - 20.0 - toggle_w >= free_left {
-            (false, play_rect.left() - 20.0 - toggle_w)
+        } else if anchor - 20.0 - toggle_w >= free_left {
+            (false, anchor - 20.0 - toggle_w)
         } else {
             (false, f32::NAN)
         };

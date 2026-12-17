@@ -51,7 +51,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("audio_lock", "auto"),
     ("metrics", "off"),
     ("pipelines_all", "on"),
-    ("pipeline_wait", "off"),
+    // AURIX 0.4.4: a draw whose new pipeline is not made yet waits 4 ms a frame at most and is
+    // drawn a frame or two late, in place of holding the frame (the short drops to 1 frame a second).
+    ("pipeline_wait", "4"),
     ("mesh_batch", "128"),
     ("extra", ""),
     ("close_on_play", "on"),
@@ -196,7 +198,7 @@ impl Settings {
             ("crowd_density", "65%"),
             ("traffic_density", "65%"),
         ];
-        if matches!(self.get("aurix_defaults"), "041" | "042") {
+        if matches!(self.get("aurix_defaults"), "041" | "042" | "043") {
             return false;
         }
         self.set("aurix_defaults", "041");
@@ -217,7 +219,7 @@ impl Settings {
     /// sharpening changed: the game's files are to be written to match ([`crate::play::write_world`],
     /// [`crate::play::write_upscaler`]).
     pub fn adopt_aurix_042(&mut self) -> (bool, bool) {
-        if self.get("aurix_defaults") == "042" {
+        if matches!(self.get("aurix_defaults"), "042" | "043") {
             return (false, false);
         }
         self.set("aurix_defaults", "042");
@@ -245,6 +247,21 @@ impl Settings {
             .collect();
         self.set("extra", kept.join("; "));
         (world, sharp)
+    }
+
+    /// AURIX 0.4.4's factory choice over the earlier ones, where it is still theirs (a player's own
+    /// stays), once: the file is then marked `043`. The wait for a pipeline not made yet, `off`
+    /// (the frame held until it is made, up to seconds), to 4 ms a frame. Whether it changed.
+    pub fn adopt_aurix_043(&mut self) -> bool {
+        if self.get("aurix_defaults") == "043" {
+            return false;
+        }
+        self.set("aurix_defaults", "043");
+        if self.get("pipeline_wait") != "off" {
+            return false;
+        }
+        self.set("pipeline_wait", "4");
+        true
     }
 
     /// The choices back to their defaults, but the game folder (`game_dir`) and what
@@ -308,6 +325,24 @@ mod tests {
         let mut own = Settings::parse(&old.replace("crowd_density = 65%", "crowd_density = 85%").replace("0.6", "0.8"));
         assert_eq!(own.adopt_aurix_042(), (false, false));
         assert_eq!([own.get("draw_scale"), own.get("sharpening")], ["80%", "0.8"]);
+    }
+
+    #[test]
+    fn the_pipeline_wait_moves_to_4_ms_once_and_a_players_own_stays() {
+        let mut s = Settings::parse("pipeline_wait = off\r\naurix_defaults = 042\r\n");
+        assert!(s.adopt_aurix_043());
+        assert_eq!([s.get("pipeline_wait"), s.get("aurix_defaults")], ["4", "043"]);
+        // Marked: `off` chosen again is kept, and the earlier steps are not taken over it.
+        let mut again = Settings::parse(&s.text().replace("pipeline_wait = 4", "pipeline_wait = off"));
+        assert!(!again.adopt_aurix_043());
+        assert_eq!(again.adopt_aurix_042(), (false, false));
+        assert!(!again.adopt_aurix_041());
+        assert_eq!(again.get("pipeline_wait"), "off");
+        // A player's own wait stays.
+        let mut own = Settings::parse("pipeline_wait = 16\r\n");
+        assert!(!own.adopt_aurix_043());
+        assert_eq!(own.get("pipeline_wait"), "16");
+        assert_eq!(Settings::default().get("pipeline_wait"), "4");
     }
 
     #[test]

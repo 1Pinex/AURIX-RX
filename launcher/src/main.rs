@@ -71,6 +71,7 @@ fn dry_run(root: &paths::Root) -> i32 {
     s.adopt_lumegx_preset();
     s.adopt_aurix_041();
     s.adopt_aurix_042();
+    s.adopt_aurix_043();
     let Some(layer) = &root.layer else {
         println!("larp.exe not found (bin\\aurix.exe, or larp.exe beside the launcher)");
         return 1;

@@ -259,6 +259,75 @@ pub fn game_processes_of(exe: &Path) -> Vec<u32> {
     found
 }
 
+/// The process ids of every running game process (`aurix.exe`, `larp.exe`), from any folder.
+pub fn game_processes() -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut found = Vec::new();
+    // SAFETY: a snapshot of our own, walked with a sized entry, closed at the end.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            if is_game_name(&String::from_utf16_lossy(&entry.szExeFile[..len])) {
+                found.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+    }
+    found
+}
+
+/// AURIX 0.4.4's STOP: the game `pids` asked to close as its window's close button would
+/// (the layer then ends the title), and ended outright after `wait` if still running. The ones
+/// that could not be ended.
+pub fn stop_game(pids: &[u32], wait: std::time::Duration) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND};
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the `Vec` below, alive for the whole walk.
+        let windows = unsafe { &mut *(data as *mut Vec<(HWND, u32)>) };
+        let mut pid = 0u32;
+        // SAFETY: a window the system gave us.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if IsWindowVisible(hwnd) != 0 {
+                windows.push((hwnd, pid));
+            }
+        }
+        1
+    }
+    let mut windows: Vec<(HWND, u32)> = Vec::new();
+    // SAFETY: the callback reads only the `Vec` it is given, which outlives the call.
+    unsafe {
+        EnumWindows(Some(each), &mut windows as *mut _ as LPARAM);
+        for (hwnd, pid) in &windows {
+            if pids.contains(pid) {
+                PostMessageW(*hwnd, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+            }
+        }
+    }
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let alive: Vec<u32> = game_processes().into_iter().filter(|p| pids.contains(p)).collect();
+        if alive.is_empty() {
+            return Vec::new();
+        }
+        if std::time::Instant::now() >= until {
+            return end_processes(&alive);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Ends the processes `pids` and waits (up to 5 s each) until they are gone; the ones that could
 /// not be ended.
 pub fn end_processes(pids: &[u32]) -> Vec<u32> {

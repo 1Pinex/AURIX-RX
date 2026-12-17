@@ -85,12 +85,18 @@ cache de shaders ficam como estão.
 | Pedestres e trânsito | 65% cada |
 | Geração de quadros | desligada (na RX 5700 XT ela tira FPS real) |
 | Luz de interiores | ligada (sem ray tracing os interiores ficariam escuros) |
+| Espera por pipeline | 4 ms por quadro |
 
 Na v0.4.0 (streaming em 2000 MB, texturas 2 níveis abaixo, distância 50%) a RX 5700 XT + Ryzen 7
 5700X fez **17 a 25 FPS reais na cidade** com uns 6 GB de memória de vídeo, mas com ruas carregando
 aos poucos e o mapa lento. A v0.4.1 volta o streaming ao do jogo e a distância perto da do Vodka;
 quem estava com a configuração de fábrica da 0.4.0 passa para a nova sozinho, uma vez. Quem mudou
 algum desses valores mantém os seus.
+
+A partir da v0.4.4, um objeto cujo pipeline ainda não ficou pronto espera no máximo 4 ms por
+quadro e aparece um ou dois quadros depois, em vez de segurar o quadro até o pipeline ficar pronto
+(eram as quedas curtas para 1 FPS ao entrar numa área nova). Mais threads preparam os pipelines
+ao lado do jogo em processadores de 12 threads ou mais. Quem já usava 8 ou 16 ms mantém o seu.
 
 ## Ajuste automático por placa
 Na primeira abertura, e no botão **Configurações recomendadas** da página Jogo, o launcher lê a
@@ -183,6 +189,7 @@ O AURIX RX é uma versão modificada de uma camada de compatibilidade de código
 - `patches/larp-xess-no-menu.patch`: no menu F10, a geração de quadros Intel XeSS (2x a 4x) em
   Quadros e a versão do FSR em Upscaling, guardadas no arquivo do menu e lidas pelo launcher, que
   mostra o mesmo que o F10.
+- `patches/larp-z-barra-vermelha.patch`: a barra de "Compilando pipelines" no vermelho do launcher.
 - `scripts/montar_release.ps1`: monta os zips de uma versão nova (`bin\aurix.exe`).
 
 Aplique os patches com `git apply` no código-base (LumeGX-RDNA1 `e9e35c8`) e compile com
