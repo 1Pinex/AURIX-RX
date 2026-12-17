@@ -164,6 +164,8 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
         file.push((key, s.get(key).into()));
     }
     file.push(("first_person", s.get("first_person").into()));
+    // AURIX 0.4.5: the sun's glare on the lens (F10 > Picture), the same key there.
+    file.push(("lens_flares", lens_flares(s.get("lens_flares")).into()));
     // The F10 menu keeps its own switch in the same file and applies it over LARP_MNK: the
     // launcher's choice goes there too.
     file.push(("darner_mouse", if s.get("keyboard") == "darner" { "on" } else { "off" }.into()));
@@ -327,6 +329,9 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
             (Some("2x"), Some("dlss")) => put(s, "frame_generation", "dlss 2x".to_owned()),
             _ => {}
         },
+    }
+    if let Some(v) = get(&file, "lens_flares") {
+        put(s, "lens_flares", lens_flares(v).to_owned());
     }
     match get(&menu, "fsr_version") {
         Some("3.1") => put(s, "fsr_version", "3.1".to_owned()),
@@ -518,6 +523,16 @@ fn steady_workers(logical: usize) -> Option<usize> {
 }
 
 /// AURIX 0.4.2: the ambient fill's floor and its occlusion's power for a choice of
+/// The sun's glare on the lens as the game's `settings.ini` and the launcher keep it: `off`,
+/// `soft` (half) or `on` (the title's own); F10's `0` and `1` too; anything else `soft`.
+pub fn lens_flares(v: &str) -> &'static str {
+    match v.trim() {
+        "off" | "0" => "off",
+        "on" | "1" => "on",
+        _ => "soft",
+    }
+}
+
 /// `interior_light`: `game` leaves the layer's own (0.1 and 2).
 pub fn interior_light(choice: &str) -> Option<(&'static str, &'static str)> {
     match choice {
@@ -1203,6 +1218,11 @@ mod tests {
         assert_eq!(s.get("texture_detail"), "1 level down");
         assert_eq!(s.get("perf_panel"), "small");
         assert_eq!(s.get("prompts"), "xbox");
+        assert_eq!(s.get("lens_flares"), "soft", "AURIX's default, written and read back");
+        set_ini_values(&data.join("settings.ini"), &vec![("lens_flares", "off".into())]).unwrap();
+        sync_from_game(&mut s, Some(&layer));
+        assert_eq!(s.get("lens_flares"), "off", "F10's choice taken back");
+        assert_eq!(menu_choices(&s, Some(&layer)).0.iter().find(|(k, _)| *k == "lens_flares").map(|(_, v)| v.as_str()), Some("off"));
         assert!(changed.contains(&"upscaler") && !changed.contains(&"sharpening"));
         // Intel's frame generation with no line for it in the menu's file (a file from before
         // 0.4.3): kept while the game's files say their own is off.

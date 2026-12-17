@@ -10,7 +10,7 @@ pub enum Lang {
     Pt,
 }
 
-static EN: [(&str, &str); 328] = [
+static EN: [(&str, &str); 336] = [
     ("agility_missing", "missing (required)"),
     ("all_pipes", "Make every known pipeline at the start"),
     ("all_pipes_note", "Fewer hitches; a slower start and more memory"),
@@ -89,6 +89,8 @@ static EN: [(&str, &str); 328] = [
     ("game_wrong", "no game_scarlett_master.exe"),
     ("get_it", "Get it"),
     ("get_it_tip", "Downloads it from the official source (Microsoft, AMD) and checks its signature"),
+    ("glass", "See-through background"),
+    ("glass_note", "A grey see-through window, as in AMD's own panel. Applies the next time the launcher opens"),
     ("grp_aa", "Anti-aliasing and upscaling"),
     ("grp_audio", "Audio"),
     ("grp_debug", "Diagnostics"),
@@ -97,6 +99,7 @@ static EN: [(&str, &str); 328] = [
     ("grp_files", "Logs and files"),
     ("grp_frame", "Frames and light"),
     ("grp_game", "Game"),
+    ("grp_image", "Image"),
     ("grp_input", "Input"),
     ("grp_launcher", "This launcher"),
     ("grp_memory", "Card memory"),
@@ -124,6 +127,8 @@ static EN: [(&str, &str); 328] = [
     ("keyboard_note", "Classic PC: Space jumps, Shift runs (the game's own scheme). Keys can be changed in F10 > Controls > Keys"),
     ("lang", "Language"),
     ("lang_tip", "Language of this window"),
+    ("lens_flares", "Sun glare on the lens"),
+    ("lens_flares_note", "Soft halves the glare when you look at the sun. F10 > Picture changes it while you play"),
     ("live_note", "These are written into the game's settings: F10 in the game still changes them; F9 shows the performance panel."),
     ("m_agility", "bin\\D3D12 has no D3D12Core.dll: no device can be made. Start anyway?"),
     ("m_clear", "Delete the shader cache ({0} MB)? The next start compiles every shader again (10 minutes or more)."),
@@ -311,6 +316,9 @@ static EN: [(&str, &str); 328] = [
     ("v_kb_modern", "Modern PC"),
     ("v_keys", "Keyboard keys"),
     ("v_lang_auto", "Automatic (Windows' language)"),
+    ("v_lf_off", "Off"),
+    ("v_lf_on", "Game's own"),
+    ("v_lf_soft", "Soft"),
     ("v_max", "strongest"),
     ("v_mnk", "Mouse and keyboard"),
     ("v_model_e", "Model E (default)"),
@@ -341,7 +349,7 @@ static EN: [(&str, &str); 328] = [
     ("xess_missing", "not there: Get it (73 MB) for the Intel XeSS frame generation choices"),
 ];
 
-static PT: [(&str, &str); 328] = [
+static PT: [(&str, &str); 336] = [
     ("agility_missing", "faltando (obrigatório)"),
     ("all_pipes", "Criar todos os pipelines conhecidos na abertura"),
     ("all_pipes_note", "Menos engasgos; abre mais devagar e usa mais memória"),
@@ -420,6 +428,8 @@ static PT: [(&str, &str); 328] = [
     ("game_wrong", "sem game_scarlett_master.exe"),
     ("get_it", "Baixar"),
     ("get_it_tip", "Baixa da fonte oficial (Microsoft, AMD) e confere a assinatura"),
+    ("glass", "Fundo translúcido"),
+    ("glass_note", "Janela cinza translúcida, como no painel da AMD. Vale na próxima vez que o launcher abrir"),
     ("grp_aa", "Antialiasing e upscaling"),
     ("grp_audio", "Áudio"),
     ("grp_debug", "Diagnóstico"),
@@ -428,6 +438,7 @@ static PT: [(&str, &str); 328] = [
     ("grp_files", "Logs e arquivos"),
     ("grp_frame", "Quadros e luz"),
     ("grp_game", "Jogo"),
+    ("grp_image", "Imagem"),
     ("grp_input", "Entrada"),
     ("grp_launcher", "Este launcher"),
     ("grp_memory", "Memória da placa"),
@@ -455,6 +466,8 @@ static PT: [(&str, &str); 328] = [
     ("keyboard_note", "PC clássico: Espaço pula, Shift corre (o esquema do próprio jogo). As teclas se trocam no F10 > Controles > Teclas"),
     ("lang", "Idioma"),
     ("lang_tip", "Idioma desta janela"),
+    ("lens_flares", "Brilho do sol na lente"),
+    ("lens_flares_note", "Suave reduz pela metade o brilho ao olhar para o sol. O F10 > Imagem muda durante o jogo"),
     ("live_note", "Estes vão para os ajustes do jogo: no jogo, o F10 ainda os muda; o F9 mostra o painel de desempenho."),
     ("m_agility", "bin\\D3D12 não tem o D3D12Core.dll: nenhum dispositivo pode ser criado. Abrir mesmo assim?"),
     ("m_clear", "Apagar o cache de shaders ({0} MB)? A próxima abertura compila todos os shaders de novo (10 minutos ou mais)."),
@@ -642,6 +655,9 @@ static PT: [(&str, &str); 328] = [
     ("v_kb_modern", "PC moderno"),
     ("v_keys", "Teclas do teclado"),
     ("v_lang_auto", "Automático (idioma do Windows)"),
+    ("v_lf_off", "Desligado"),
+    ("v_lf_on", "Do jogo"),
+    ("v_lf_soft", "Suave"),
     ("v_max", "máxima"),
     ("v_mnk", "Mouse e teclado"),
     ("v_model_e", "Model E (padrão)"),

@@ -39,7 +39,12 @@ fn main() -> eframe::Result<()> {
     // `--screenshot <file>`: a picture of the window for the AURIX kit's previews, taken off the
     // screen and without taking the focus (see `ui::Shot`).
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(|f| ui::Shot::new(f.into()));
+    // AURIX 0.4.5: a see-through window (the blur behind it set at its second frame) unless
+    // `glass = off`, or `--no-glass` (the start again after a card's driver refused it).
+    let no_glass = args.iter().any(|a| a == "--no-glass");
+    let transparent = shot.is_none() && !no_glass && settings::Settings::load(&root.ini()).get("glass") != "off";
     let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_transparent(transparent)
         .with_inner_size([1040.0, 720.0])
         .with_min_inner_size([820.0, 520.0])
         .with_title("AURIX RX · by Pinex")
@@ -48,15 +53,25 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
     }
     let options = eframe::NativeOptions { viewport, centered: shot.is_none(), ..Default::default() };
-    eframe::run_native(
+    let ran = eframe::run_native(
         "AURIX",
         options,
         Box::new(move |cc| {
             ui::fonts(&cc.egui_ctx);
             ui::style(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot)))
+            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot).with_glass(transparent)))
         }),
-    )
+    );
+    // A window that could not be made see-through: started again opaque (a window's event
+    // loop is made once a process).
+    if ran.is_err()
+        && transparent
+        && let Ok(exe) = std::env::current_exe()
+        && std::process::Command::new(exe).args(&args).arg("--no-glass").spawn().is_ok()
+    {
+        return Ok(());
+    }
+    ran
 }
 
 /// `--dry-run`: the files and the environment PLAY would write and the command it would start,

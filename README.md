@@ -98,6 +98,11 @@ quadro e aparece um ou dois quadros depois, em vez de segurar o quadro até o pi
 (eram as quedas curtas para 1 FPS ao entrar numa área nova). Mais threads preparam os pipelines
 ao lado do jogo em processadores de 12 threads ou mais. Quem já usava 8 ou 16 ms mantém o seu.
 
+A v0.4.5 deixa a geração de quadros com um ritmo mais estável em movimento rápido, suaviza o
+brilho do sol na lente (opção **Brilho do sol na lente**, também no F10 > Imagem), completa o
+menu F10 com as opções do launcher e traz um visual novo para o launcher, com fundo translúcido
+(desligável em Ferramentas > Este launcher).
+
 ## Ajuste automático por placa
 Na primeira abertura, e no botão **Configurações recomendadas** da página Jogo, o launcher lê a
 placa, a tela e a RAM e propõe as opções. A ideia é o jogo ocupar no máximo uns 3/4 da memória

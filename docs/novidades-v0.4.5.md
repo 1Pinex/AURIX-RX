@@ -4,6 +4,10 @@
 AURIX RX is a launcher and graphics layer tuned for AMD Radeon RX cards, built for higher frame rates, smooth frame pacing and efficient use of video memory.
 
 ## What's new in v0.4.5
+- Smoother frame generation, with steadier pacing in fast motion
+- More balanced image when looking toward bright light sources
+- More complete in-game settings menu (F10), in sync with the launcher
+- Refreshed launcher design, with a see-through background and system status at a glance
 - Lighter memory use on PCs with 16 GB of RAM
 - The launcher keeps the log of the previous session
 

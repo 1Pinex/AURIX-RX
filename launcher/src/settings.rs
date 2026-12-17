@@ -39,6 +39,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("traffic_density", "50%"),
     // AURIX 0.4.2: the light in a room with no lamp on (`play::interior_light`).
     ("interior_light", "soft"),
+    // AURIX 0.4.5: the glare of the sun on the lens at half (`soft`); F10 > Picture turns it off
+    // or back to the title's own.
+    ("lens_flares", "soft"),
     ("input", "auto"),
     ("keyboard", "classic"),
     ("darner_mouse", "off"),
@@ -48,6 +51,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("ds_triggers", "off"),
     ("first_person", "off"),
     ("perf_panel", "on"),
+    // AURIX 0.4.5: the window's see-through background (`off`: opaque).
+    ("glass", "on"),
     ("audio_lock", "auto"),
     ("metrics", "off"),
     ("pipelines_all", "on"),

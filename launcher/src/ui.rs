@@ -57,6 +57,10 @@ mod ui_colors {
     pub const WARN: Color32 = Color32::from_rgb(251, 191, 36);
     pub const WARN_SOFT: Color32 = Color32::from_rgb(45, 41, 22);
     pub const BAD: Color32 = Color32::from_rgb(248, 113, 113);
+    /// The see-through look (AURIX 0.4.5), over the blur of what is behind the window: a grey
+    /// frame and a page a step darker, as AMD's own panel (premultiplied).
+    pub const GLASS_FRAME: Color32 = Color32::from_rgba_premultiplied(25, 25, 28, 200);
+    pub const GLASS_PAGE: Color32 = Color32::from_rgba_premultiplied(15, 15, 18, 216);
 }
 use ui_colors as c;
 
@@ -215,8 +219,8 @@ fn dark_title_bar() {
                 if DwmSetWindowAttribute(hwnd, 20, (&raw const on).cast(), 4) != 0 {
                     DwmSetWindowAttribute(hwnd, 19, (&raw const on).cast(), 4);
                 }
-                // COLORREF is 0x00BBGGRR: the frame's (9, 12, 11).
-                let caption: u32 = 0x000B_0C09;
+                // COLORREF is 0x00BBGGRR: the frame's (10, 10, 12).
+                let caption: u32 = 0x000C_0A0A;
                 DwmSetWindowAttribute(hwnd, 35, (&raw const caption).cast(), 4);
             }
         }
@@ -224,6 +228,67 @@ fn dark_title_bar() {
     }
     // SAFETY: the windows of this thread, each given to `each`.
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), 0) };
+}
+
+/// The blur of what is behind the window, under its see-through background (Windows 10 and 11:
+/// the accent policy `user32` keeps for the taskbar and the Start menu, taken by name). False
+/// when it could not be set: the launcher then draws its background opaque.
+fn glass_behind() -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible};
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        kind: u32,
+        data: *mut std::ffi::c_void,
+        size: usize,
+    }
+    type Set = unsafe extern "system" fn(HWND, *mut Attribute) -> windows_sys::core::BOOL;
+    let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+    // SAFETY: a module every window's process has loaded; a terminated name.
+    let set = unsafe {
+        let module = GetModuleHandleW(user32.as_ptr());
+        if module.is_null() {
+            return false;
+        }
+        GetProcAddress(module, c"SetWindowCompositionAttribute".as_ptr().cast())
+    };
+    let Some(set) = set else { return false };
+    // SAFETY: the function's own signature (undocumented, unchanged since Windows 10 1507).
+    let set: Set = unsafe { std::mem::transmute(set) };
+    struct Found {
+        set: Set,
+        done: bool,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `found` is the `Found` below, alive for the enumeration.
+        let found = unsafe { &mut *(found as *mut Found) };
+        // SAFETY: a window of this thread; the policy outlives the call.
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 {
+                // 3: ACCENT_ENABLE_BLURBEHIND (the acrylic one, 4, lags when the window is dragged).
+                let mut policy = AccentPolicy { state: 3, flags: 0, gradient: 0, animation: 0 };
+                // 19: WCA_ACCENT_POLICY.
+                let mut a = Attribute { kind: 19, data: (&raw mut policy).cast(), size: std::mem::size_of::<AccentPolicy>() };
+                if (found.set)(hwnd, &mut a) != 0 {
+                    found.done = true;
+                }
+            }
+        }
+        1
+    }
+    let mut found = Found { set, done: false };
+    // SAFETY: the windows of this thread, each given to `each` with `found`.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), (&raw mut found) as LPARAM) };
+    found.done
 }
 
 enum Check {
@@ -286,6 +351,10 @@ pub struct App {
     saved: Settings,
     has_nvidia: bool,
     hw: Option<Hardware>,
+    /// The window was made see-through (`glass` on at the start), and the blur behind it is set:
+    /// the frame and the page are drawn see-through.
+    transparent: bool,
+    glass: bool,
     hw_rx: Option<Receiver<Hardware>>,
     page: usize,
     frames: u32,
@@ -373,6 +442,8 @@ impl App {
             lang,
             has_nvidia: system::has_nvidia(),
             hw: None,
+            transparent: false,
+            glass: false,
             hw_rx: Some(rx),
             page,
             frames: 0,
@@ -567,6 +638,9 @@ impl App {
         self.frames += 1;
         if self.frames == 2 {
             dark_title_bar();
+            if self.transparent {
+                self.glass = glass_behind();
+            }
             update::tidy(&self.root);
         }
         if self.frames != 3 {
@@ -801,6 +875,7 @@ impl App {
                 .collect(),
             "audio_lock" => vec![("auto".into(), t("v_auto")), ("on".into(), t("v_on")), ("off".into(), t("v_off"))],
             "mesh_batch" => vec![("128".into(), format!("128 ({})", t("v_default"))), ("64".into(), "64".into()), ("32".into(), "32".into())],
+            "lens_flares" => vec![("off".into(), t("v_lf_off")), ("soft".into(), t("v_lf_soft")), ("on".into(), t("v_lf_on"))],
             "interior_light" => vec![("game".into(), t("v_int_game")), ("soft".into(), t("v_int_soft")), ("bright".into(), t("v_int_bright"))],
             "pipeline_wait" => vec![("off".into(), t("v_off_f")), ("4".into(), "4 ms".into()), ("8".into(), "8 ms".into()), ("16".into(), "16 ms".into())],
             _ => Vec::new(),
@@ -1228,7 +1303,13 @@ fn paint_text(ui: &egui::Ui, pos: egui::Pos2, anchor: Align2, s: &str, font: Fon
 /// A section title: upper case, spaced, subtle, a hairline under it.
 fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     ui.add_space(if first { 2.0 } else { 26.0 });
-    ui.label(spaced(s, head_font(11.5), c::SUBTLE, 1.1));
+    ui.horizontal(|ui| {
+        // The accent's mark before each section's name.
+        let (mark, _) = ui.allocate_exact_size(vec2(3.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(mark, CornerRadius::same(2), c::ACCENT);
+        ui.add_space(5.0);
+        ui.label(spaced(s, head_font(11.5), c::MUTED, 1.1));
+    });
     ui.add_space(6.0);
     let y = ui.cursor().top();
     ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, c::LINE));
@@ -1410,7 +1491,8 @@ fn segmented(ui: &mut egui::Ui, items: &[(String, bool, bool, String)]) -> Optio
             p.rect_filled(r, CornerRadius::same(6), fill);
         }
         paint_text(ui, r.center(), Align2::CENTER_CENTER, label, f, ink);
-        if resp.on_hover_text(tip.as_str()).clicked() {
+        let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip.as_str()) };
+        if resp.clicked() {
             clicked = Some(n);
         }
     }
@@ -1428,6 +1510,23 @@ fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
         paint_text(ui, pos2(r.left() - 22.0, r.top() + 8.0), Align2::CENTER_CENTER, mark, icon(14.0), color);
     });
     ui.add_space(4.0);
+}
+
+/// A row of rounded chips (text, fill, ink), left to right; those past the row's end left out.
+fn chip_row(ui: &mut egui::Ui, chips: &[(String, Color32, Color32)]) {
+    let w = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    let mut x = row.left();
+    for (text, fill, ink) in chips {
+        let g = ui.painter().layout_no_wrap(text.clone(), small(), *ink);
+        let chip = Rect::from_min_size(pos2(x, row.top() + 1.0), vec2(g.size().x + 20.0, 24.0));
+        if chip.right() > row.right() {
+            break;
+        }
+        ui.painter().rect_filled(chip, CornerRadius::same(12), *fill);
+        ui.painter().galley(chip.center() - g.size() / 2.0, g, *ink);
+        x = chip.right() + 8.0;
+    }
 }
 
 /// A dot of a state's colour, with a soft ring around it.
@@ -1450,8 +1549,23 @@ impl App {
         let (values, labels) = self.choices(key);
         let mut cur = self.s.get(key).to_owned();
         let mut changed = false;
+        // A few short choices: one segmented control (each in view, one click), as the presets;
+        // more, or longer, a list.
+        let seg_w = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), strong(), c::TEXT).size().x + 28.0).sum::<f32>() + 6.0;
+        let seg = (2..=4).contains(&values.len()) && seg_w <= ui.available_width() * 0.52;
         card(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, enabled, |ui| {
-            changed = picker(ui, key, &values, &labels, &mut cur, 236.0);
+            if seg {
+                let on = ui.is_enabled();
+                let items: Vec<(String, bool, bool, String)> = values.iter().zip(&labels).map(|(v, l)| (l.clone(), *v == cur, on, String::new())).collect();
+                if let Some(n) = segmented(ui, &items)
+                    && values[n] != cur
+                {
+                    cur = values[n].clone();
+                    changed = true;
+                }
+            } else {
+                changed = picker(ui, key, &values, &labels, &mut cur, 236.0);
+            }
         });
         if changed || !values.contains(&cur) {
             // An unknown value (an older one, a DLSS choice on another card) is the first.
@@ -1566,7 +1680,30 @@ impl App {
         ui.label(RichText::new(self.t(key)).font(head_font(30.0)).color(c::TEXT));
         ui.add_space(2.0);
         ui.add(egui::Label::new(RichText::new(self.t(meta)).font(body()).color(c::MUTED)).wrap());
-        ui.add_space(18.0);
+        ui.add_space(12.0);
+        self.strip(ui);
+        ui.add_space(16.0);
+    }
+
+    /// The chips under a page's title: the state, the card and its memory, the RAM, the screen.
+    fn strip(&self, ui: &mut egui::Ui) {
+        let pt = matches!(self.lang, Lang::Pt);
+        let ready = self.root.layer.is_some() && self.game_state() == GameExe::Ok;
+        let mut chips = vec![(
+            if ready { if pt { "● Pronto para jogar" } else { "● Ready to play" } } else if pt { "● Falta configurar" } else { "● Setup needed" }.to_owned(),
+            if ready { Color32::from_rgb(18, 52, 34) } else { c::WARN_SOFT },
+            if ready { c::GOOD } else { c::WARN },
+        )];
+        if let Some(h) = &self.hw {
+            let gpu = h.gpu.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").trim_start_matches("Radeon ").to_owned();
+            chips.push((gpu, c::RAISE, c::TEXT));
+            chips.push((format!("{:.0} GB VRAM", h.vram_gb), c::RAISE, c::TEXT));
+            chips.push((format!("{:.0} GB RAM", h.ram_gb), c::RAISE, c::MUTED));
+            if h.screen_w > 0 {
+                chips.push((format!("{} × {} · {} Hz", h.screen_w, h.screen_h, h.hz), c::RAISE, c::MUTED));
+            }
+        }
+        chip_row(ui, &chips);
     }
 
     /// The game page's banner, as a store shows a game: a red-to-dark field with AMD-red
@@ -1969,6 +2106,8 @@ impl App {
         });
         let v = f64::from(tenths) / 10.0;
         self.s.set("exposure", if tenths == 0 { "0".to_owned() } else { format!("{v:.1}") });
+        head(ui, self.t("grp_image"), false);
+        self.picker_card(ui, "lens_flares", "lens_flares", "lens_flares_note", true);
         banner(ui, self.t("live_note"), false);
     }
 
@@ -2132,6 +2271,7 @@ impl App {
             }
         });
         head(ui, self.t("grp_launcher"), false);
+        self.toggle_card(ui, "glass", "glass", "glass_note", true);
         card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
             if button(ui, self.t("b_reset"), false, bw, 34.0).clicked() {
                 act = "reset";
@@ -2465,7 +2605,7 @@ impl App {
 impl eframe::App for App {
     /// The frame's colour where the page's rounded corner leaves the window bare.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        c::FRAME.to_normalized_gamma_f32()
+        if self.glass { [0.0; 4] } else { c::FRAME.to_normalized_gamma_f32() }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2474,10 +2614,11 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.screenshot(&ctx);
         let enter = self.keys(&ctx);
-        egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(c::FRAME)).show(ui, |ui| self.footer(ui, &ctx));
-        egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(c::FRAME)).show(ui, |ui| self.rail(ui));
-        egui::Panel::top("gap").exact_size(8.0).show_separator_line(false).frame(egui::Frame::new().fill(c::FRAME)).show(ui, |_| {});
-        let page = egui::Frame::new().fill(c::PAGE).corner_radius(CornerRadius { nw: 14, ne: 0, sw: 0, se: 0 });
+        let (frame, page_fill) = if self.glass { (c::GLASS_FRAME, c::GLASS_PAGE) } else { (c::FRAME, c::PAGE) };
+        egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.footer(ui, &ctx));
+        egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.rail(ui));
+        egui::Panel::top("gap").exact_size(8.0).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |_| {});
+        let page = egui::Frame::new().fill(page_fill).corner_radius(CornerRadius { nw: 14, ne: 0, sw: 0, se: 0 });
         egui::CentralPanel::default().frame(page).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 38, right: 34, top: 26, bottom: 22 }).show(ui, |ui| {
@@ -2534,6 +2675,12 @@ impl Shot {
 }
 
 impl App {
+    /// The window was made see-through: its background drawn so once the blur is set.
+    pub fn with_glass(mut self, transparent: bool) -> App {
+        self.transparent = transparent;
+        self
+    }
+
     pub fn with_shot(mut self, shot: Option<Shot>) -> App {
         self.shot = shot;
         self
