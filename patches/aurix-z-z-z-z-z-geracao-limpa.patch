@@ -1067,7 +1067,7 @@ index 2e10862..60c8048 100644
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
-index 795a839..9b04486 100644
+index 795a839..822063d 100644
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
 @@ -394,7 +394,10 @@ fn ours(target: Target, value: Option<f64>) {
@@ -1082,6 +1082,42 @@ index 795a839..9b04486 100644
          Target::FrameGeneration => {
              larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
          }
+@@ -1099,12 +1102,15 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+                         base
+                     }
+                 }
++                // At most half again the title's own, and half of a size where it culls none:
++                // with the raise whole (1.0 at 60%, 2.0 at 20%) walls and objects in rooms on
++                // the lower draw distances went and came back as the camera moved.
+                 "small_cull_threshold" => {
+                     if s < 1.0 {
+                         if base > 0.0 {
+-                            (base / s).min(4.0)
++                            (base / s).min(base * 1.5).min(4.0)
+                         } else {
+-                            ((1.0 - s) * 2.5).clamp(0.0, 4.0)
++                            ((1.0 - s) * 1.25).clamp(0.0, 0.5)
+                         }
+                     } else {
+                         base
+@@ -1403,7 +1409,7 @@ mod tests {
+             apply_draw_scale(block, &opts, Some(0.5));
+             assert!((get(block, lod_def.target).unwrap() - 0.5).abs() < 1e-6);
+             assert!((get(block, grass_def.target).unwrap() - 0.5).abs() < 1e-6);
+-            assert!((get(block, cull_def.target).unwrap() - 1.25).abs() < 1e-6);
++            assert!((get(block, cull_def.target).unwrap() - 0.5).abs() < 1e-6);
+             // Re-applying is idempotent and leaves o.title untouched.
+             apply_draw_scale(block, &opts, Some(0.5));
+             assert_eq!(opts[1].title, Some(1.0));
+@@ -1414,7 +1420,7 @@ mod tests {
+         opts[3].title = Some(1.0);
+         unsafe {
+             apply_draw_scale(block, &opts, Some(0.5));
+-            assert!((get(block, cull_def.target).unwrap() - 2.0).abs() < 1e-6);
++            assert!((get(block, cull_def.target).unwrap() - 1.5).abs() < 1e-6);
+             apply_draw_scale(block, &opts, Some(1.25));
+             assert!((get(block, lod_def.target).unwrap() - 1.25).abs() < 1e-6);
+             assert!((get(block, cull_def.target).unwrap() - 1.0).abs() < 1e-6);
 diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
 index dc70e94..25ae46f 100644
 --- a/crates/larp-hle/src/settings/look.rs
