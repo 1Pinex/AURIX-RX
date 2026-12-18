@@ -25,6 +25,93 @@ index 75389d1..d2956c9 100644
              Target::FrameGeneration => Some("off"),
              Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
              Target::TextureDetail => Some("full"),
+diff --git a/crates/larp-gpu/src/ambient.rs b/crates/larp-gpu/src/ambient.rs
+index b9614ea..27cc70d 100644
+--- a/crates/larp-gpu/src/ambient.rs
++++ b/crates/larp-gpu/src/ambient.rs
+@@ -498,22 +498,65 @@ pub(crate) fn room_marked(inside: bool) {
+     ROOM.store(if inside { crate::queue::presented() + 1 } else { 0 }, Relaxed);
+ }
+ 
++/// How many frames a mark of a room holds: the title draws it on most frames inside, not on
++/// every one (by a door or a window, at some angles of the camera it skipped frames), and with
++/// a hold of 3 the fill's sky light and the misses' scale went from inside to outside and back,
++/// a shift of the room's whole tone as the camera turned.
++const ROOM_HOLD: u64 = 24;
++
+ /// Whether the title marked the camera as inside a room within the last frames.
+ fn in_room() -> bool {
+     let marked = ROOM.load(Relaxed);
+-    marked != 0 && (crate::queue::presented() + 1).saturating_sub(marked) <= 3
++    marked != 0 && (crate::queue::presented() + 1).saturating_sub(marked) <= ROOM_HOLD
++}
++
++/// How far inside a room the camera is now, 0 outside to 1 inside: [`in_room`] eased over
++/// frames, one step a presented frame however many passes ask.
++fn inside_eased() -> f32 {
++    const EASE: f32 = 0.12;
++    static NOW: Mutex<(u64, f32)> = Mutex::new((u64::MAX, 0.0));
++    let frame = crate::queue::presented();
++    let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
++    if now.0 != frame {
++        now.0 = frame;
++        now.1 += ((if in_room() { 1.0 } else { 0.0 }) - now.1) * EASE;
++    }
++    now.1
+ }
+ 
+ /// How much of the sky's light the fill gives now: all of it outside, a tenth while the title
+-/// marks the camera as inside a room ([`room_marked`], within the last frames), eased over a
+-/// few frames between them.
++/// marks the camera as inside a room ([`room_marked`], within the last frames), eased over
++/// frames between them ([`inside_eased`]).
+ fn open_to_sky() -> f32 {
+     const INSIDE: f32 = 0.1;
+-    static NOW: Mutex<f32> = Mutex::new(1.0);
+-    let inside = in_room();
+-    let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+-    *now += ((if inside { INSIDE } else { 1.0 }) - *now) * 0.25;
+-    *now
++    1.0 + (INSIDE - 1.0) * inside_eased()
++}
++
++/// The misses' scale where the camera is inside a room, as a share of [`miss_scale`]
++/// (`LARP_RT_MISS_ROOM`, else this). A missed ray reflects the sky, and in a room the console
++/// reflects the room: at the outside's scale floors, walls and faces in a room took a grey,
++/// silvery sheen of the sky that came and went with the angle of the camera.
++const DEFAULT_MISS_ROOM: f32 = 0.2;
++
++fn miss_room() -> f32 {
++    static ASKED: OnceLock<f32> = OnceLock::new();
++    *ASKED.get_or_init(|| {
++        std::env::var("LARP_RT_MISS_ROOM")
++            .ok()
++            .and_then(|v| v.trim().parse::<f32>().ok())
++            .filter(|f| f.is_finite() && (0.0..=1.0).contains(f))
++            .unwrap_or(DEFAULT_MISS_ROOM)
++    })
++}
++
++/// The misses' scale for this frame: [`miss_scale`], lowered toward [`miss_room`] of it as the
++/// camera goes into a room. Not while a sweep runs, nor where the interior mask scales by pixel.
++fn miss_scale_now() -> f32 {
++    let scale = miss_scale();
++    if miss_sweeping() || interior_on() {
++        return scale;
++    }
++    scale * (1.0 + (miss_room() - 1.0) * inside_eased())
+ }
+ 
+ fn mask_wanted() -> bool {
+@@ -983,7 +1026,7 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
+         return;
+     }
+     if hash == RAY_MISS && reflections_cleared() && GIVEN_UP.get().is_none() {
+-        let scale = miss_scale();
++        let scale = miss_scale_now();
+         if scale < 1.0 {
+             scale_reflections(list, state, scale);
+         }
 diff --git a/crates/larp-gpu/src/antilag.rs b/crates/larp-gpu/src/antilag.rs
 index 300d328..9a8af48 100644
 --- a/crates/larp-gpu/src/antilag.rs
