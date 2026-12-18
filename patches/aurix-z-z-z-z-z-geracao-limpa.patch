@@ -276,7 +276,7 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 04490d3..83a15e7 100644
+index 04490d3..515c032 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -1530,6 +1530,7 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
@@ -383,6 +383,41 @@ index 04490d3..83a15e7 100644
              }
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
+@@ -15017,6 +15074,13 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
+     std::thread::Builder::new()
+         .name("larp-window".into())
+         .spawn(move || {
++            // AURIX: the window's messages carry the mouse's raw motion and the keys. At the
++            // default level the GPU's helpers, the pipeline workers and the storage workers, all
++            // above it, kept this thread waiting under load, and the motion reached the camera a
++            // frame late and in bursts: a mouse and keyboard felt slower than a pad, whose state
++            // is read when the title asks. The thread does little, so it goes first
++            // (`LARP_WINDOW_PRIORITY=<-2..2>`, default 2; 0 leaves it at normal).
++            window_priority();
+             let made = make_window(width, height);
+             let ok = made.is_ok();
+             let _ = sender.send(made.map(|h| h.0 as usize));
+@@ -15286,6 +15350,20 @@ fn switch_borderless(hwnd: HWND) {
+     }
+ }
+ 
++/// Raises this thread, the window's, as `LARP_WINDOW_PRIORITY` says (default 2, highest).
++fn window_priority() {
++    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY};
++    let level = std::env::var("LARP_WINDOW_PRIORITY")
++        .ok()
++        .and_then(|v| v.trim().parse::<i32>().ok())
++        .map_or(2, |p| p.clamp(-2, 2));
++    if level != 0 {
++        // SAFETY: this thread's own priority.
++        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(level)) };
++    }
++    tracing::info!(level, "window thread: priority for the mouse's and the keys' messages (LARP_WINDOW_PRIORITY)");
++}
++
+ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+     const CLASS: PCWSTR = w!("larp");
+     // SAFETY: registers our class once and creates a window of it.
 diff --git a/crates/larp-gpu/src/hudless.rs b/crates/larp-gpu/src/hudless.rs
 index ab3ae95..387b630 100644
 --- a/crates/larp-gpu/src/hudless.rs
