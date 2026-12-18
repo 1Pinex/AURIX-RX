@@ -1174,6 +1174,46 @@ index 39a3231..df14ddb 100644
 +        }
 +    }
 +}
+diff --git a/crates/larp-gpu/src/threadpol.rs b/crates/larp-gpu/src/threadpol.rs
+index fc6f850..231ceda 100644
+--- a/crates/larp-gpu/src/threadpol.rs
++++ b/crates/larp-gpu/src/threadpol.rs
+@@ -226,6 +226,7 @@ fn tagged(role: Role) {
+     let (base, handle) = unsafe {
+         (GetThreadPriority(own), OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, 0, id) as usize)
+     };
++    let base = title_audio_raised(role, base, own);
+     if policy().frame {
+         tracing::info!(thread = id, role = role.name(), base_priority = base, "frame threads: thread tagged");
+     }
+@@ -235,6 +236,27 @@ fn tagged(role: Role) {
+     threads.push(Entry { id, handle, base, role });
+ }
+ 
++/// AURIX: the title's audio mixer at least above normal, the level the layer's XMA decoder and the
++/// GPU's helper and submission threads run at (`LARP_TITLE_AUDIO_PRIORITY=0` leaves it as the title
++/// set it). At the title's own level it waited behind them while driving fast, when streaming and
++/// the GPU's helpers load every core, and the sound broke up. Its work is a few short commands a
++/// block, so the frame loses nothing to it. A priority above that is kept; the new level is the
++/// base the policy goes back to.
++#[cfg(windows)]
++fn title_audio_raised(role: Role, base: i32, own: windows_sys::Win32::Foundation::HANDLE) -> i32 {
++    static ON: OnceLock<bool> = OnceLock::new();
++    let on = *ON.get_or_init(|| !std::env::var("LARP_TITLE_AUDIO_PRIORITY").is_ok_and(|v| v.trim() == "0"));
++    if !on || role != Role::TitleAudio || !(-15..1).contains(&base) {
++        return base;
++    }
++    // SAFETY: the calling thread's own pseudo-handle.
++    if unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(own, 1) } == 0 {
++        return base;
++    }
++    tracing::info!(was = base, "title audio: the mixer thread runs above normal (LARP_TITLE_AUDIO_PRIORITY=0 leaves it)");
++    1
++}
++
+ /// Names the calling thread: its description (which samplers and the
+ /// debugger show) and the profiler's name for it. For threads the layer
+ /// starts that `std::thread::Builder` did not name.
 diff --git a/crates/larp-gpu/src/xefg.rs b/crates/larp-gpu/src/xefg.rs
 index 2e10862..60c8048 100644
 --- a/crates/larp-gpu/src/xefg.rs
@@ -1224,6 +1264,57 @@ index 2e10862..60c8048 100644
  }
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
+diff --git a/crates/larp-hle/src/runtime.rs b/crates/larp-hle/src/runtime.rs
+index 4d6ce34..db41f73 100644
+--- a/crates/larp-hle/src/runtime.rs
++++ b/crates/larp-hle/src/runtime.rs
+@@ -200,23 +200,34 @@ pub fn title() -> Title {
+ pub fn use_console_timers() {
+     use windows_sys::Win32::Media::timeBeginPeriod;
+     use windows_sys::Win32::System::Threading::{
+-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
++        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+         ProcessPowerThrottling, SetProcessInformation,
+     };
+-    let keep = PROCESS_POWER_THROTTLING_STATE {
+-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+-        StateMask: 0,
++    // AURIX: also out of Windows' slower execution for processes it deems in the background
++    // (`LARP_DISABLE_ECOQOS=0` keeps it), which held back the audio mixer's short waits. Both in
++    // one update; where Windows refuses that, each alone, so the timers' opt-out is never lost.
++    let speed_too = !std::env::var("LARP_DISABLE_ECOQOS").is_ok_and(|v| v.trim() == "0");
++    let set = |mask: u32| {
++        let keep = PROCESS_POWER_THROTTLING_STATE {
++            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
++            ControlMask: mask,
++            StateMask: 0,
++        };
++        // SAFETY: plain process settings; `keep` outlives the call.
++        unsafe {
++            SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32) != 0
++        }
+     };
+-    // SAFETY: plain process settings; `keep` outlives the call.
++    let timers = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
++    if !speed_too {
++        set(timers);
++    } else if !set(PROCESS_POWER_THROTTLING_EXECUTION_SPEED | timers) {
++        set(PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
++        set(timers);
++    }
++    // SAFETY: a process-wide timer request.
+     unsafe {
+-        SetProcessInformation(
+-            GetCurrentProcess(),
+-            ProcessPowerThrottling,
+-            (&raw const keep).cast(),
+-            size_of_val(&keep) as u32,
+-        );
+         timeBeginPeriod(1);
+     }
+ }
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
 index 795a839..822063d 100644
 --- a/crates/larp-hle/src/settings.rs
