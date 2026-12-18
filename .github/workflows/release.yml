@@ -1,4 +1,4 @@
-# Publica uma versão do AURIX RX: compila o larp.exe (que vai como bin\aurix.exe) e os shaders (código-base, com o
+# Publica uma versão do AURIX RX: compila o jogo (que vai como bin\aurix.exe) e os shaders (código-base, com o
 # rdna1-speed, e os patches deste repositório) e o launcher, monta os dois zips com scripts/montar_release.ps1
 # e cria a release vX.Y.Z (versão de launcher/Cargo.toml) com as notas de
 # docs/novidades-vX.Y.Z.md. Só roda quando alguém aciona (Actions > Publicar versão).
@@ -70,7 +70,7 @@ jobs:
         working-directory: base
         run: rustup show
 
-      - name: Compilar larp.exe
+      - name: Compilar o jogo (aurix.exe)
         working-directory: base
         run: cargo build --release --locked -p larp
 
@@ -87,7 +87,7 @@ jobs:
         run: |
           .\aurix\scripts\montar_release.ps1 -Repo $env:GITHUB_REPOSITORY `
             -Launcher base\target\release\aurix-launcher.exe `
-            -Larp base\target\release\larp.exe `
+            -Jogo base\target\release\larp.exe `
             -Base $env:CAMADA -Shaders base\target\shader-replace -Saida dist
           Get-ChildItem dist
 

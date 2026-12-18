@@ -53,7 +53,7 @@ index 90ec65e..8a5be4b 100644
 -            // stand-in pad's.
 -            if style == larp_game::prompts::Style::KeyCaps {
 -                larp_game::prompts::use_bound_keys(larp_hle::modules::gameinput::prompt_keys);
-+        // Key caps of the keys mouse and keyboard binds while it is on (Darner's
++        // Key caps of the keys mouse and keyboard binds while it is on (the 1:1 camera's
 +        // bindings.ini, or the built-in mouse and keyboard's controls.ini), asked when
 +        // the icon movie is drawn, after the settings have switched it; else the
 +        // stand-in pad's.
@@ -2124,7 +2124,7 @@ index 5a61449..31ab8cc 100644
 --- a/crates/larp-game/src/prompts/font.rs
 +++ b/crates/larp-game/src/prompts/font.rs
 @@ -1,3 +1,5 @@
-+//! Ported from Darner (tyr0nsur/Darner, crates/darner-game/src/prompts/font.rs, GPL-3.0-or-later).
++// SPDX-License-Identifier: GPL-3.0-or-later
 +
  //! Glyph outlines from the host's fonts, for the key caps' labels. It reads
  //! outlines through GDI and draws nothing.

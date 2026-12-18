@@ -3,7 +3,7 @@
 //! the base's, from the root's `VERSION`), compiled by the Windows SDK's `rc.exe` and linked
 //! into the executable. Without `rc.exe` the launcher is built with neither (a warning says so).
 //!
-//! Derived from LumeGX-RDNA1's `apps/larp-launcher/build.rs` (GPL-3.0-or-later).
+//! GPL-3.0-or-later: see `LICENSE` and `NOTICE`.
 
 use std::path::{Path, PathBuf};
 

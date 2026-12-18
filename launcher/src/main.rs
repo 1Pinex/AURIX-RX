@@ -94,7 +94,7 @@ fn dry_run(root: &paths::Root) -> i32 {
     let mut s = settings::Settings::load(&root.ini());
     // What the F10 menu changed, as the window takes it at its start.
     play::sync_from_game(&mut s, root.layer.as_ref());
-    s.adopt_lumegx_preset();
+    s.adopt_old_preset();
     s.adopt_aurix_041();
     s.adopt_aurix_042();
     s.adopt_aurix_043();

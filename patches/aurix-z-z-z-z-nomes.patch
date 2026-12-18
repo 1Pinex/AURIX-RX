@@ -218,9 +218,9 @@ index a1f98f7..374fa05 100644
  /// AURIX: the names the log shows, with the layer's own as AURIX's.
  pub fn aurix_names(line: &str) -> String {
 -    const NAMES: [(&str, &str); 6] =
--        [("LumeGX", "AURIX"), ("larp.exe", "aurix.exe"), ("LARP_", "AURIX_"), ("larp_", "aurix_"), ("larp:", "aurix:"), ("larp-", "aurix-")];
+-        [("Larp", "AURIX"), ("larp.exe", "aurix.exe"), ("LARP_", "AURIX_"), ("larp_", "aurix_"), ("larp:", "aurix:"), ("larp-", "aurix-")];
 +    const NAMES: [(&str, &str); 8] = [
-+        ("LumeGX", "AURIX"),
++        ("Larp", "AURIX"),
 +        ("larp.exe", "aurix.exe"),
 +        ("LARP_", "AURIX_"),
 +        ("larp_", "aurix_"),

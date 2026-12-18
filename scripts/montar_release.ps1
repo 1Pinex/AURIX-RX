@@ -3,7 +3,7 @@
 #   AURIX-RX-update.zip     só o que muda (o launcher baixa este para se atualizar)
 #
 # Uso:
-#   .\scripts\montar_release.ps1 -Repo usuario/AURIX-RX -Launcher <AURIX Launcher.exe> -Larp <larp.exe> -Base <pasta da release da camada>
+#   .\scripts\montar_release.ps1 -Repo usuario/AURIX-RX -Launcher <AURIX Launcher.exe> -Jogo <programa do jogo> -Base <pasta da release da camada>
 #
 # -Base é uma pasta da release oficial da camada (a que tem bin\shader-replace, as DLLs do
 # Visual C++, VERSION e LICENSE). Nada do jogo entra nos zips, nem launcher.ini, saves ou cache
@@ -11,9 +11,9 @@
 param(
     [string]$Repo = "",
     [Parameter(Mandatory)] [string]$Launcher,
-    [Parameter(Mandatory)] [string]$Larp,
+    [Parameter(Mandatory)] [string]$Jogo,
     [Parameter(Mandatory)] [string]$Base,
-    # Os shaders de substituição compilados com este larp.exe (target\shader-replace do build):
+    # Os shaders de substituição compilados com este programa do jogo (target\shader-replace do build):
     # vão para bin\shader-replace-aurix, que o launcher prefere. Sem ele, os da camada.
     [string]$Shaders = "",
     [string]$Saida = (Join-Path $PSScriptRoot "..\dist")
@@ -30,8 +30,8 @@ $Pasta = New-Item -ItemType Directory -Force (Join-Path $Tmp "AURIX-RX")
 New-Item -ItemType Directory -Force (Join-Path $Pasta "bin") | Out-Null
 
 Copy-Item $Launcher (Join-Path $Pasta "AURIX Launcher.exe")
-# O larp.exe da camada vai com o nome do AURIX (janela, barra de tarefas e Gerenciador de Tarefas).
-Copy-Item $Larp (Join-Path $Pasta "bin\aurix.exe")
+# O programa do jogo vai com o nome do AURIX (janela, barra de tarefas e Gerenciador de Tarefas).
+Copy-Item $Jogo (Join-Path $Pasta "bin\aurix.exe")
 foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
     $f = Join-Path $Base "bin\$d"; if (Test-Path $f) { Copy-Item $f (Join-Path $Pasta "bin") }
 }

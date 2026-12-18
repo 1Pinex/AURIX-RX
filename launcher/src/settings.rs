@@ -130,7 +130,7 @@ impl Settings {
             keyboard |= key == "keyboard";
             s.set(key, value.trim());
         }
-        // A file from before the keyboard's scheme was chosen: Darner's where its switch was on.
+        // A file from before the keyboard's scheme was chosen: the 1:1 camera's where its switch was on.
         if !keyboard && !text.trim().is_empty() {
             s.set("keyboard", if s.on("darner_mouse") { "darner" } else { "classic" });
         }
@@ -173,7 +173,7 @@ impl Settings {
     /// choice, `game native`, with that piece taken out of `extra` (the others stay). Whether it
     /// changed anything. Only the native mode: another mode under that variable was the title's
     /// own at that mode's size, which AURIX has no choice for.
-    pub fn adopt_lumegx_preset(&mut self) -> bool {
+    pub fn adopt_old_preset(&mut self) -> bool {
         if !matches!(self.get("upscaler"), "fsr native" | "dlss native") {
             return false;
         }
@@ -402,26 +402,26 @@ mod tests {
     }
 
     #[test]
-    fn the_lumegx_launchers_preset_becomes_game_native() {
+    fn the_old_launchers_preset_becomes_game_native() {
         let mut s = Settings::default();
         s.set("upscaler", "fsr native");
         s.set("extra", "LARP_UPSCALER=dlss");
-        assert!(s.adopt_lumegx_preset());
+        assert!(s.adopt_old_preset());
         assert_eq!(s.get("upscaler"), "game native");
         assert_eq!(s.get("extra"), "");
         // The other variables stay; a second time changes nothing.
         s.set("upscaler", "fsr native");
         s.set("extra", "LARP_X=1; larp_upscaler = DLSS ;LARP_Y=2");
-        assert!(s.adopt_lumegx_preset());
+        assert!(s.adopt_old_preset());
         assert_eq!(s.get("extra"), "LARP_X=1; LARP_Y=2");
-        assert!(!s.adopt_lumegx_preset());
+        assert!(!s.adopt_old_preset());
         // Another mode, or no such variable: left as it is.
         s.set("upscaler", "fsr quality");
         s.set("extra", "LARP_UPSCALER=dlss");
-        assert!(!s.adopt_lumegx_preset());
+        assert!(!s.adopt_old_preset());
         s.set("upscaler", "fsr native");
         s.set("extra", "LARP_UPSCALER=fsr");
-        assert!(!s.adopt_lumegx_preset());
+        assert!(!s.adopt_old_preset());
         assert_eq!(s.get("upscaler"), "fsr native");
     }
 
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_file_changed_by_another_program_is_read_back_and_its_own_is_not() {
-        let dir = std::env::temp_dir().join(format!("larp-settings-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aurix-settings-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("launcher.ini");
         let mut saved = Settings::default();

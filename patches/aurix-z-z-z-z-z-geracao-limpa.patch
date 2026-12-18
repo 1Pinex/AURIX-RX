@@ -1,0 +1,637 @@
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 607bc8b..184af2e 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -1570,8 +1570,12 @@ pub(crate) fn present(
+     // here whether or not this frame is generated: a copy of an earlier
+     // frame's composite is never taken for a later one's.
+     let hudless = crate::hudless::presented(&shown.texture);
+-    if crate::xefg::presents() {
+-        // Intel's swap chain generates (`crate::xefg`): one generator at a time.
++    let xefg = crate::xefg::presents();
++    crate::hudless::xefg_presenting(xefg);
++    if xefg {
++        // Intel's swap chain generates (`crate::xefg`): one generator at a time. AURIX: it is given the copy
++        // without the interface, when there is one, when the frame is tagged.
++        crate::hudless::keep_for_xefg(hudless);
+         return false;
+     }
+     let target = wanted();
+@@ -1788,10 +1792,17 @@ pub(crate) fn present(
+                         failure = context.generate(list, &frame).err();
+                     }
+                     Of::Mvfg(context) => {
++                        // AURIX: the scene is generated from the picture without the interface, and the
++                        // interface is put back unmoved over each frame: it is never dragged along with the
++                        // scene (the streaks behind the map, the prompts and the subtitles in motion).
++                        let bare = hudless
++                            .as_ref()
++                            .filter(|_| crate::mvfg::hudless_wanted())
++                            .filter(|bare| crate::mvfg::interface_fits(&pictures.kept, bare));
+                         let frame = crate::mvfg::Frame {
+                             depth: &inputs.copies.depth,
+                             vectors: &inputs.copies.vectors,
+-                            picture: &pictures.kept,
++                            picture: bare.unwrap_or(&pictures.kept),
+                             outputs: &pictures.generated,
+                             size,
+                             format,
+@@ -1801,8 +1812,27 @@ pub(crate) fn present(
+                             planes: inputs.planes,
+                             depth_inverted: inputs.depth_inverted,
+                             reset,
++                            interface_free: bare.is_some(),
+                         };
+                         failure = context.generate(list, &frame, &mut mvfg_retired).err();
++                        if let (None, Some(bare)) = (&failure, bare) {
++                            failure = crate::mvfg::interface(
++                                list,
++                                &pictures.kept,
++                                bare,
++                                &pictures.generated,
++                                size,
++                                format,
++                            )
++                            .err();
++                            static SAID: AtomicBool = AtomicBool::new(false);
++                            if !SAID.swap(true, Relaxed) {
++                                tracing::info!(
++                                    "frame generation: the scene is generated without the interface, which is \
++                                     put back unmoved"
++                                );
++                            }
++                        }
+                     }
+                 }
+                 let to_show: Vec<_> = pictures
+diff --git a/crates/larp-gpu/src/dxgi.rs b/crates/larp-gpu/src/dxgi.rs
+index 52bd17f..f448954 100644
+--- a/crates/larp-gpu/src/dxgi.rs
++++ b/crates/larp-gpu/src/dxgi.rs
+@@ -138,7 +138,7 @@ extern "system" fn adapter_description(_: This, out: *mut AdapterDescription) ->
+         return E_INVALIDARG;
+     }
+     let mut name = [0; 128];
+-    for (slot, unit) in name.iter_mut().zip("larp console GPU".encode_utf16()) {
++    for (slot, unit) in name.iter_mut().zip("AURIX console GPU".encode_utf16()) {
+         *slot = unit;
+     }
+     // shortcut: memory sizes are the title's split (GPU-optimal, standard),
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 04490d3..1b67694 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -14008,9 +14008,25 @@ impl Host {
+             // one. Copied whole, that is the title's picture; else it is the back buffer once the first plane is
+             // drawn on it scaled, below: Intel's swap chain takes no HUD-less picture of another size than its back
+             // buffer (play77, RX 5700 XT: a 1920x1080 picture under a 3840x2160 interface, "hudless and backbuffer
+-            // resource resolutions must match", every frame paused). As Clancy's port (ka1qux/clancy-larp 3f8aeffe).
++            // resource resolutions must match", every frame paused).
+             if whole {
+-                crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]);
++                // AURIX: the title's own picture holds the interface it drew over it; the copy made before that
++                // draw, when there is one of the back buffer's size, does not (`crate::hudless`).
++                match crate::hudless::take_for_xefg([width, height]) {
++                    Some(bare) => {
++                        if !crate::xefg::tag(list, &bare, D3D12_RESOURCE_STATE_COPY_DEST, [width, height]) {
++                            // Refused: the title's own picture from the next frame on.
++                            crate::hudless::xefg_refused();
++                        }
++                        // Kept until the list has run.
++                        crate::hudless::keep_alive(bare);
++                    }
++                    None => {
++                        crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]);
++                    }
++                }
++            } else {
++                crate::hudless::keep_for_xefg(None);
+             }
+             // The picture: the first plane, then the others over it. With
+             // planes drawn, a saved frame is read from the picture.
+diff --git a/crates/larp-gpu/src/hudless.rs b/crates/larp-gpu/src/hudless.rs
+index ab3ae95..387b630 100644
+--- a/crates/larp-gpu/src/hudless.rs
++++ b/crates/larp-gpu/src/hudless.rs
+@@ -55,7 +55,59 @@ pub(crate) fn wanted() -> bool {
+             tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off");
+         }
+     }
+-    !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0
++    !OFF.load(Ordering::Relaxed) && (crate::dlssfg::generated_each() != 0 || XEFG_ON.load(Ordering::Relaxed))
++}
++
++/// AURIX: whether Intel's swap chain generated at the last present (read on every draw, so no lock).
++static XEFG_ON: AtomicBool = AtomicBool::new(false);
++
++/// AURIX: the copy without the interface of the frame being presented, kept for Intel's swap chain when it
++/// generates ([`crate::xefg`]): it is given that picture as the one without the interface, so the interface the
++/// title draws over its own picture is not carried along with the scene.
++static FOR_XEFG: Mutex<Option<ID3D12Resource>> = Mutex::new(None);
++
++/// AURIX: keeps `texture` ([`presented`]'s copy) for this present's tagging by Intel's swap chain.
++pub(crate) fn keep_for_xefg(texture: Option<ID3D12Resource>) {
++    *lock(&FOR_XEFG) = texture;
++}
++
++/// AURIX: notes at each present whether Intel's swap chain generates, for [`wanted`].
++pub(crate) fn xefg_presenting(on: bool) {
++    XEFG_ON.store(on, Ordering::Relaxed);
++}
++
++/// AURIX: Intel's swap chain refused a copy: it is given the title's own picture for the rest of the run.
++static XEFG_REFUSED: AtomicBool = AtomicBool::new(false);
++
++/// AURIX: no more copies for Intel's swap chain (it refused one).
++pub(crate) fn xefg_refused() {
++    if !XEFG_REFUSED.swap(true, Ordering::Relaxed) {
++        tracing::warn!("XeSS frame generation: the picture without the interface was refused; the whole picture is given");
++    }
++}
++
++/// AURIX: the last copies given to Intel's swap chain, held a few presents longer than the lists that name them.
++static GIVEN_XEFG: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
++
++/// AURIX: holds `texture`, named by a list not yet run, past that list (the last eight given are held).
++pub(crate) fn keep_alive(texture: ID3D12Resource) {
++    let mut given = lock(&GIVEN_XEFG);
++    if given.len() >= 8 {
++        given.remove(0);
++    }
++    given.push(texture);
++}
++
++/// AURIX: the copy kept by [`keep_for_xefg`] for this present, if it is of `size` (Intel's swap chain takes no
++/// picture of another size than its back buffer); taken, so it is never given for a later frame.
++pub(crate) fn take_for_xefg(size: [u32; 2]) -> Option<ID3D12Resource> {
++    let texture = lock(&FOR_XEFG).take()?;
++    if XEFG_REFUSED.load(Ordering::Relaxed) {
++        return None;
++    }
++    // SAFETY: a live texture.
++    let desc = unsafe { texture.GetDesc() };
++    ([desc.Width as u32, desc.Height] == size).then_some(texture)
+ }
+ 
+ /// The host textures of the last presents (their addresses): the textures
+diff --git a/crates/larp-gpu/src/mvfg.hlsl b/crates/larp-gpu/src/mvfg.hlsl
+index 4c237f2..9a31a41 100644
+--- a/crates/larp-gpu/src/mvfg.hlsl
++++ b/crates/larp-gpu/src/mvfg.hlsl
+@@ -38,6 +38,7 @@ cbuffer Constants : register(b0)
+ #define F_NOCORE 64u
+ #define F_NOBOTH 128u
+ #define F_MVFLIP 256u  // the title's vectors point the other way
++#define F_NOPICK 512u  // AURIX: blend two disagreeing samples instead of taking the better one
+ #define F_NOFRINGE 0x80000000u
+ 
+ Texture2D<float4> frameA : register(t0);
+@@ -383,12 +384,14 @@ bool near_edge(bool inA_, int2 q, float zP)
+     }
+     const float dA0 = rzA(int2(float2(p) / scA));
+     bool visB = visB0;
++    float errB = 1.0; // AURIX: how far B's own motion where its sample lands is from the guess, against its limit
+     if (visB)
+     {
+         const int2 rb = clamp(int2(qB / sc), int2(0, 0), int2(rsz) - 1);
+         const float zB = meters(rzB(rb)), zP = meters(v.z);
+         const float err = length(mB(rb) - v.xy);
+-        visB = abs(zB - zP) <= max(0.1, 0.08 * zP) && err <= max(3.0, 0.35 * length(v.xy));
++        errB = err / max(3.0, 0.35 * length(v.xy));
++        visB = abs(zB - zP) <= max(0.1, 0.08 * zP) && errB <= 1.0;
+     }
+     // the character's outline as a hairline in the sky on both sides on camera turns: one sample lands right beside
+     // the character in its frame and carries the soft edge; the other frame has a clean sample: use that one alone
+@@ -415,6 +418,27 @@ bool near_edge(bool inA_, int2 q, float zP)
+     }
+     const float wA = shA / (shA + shB);
+     float4 o = cA * wA + cB * (1.0 - wA);
++    // AURIX: two samples that both pass but clearly disagree are two different things (the edge of the car against
++    // the road it uncovers, a leg against the grass behind it): a blend of them is the double, half-transparent copy
++    // that follows everything in motion. Past a small difference the better-matching sample is taken alone: the one
++    // whose own motion agrees with the guess, or, when both agree about as well, the one nearer in time.
++    if (visA && visB && (flags & F_NOPICK) == 0u)
++    {
++        const float3 dp3 = abs(cA.rgb - cB.rgb);
++        const float dp = max(dp3.r, max(dp3.g, dp3.b)); // 8-bit steps, HDR's PQ encoded alike (enc)
++        const float kp = saturate((dp - 20.0) / 28.0);
++        if (kp > 0.0)
++        {
++            const float errA = length(mA_land - v.xy) / max(4.0, 0.6 * length(v.xy));
++            float pickA = t < 0.5 ? 1.0 : 0.0;
++            if (errA + 0.25 < errB)
++                pickA = 1.0;
++            else if (errB + 0.25 < errA)
++                pickA = 0.0;
++            const float wP = lerp(wA, pickA, kp);
++            o = cA * wP + cB * (1.0 - wP);
++        }
++    }
+     const float4 a0 = fetch(frameA, p), b0 = fetch(frameB, p);
+     const float3 dd = abs(a0.rgb - b0.rgb);
+     const float du = max(dd.r, max(dd.g, dd.b));
+diff --git a/crates/larp-gpu/src/mvfg.rs b/crates/larp-gpu/src/mvfg.rs
+index 1c90db1..9fa7f9b 100644
+--- a/crates/larp-gpu/src/mvfg.rs
++++ b/crates/larp-gpu/src/mvfg.rs
+@@ -55,7 +55,6 @@ const SCATTER: usize = 3;
+ const DOWN: usize = 4;
+ const UP: usize = 5;
+ const RESOLVE: usize = 6;
+-#[allow(dead_code)]
+ const INTERFACE: usize = 7;
+ const PASSES: usize = 8;
+ 
+@@ -65,7 +64,7 @@ const F_HDR: u32 = 2;
+ const F_SHOW_B: u32 = 4;
+ 
+ /// The rules turned off for comparing, as the shader's flag bits: `LARP_MVFG_OFF`, names separated by commas
+-/// (nogap, noedge, noshade, nocore, noboth, nofringe), and `mvflip` for vectors that point the other way.
++/// (nogap, noedge, noshade, nocore, noboth, nofringe, nopick), and `mvflip` for vectors that point the other way.
+ fn switches() -> u32 {
+     static FLAGS: OnceLock<u32> = OnceLock::new();
+     *FLAGS.get_or_init(|| {
+@@ -79,6 +78,7 @@ fn switches() -> u32 {
+                 "nocore" => 64,
+                 "noboth" => 128,
+                 "mvflip" => 256,
++                "nopick" => 512,
+                 "nofringe" => 0x8000_0000,
+                 _ => 0,
+             };
+@@ -129,6 +129,9 @@ pub(crate) struct Frame<'a> {
+     pub planes: [f32; 2],
+     pub depth_inverted: bool,
+     pub reset: bool,
++    /// AURIX: `picture` is the title's picture without its interface ([`crate::hudless`]); the interface is put
++    /// back over the generated frames afterwards ([`interface`]), so it is never carried along with the scene.
++    pub interface_free: bool,
+ }
+ 
+ /// The root signature, the pipelines and the heap, made once for the run.
+@@ -261,6 +264,8 @@ struct History {
+     vectors_size: [u32; 2],
+     depth_inverted: bool,
+     vectors_scale: [f32; 2],
++    /// Whether the picture before was one without the interface: a frame of the other kind starts over.
++    interface_free: bool,
+     valid: bool,
+ }
+ 
+@@ -406,6 +411,7 @@ impl Context {
+                 vectors_size: [0, 0],
+                 depth_inverted: false,
+                 vectors_scale: [0.0, 0.0],
++                interface_free: false,
+                 valid: false,
+             }),
+             memory,
+@@ -456,7 +462,8 @@ impl Context {
+             return Err("no copies of the frame before".to_owned());
+         };
+         let show_b = !history.valid || f.reset || history.render != f.render
+-            || history.vectors_size != f.vectors_size || history.depth_inverted != f.depth_inverted;
++            || history.vectors_size != f.vectors_size || history.depth_inverted != f.depth_inverted
++            || history.interface_free != f.interface_free;
+         let mut flags = switches();
+         if f.depth_inverted {
+             flags |= F_DEPTH_INVERTED;
+@@ -609,15 +616,28 @@ impl Context {
+         history.vectors_size = f.vectors_size;
+         history.depth_inverted = f.depth_inverted;
+         history.vectors_scale = b_scale;
++        history.interface_free = f.interface_free;
+         history.valid = true;
+         Ok(())
+     }
+ }
+ 
+-#[allow(dead_code)]
+-/// Whether [`interface`] can run: its shader compiled (the first call compiles it).
+-pub(crate) fn interface_ready() -> bool {
+-    crate::host::host().is_some_and(|host| shared(&host.device).is_ok())
++/// AURIX: whether frames are generated from the picture without the interface when there is one: yes, unless
++/// `LARP_MVFG_OFF` names `nohudless`.
++pub(crate) fn hudless_wanted() -> bool {
++    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *WANTED.get_or_init(|| {
++        !std::env::var("LARP_MVFG_OFF")
++            .is_ok_and(|off| off.split([',', ' ', ';']).any(|word| word.trim().eq_ignore_ascii_case("nohudless")))
++    })
++}
++
++/// AURIX: whether `hudless` can stand in for `picture` in a generation and [`interface`] can put the interface back
++/// over its frames: the same size and the same data format.
++pub(crate) fn interface_fits(picture: &ID3D12Resource, hudless: &ID3D12Resource) -> bool {
++    // SAFETY: live resources.
++    let (a, b) = unsafe { (picture.GetDesc(), hudless.GetDesc()) };
++    (a.Width, a.Height) == (b.Width, b.Height) && read_format(a.Format) == read_format(b.Format)
+ }
+ 
+ /// Records on `list` the title's interface put back over `outputs`, frames generated from its pictures without it:
+@@ -625,7 +645,6 @@ pub(crate) fn interface_ready() -> bool {
+ /// `picture`'s, unmoved, so the interface does not move with the scene. `picture` and `hudless` of `size` and
+ /// `format`, in the state of a shader's read outside the pixel stage; the outputs in that of unordered access; each
+ /// left as it was. Err: what failed.
+-#[allow(dead_code)]
+ pub(crate) fn interface(
+     list: &ID3D12GraphicsCommandList,
+     picture: &ID3D12Resource,
+diff --git a/crates/larp-gpu/src/xefg.rs b/crates/larp-gpu/src/xefg.rs
+index 2e10862..60c8048 100644
+--- a/crates/larp-gpu/src/xefg.rs
++++ b/crates/larp-gpu/src/xefg.rs
+@@ -418,10 +418,11 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
+ /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
+ /// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
+ /// Without inputs (no dispatch of the layer's upscaler this frame) generation pauses.
+-pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hudless_state: D3D12_RESOURCE_STATES, size: [u32; 2]) {
++/// AURIX: false when Intel's swap chain refused the tagging (and the frame is presented as it is).
++pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hudless_state: D3D12_RESOURCE_STATES, size: [u32; 2]) -> bool {
+     let mut running = held();
+-    let Some(r) = running.as_mut() else { return };
+-    let Some(api) = api() else { return };
++    let Some(r) = running.as_mut() else { return true };
++    let Some(api) = api() else { return true };
+     let id = r.id;
+     sleep(api, r);
+     // SAFETY: a live XeLL context; markers of the frame's id.
+@@ -434,7 +435,7 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
+     let Some(input) = crate::dlssfg::take_for_xefg() else {
+         r.meter.untagged += 1;
+         set_enabled(api, r, false);
+-        return;
++        return true;
+     };
+     let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
+         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
+@@ -445,7 +446,7 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
+             tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
+         }
+         set_enabled(api, r, false);
+-        return;
++        return true;
+     }
+     let tag = |kind: u32, res: &ID3D12Resource, size: [u32; 2], state: D3D12_RESOURCE_STATES| ResourceData {
+         kind,
+@@ -487,10 +488,11 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
+             tracing::warn!(code, "XeSS frame generation: a frame could not be tagged; presented as it is (said once)");
+         }
+         set_enabled(api, r, false);
+-        return;
++        return false;
+     }
+     r.tagged = true;
+     set_enabled(api, r, true);
++    true
+ }
+ 
+ /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
+diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
+index dc70e94..25ae46f 100644
+--- a/crates/larp-hle/src/settings/look.rs
++++ b/crates/larp-hle/src/settings/look.rs
+@@ -871,7 +871,7 @@ fn view(s: &State) -> View {
+             let at = super::extra::current(s, i);
+             let mut notes = vec![t("look.console.next").to_owned()];
+             if super::extra::fixed(i) {
+-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
++                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&larp_core::logging::aurix_names(o.first.unwrap_or(""))]));
+             }
+             (
+                 t(&format!("look.start.{}.label", o.key)).to_owned(),
+diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
+index 144bb14..5263d7d 100644
+--- a/crates/larp-hle/src/settings/menu.rs
++++ b/crates/larp-hle/src/settings/menu.rs
+@@ -294,6 +294,15 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
+     let mut list: Vec<usize> = (0..s.opts.len())
+         .filter(|&i| s.opts[i].def.page == target)
+         .collect();
++    // AURIX: the start options the launcher also chooses, each after the option it belongs with (as the new look
++    // shows them), so the classic panel offers the same generators as the launcher.
++    if page == TAB_PICTURE {
++        for (after, key) in CLASSIC_STARTS {
++            let Some(i) = super::extra::start(key) else { continue };
++            let at = list.iter().position(|&o| o < s.opts.len() && s.opts[o].def.key == *after).map_or(list.len(), |at| at + 1);
++            list.insert(at, START_ROWS + i);
++        }
++    }
+     // The first page ends with the menu's style (the way to the new look) and
+     // the export and import of the settings.
+     if page == TAB_PICTURE {
+@@ -308,9 +317,19 @@ const STYLE_ROW: usize = usize::MAX;
+ const EXPORT_ROW: usize = usize::MAX - 1;
+ const IMPORT_ROW: usize = usize::MAX - 2;
+ 
++/// AURIX: the start options in the classic panel ([`super::extra::STARTS`]), as rows from this on, each after
++/// the option named with it.
++const START_ROWS: usize = usize::MAX - 64;
++const CLASSIC_STARTS: &[(&str, &str)] = &[("frame_generator", "xess_fg"), ("upscaler_sharpening", "fsr_version")];
++
++/// AURIX: the start option a row of the classic panel is, if it is one.
++fn start_row(o: usize) -> Option<usize> {
++    (START_ROWS..IMPORT_ROW).contains(&o).then(|| o - START_ROWS).filter(|&i| i < super::extra::STARTS.len())
++}
++
+ /// Whether a row of a page is one of these and no option.
+ fn special(o: usize) -> bool {
+-    o >= IMPORT_ROW
++    o >= START_ROWS
+ }
+ 
+ /// Where `pick` stands in an option's picks: the default first.
+@@ -615,6 +634,18 @@ fn act_on(s: &mut State, act: u32) {
+         s.menu.note = Some(share::start_import(s));
+         return;
+     }
++    // AURIX: a start option: each confirm takes its next value, for the next start.
++    if let Some(i) = start_row(o).filter(|_| act & CONFIRM != 0) {
++        let start = &super::extra::STARTS[i];
++        if super::extra::fixed(i) {
++            s.menu.note = Some(larp_core::i18n::format("look.start.fixed_by", &[&larp_core::logging::aurix_names(start.first.unwrap_or(""))]));
++        } else {
++            let to = (super::extra::current(s, i) + 1) % start.values.len();
++            super::extra::set(s, i, to);
++            s.menu.note = Some(larp_core::i18n::text("look.console.next").to_owned());
++        }
++        return;
++    }
+     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
+         let n = s.opts[o].def.choices.len() + 1;
+         if act & (UP | LEFT) != 0 {
+@@ -1291,6 +1322,25 @@ fn show_classic(s: &State) {
+             continue;
+         };
+         let selected = top + slot == at;
++        if let Some(i) = start_row(o) {
++            let start = &super::extra::STARTS[i];
++            let tone = if selected { Tone::Heading } else { Tone::Text };
++            let value = super::extra::name(start.values[super::extra::current(s, i)].1);
++            let fixed = super::extra::fixed(i);
++            rows.push(row(
++                if selected { Band::Selected } else { Band::Plain },
++                vec![
++                    span(LABEL_AT, larp_core::i18n::text(&format!("look.start.{}.label", start.key)), tone),
++                    span(VALUE_AT, value, if fixed { Tone::Fixed } else { Tone::Value }),
++                    span(
++                        WHEN_AT,
++                        larp_core::i18n::text(if fixed { "menu.when.env" } else { "menu.when.start" }),
++                        if fixed { Tone::Fixed } else { Tone::Later },
++                    ),
++                ],
++            ));
++            continue;
++        }
+         if special(o) {
+             let tone = if selected { Tone::Heading } else { Tone::Text };
+             let (label, value, when) = match o {
+@@ -1353,6 +1403,10 @@ fn show_classic(s: &State) {
+     let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
+     let mut about = match (selected, special_row) {
+         (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
++        (None, Some(o)) if start_row(o).is_some() => {
++            let key = super::extra::STARTS[start_row(o).unwrap_or(0)].key;
++            wrap(larp_core::i18n::text(&format!("look.start.{key}.about")), (COLUMNS - 2) as usize)
++        }
+         (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+         (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
+         (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
+@@ -1565,3 +1619,20 @@ mod dialog_cap_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod aurix_classic_tests {
++    /// AURIX: every start option the classic panel shows is one there is, and its rows stay apart from the others.
++    #[test]
++    fn the_classic_panel_shows_start_options_there_are() {
++        for (_, key) in super::CLASSIC_STARTS {
++            let i = super::super::extra::start(key).expect("a start option");
++            let row = super::START_ROWS + i;
++            assert!(super::special(row));
++            assert_eq!(super::start_row(row), Some(i));
++        }
++        assert_eq!(super::start_row(super::STYLE_ROW), None);
++        assert_eq!(super::start_row(super::IMPORT_ROW), None);
++        assert_eq!(super::start_row(0), None);
++    }
++}
+diff --git a/locales/de.json b/locales/de.json
+index f8e5408..eead157 100644
+--- a/locales/de.json
++++ b/locales/de.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "Maus und Tastatur (Kamera 1:1)",
+     "setting.frame_generation.about": "Zwischenbilder pro Titelframe: eins bis drei (2x bis 4x; FSR erzeugt eins). Benötigt DLSS oder FSR.",
+     "setting.frame_generation.label": "Frame-Generierung",
+-    "setting.frame_generator.about": "Erzeuger für Zwischenbilder: NVIDIA DLSS oder AMD FSR. Beide funktionieren mit jedem Upscaler.",
++    "setting.frame_generator.about": "Erzeuger für Zwischenbilder: NVIDIA DLSS (NVIDIA-Karten), AMD FSR (2x) oder MVFG von AURIX, das auf jeder Karte bis 4x läuft. Intel XeSS steht in der Zeile darunter und gilt ab dem nächsten Start.",
+     "setting.frame_generator.label": "Frame-Generator",
+     "setting.frame_rate.about": "Angestrebte Bilder pro Sekunde: setzt das Frame-Intervall und den kleinsten Spielzeitschritt.",
+     "setting.frame_rate.label": "FPS-Limit",
+diff --git a/locales/en.json b/locales/en.json
+index 68a3521..a3783c8 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -368,7 +368,7 @@
+     "setting.darner_mouse.label": "Mouse and keyboard (1:1 camera)",
+     "setting.frame_generation.about": "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.",
+     "setting.frame_generation.label": "Frame generation",
+-    "setting.frame_generator.about": "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, or AMD FSR's. Either works with either upscaler.",
++    "setting.frame_generator.about": "What generates the pictures between the game's frames: NVIDIA DLSS (NVIDIA cards), AMD FSR (2x) or AURIX's MVFG, which runs on any card up to 4x. Intel XeSS is on the line below and applies from the next start.",
+     "setting.frame_generator.label": "Frame generator",
+     "setting.frame_rate.about": "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.",
+     "setting.frame_rate.label": "Frame-rate cap",
+diff --git a/locales/es.json b/locales/es.json
+index b354175..e62eac4 100644
+--- a/locales/es.json
++++ b/locales/es.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "Ratón y teclado (cámara 1:1)",
+     "setting.frame_generation.about": "Imágenes generadas entre los fotogramas del juego: una, dos o tres por cada uno (2x a 4x; FSR genera una). Necesita escalado DLSS o FSR.",
+     "setting.frame_generation.label": "Generación de fotogramas",
+-    "setting.frame_generator.about": "Qué genera las imágenes entre fotogramas: la generación de NVIDIA DLSS o la de AMD FSR. Cualquiera funciona con cualquier escalador.",
++    "setting.frame_generator.about": "Qué genera las imágenes entre fotogramas: NVIDIA DLSS (tarjetas NVIDIA), AMD FSR (2x) o MVFG de AURIX, que funciona en cualquier tarjeta hasta 4x. Intel XeSS está en la línea de abajo y vale desde el próximo inicio.",
+     "setting.frame_generator.label": "Generador de fotogramas",
+     "setting.frame_rate.about": "Fotogramas por segundo que busca el juego: el intervalo que pide y el paso mínimo de su reloj.",
+     "setting.frame_rate.label": "Límite de fotogramas",
+diff --git a/locales/fr.json b/locales/fr.json
+index dc6d493..f91ce7f 100644
+--- a/locales/fr.json
++++ b/locales/fr.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "Souris et clavier (caméra 1:1)",
+     "setting.frame_generation.about": "Images générées entre chaque image du titre : 1 à 3 (2x à 4x ; FSR en génère 1). Nécessite DLSS ou FSR.",
+     "setting.frame_generation.label": "Génération d'images",
+-    "setting.frame_generator.about": "Générateur d'images intermédiaires : NVIDIA DLSS ou AMD FSR. Compatible avec les deux upscalers.",
++    "setting.frame_generator.about": "Générateur d'images intermédiaires : NVIDIA DLSS (cartes NVIDIA), AMD FSR (2x) ou MVFG d'AURIX, qui tourne sur toute carte jusqu'à 4x. Intel XeSS est sur la ligne en dessous et s'applique au prochain démarrage.",
+     "setting.frame_generator.label": "Générateur d'images",
+     "setting.frame_rate.about": "Images par seconde visées : définit l'intervalle d'image et le pas minimal de l'horloge du jeu.",
+     "setting.frame_rate.label": "Limite d'IPS",
+diff --git a/locales/pl.json b/locales/pl.json
+index fa0b4be..55404a4 100644
+--- a/locales/pl.json
++++ b/locales/pl.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "Mysz i klawiatura (kamera 1:1)",
+     "setting.frame_generation.about": "Dodatkowe klatki generowane między klatkami gry: 1 do 3 (2x do 4x; FSR robi 1). Wymaga DLSS lub FSR.",
+     "setting.frame_generation.label": "Generowanie klatek",
+-    "setting.frame_generator.about": "Generator klatek pośrednich: NVIDIA DLSS lub AMD FSR. Działa z każdym upscalerem.",
++    "setting.frame_generator.about": "Generator klatek pośrednich: NVIDIA DLSS (karty NVIDIA), AMD FSR (2x) lub MVFG od AURIX, działający na każdej karcie do 4x. Intel XeSS jest w wierszu poniżej i działa od następnego uruchomienia.",
+     "setting.frame_generator.label": "Generator klatek",
+     "setting.frame_rate.about": "Docelowa liczba klatek na sekundę: ustawia interwał klatki i minimalny krok zegara gry.",
+     "setting.frame_rate.label": "Limit klatek",
+diff --git a/locales/pt-BR.json b/locales/pt-BR.json
+index 785aff6..42074c5 100644
+--- a/locales/pt-BR.json
++++ b/locales/pt-BR.json
+@@ -364,7 +364,7 @@
+     "setting.exposure.label": "Exposição (EV)",
+     "setting.frame_generation.about": "Quadros gerados entre os quadros do jogo: um, dois ou três para cada quadro (2x a 4x; o FSR cria um). Requer upscaling DLSS ou FSR.",
+     "setting.frame_generation.label": "Geração de quadros",
+-    "setting.frame_generator.about": "O que gera os quadros entre os quadros do jogo: geração de quadros NVIDIA DLSS ou AMD FSR. Ambas funcionam com qualquer upscaler.",
++    "setting.frame_generator.about": "O que gera os quadros entre os do jogo: NVIDIA DLSS (placas NVIDIA), AMD FSR (2x) ou MVFG do AURIX, que roda em qualquer placa até 4x. O Intel XeSS fica na linha logo abaixo e vale no próximo início.",
+     "setting.first_person.about": "A visão dos olhos do personagem, a pé e dirigindo (o jogo tem essa vista, mas nenhum controle a alcança). F7 também alterna. Somente na build 1.0.2.1.",
+     "setting.first_person.label": "Visão em primeira pessoa",
+     "setting.darner_mouse.about": "O mouse gira a câmera 1:1 e as teclas vêm do bindings.ini. Clique na janela para capturar o mouse; F6 o solta; [ e ] mudam a sensibilidade. Desativado: o mouse move o analógico direito, como antes.",
+diff --git a/locales/tr.json b/locales/tr.json
+index cc6b5b1..4dafb5a 100644
+--- a/locales/tr.json
++++ b/locales/tr.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "Fare ve klavye (1:1 kamera)",
+     "setting.frame_generation.about": "Oyun kareleri arasına eklenen kare sayısı: 1 ila 3 (2x–4x; FSR 1 kare üretir). DLSS veya FSR gerekir.",
+     "setting.frame_generation.label": "Kare üretimi",
+-    "setting.frame_generator.about": "Ara kare üreteci: NVIDIA DLSS veya AMD FSR. Her iki ölçekleyiciyle de çalışır.",
++    "setting.frame_generator.about": "Ara kare üreteci: NVIDIA DLSS (NVIDIA kartlar), AMD FSR (2x) veya her kartta 4x'e kadar çalışan AURIX MVFG. Intel XeSS hemen alttaki satırdadır ve sonraki başlatmada geçerli olur.",
+     "setting.frame_generator.label": "Kare üreteci",
+     "setting.frame_rate.about": "Oyunun hedeflediği saniyedeki kare sayısı: kare aralığını ve saat adımını belirler.",
+     "setting.frame_rate.label": "FPS sınırı",
+diff --git a/locales/zh-CN.json b/locales/zh-CN.json
+index 5e757b6..6881248 100644
+--- a/locales/zh-CN.json
++++ b/locales/zh-CN.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "鼠标和键盘（镜头 1:1）",
+     "setting.frame_generation.about": "在游戏帧之间生成 1 到 3 帧（2x 到 4x，FSR 固定生成 1 帧）。需开启 DLSS 或 FSR 超分。",
+     "setting.frame_generation.label": "帧生成",
+-    "setting.frame_generator.about": "选择生成中间帧的技术：NVIDIA DLSS 帧生成或 AMD FSR。两者可与任意超分搭配。",
++    "setting.frame_generator.about": "选择生成中间帧的技术：NVIDIA DLSS（NVIDIA 显卡）、AMD FSR（2x）或 AURIX 的 MVFG（任意显卡，最高 4x）。Intel XeSS 在下一行，下次启动时生效。",
+     "setting.frame_generator.label": "帧生成器",
+     "setting.frame_rate.about": "游戏目标每秒帧数：决定请求的帧间隔与游戏时钟最小步长。",
+     "setting.frame_rate.label": "帧率上限",
+diff --git a/locales/zh-TW.json b/locales/zh-TW.json
+index a563ed5..77e7d8b 100644
+--- a/locales/zh-TW.json
++++ b/locales/zh-TW.json
+@@ -242,7 +242,7 @@
+     "setting.darner_mouse.label": "滑鼠和鍵盤（鏡頭 1:1）",
+     "setting.frame_generation.about": "在遊戲幀之間生成 1 到 3 幀（2x 到 4x，FSR 固定生成 1 幀）。需開啟 DLSS 或 FSR 超分。",
+     "setting.frame_generation.label": "幀生成",
+-    "setting.frame_generator.about": "選擇生成中間幀的技術：NVIDIA DLSS 幀生成或 AMD FSR。兩者可與任意超分搭配。",
++    "setting.frame_generator.about": "選擇生成中間幀的技術：NVIDIA DLSS（NVIDIA 顯示卡）、AMD FSR（2x）或 AURIX 的 MVFG（任意顯示卡，最高 4x）。Intel XeSS 在下一行，下次啟動時生效。",
+     "setting.frame_generator.label": "幀生成器",
+     "setting.frame_rate.about": "遊戲目標每秒幀數：決定請求的幀間隔與遊戲時鐘最小步長。",
+     "setting.frame_rate.label": "幀率上限",

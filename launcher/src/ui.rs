@@ -499,7 +499,7 @@ impl App {
         // AURIX's preset as the base launcher ran it, made AURIX's own choice; the game's file
         // written to match at once (or when the game that runs ends), so that its `fsr` is not
         // taken back as an F10 choice.
-        let adopted = s.adopt_lumegx_preset();
+        let adopted = s.adopt_old_preset();
         // AURIX 0.4.1: 0.4.0's factory world and streaming, unchanged, become 0.4.1's, the game's
         // files written to match at once; not while the game runs (its files are its own then).
         if !paths::game_running() && s.adopt_aurix_041() {
@@ -1011,7 +1011,7 @@ impl App {
                 ("classic".into(), t("v_kb_classic")),
                 ("modern".into(), t("v_kb_modern")),
                 ("custom".into(), t("v_kb_custom")),
-                ("darner".into(), t("v_kb_darner")),
+                ("darner".into(), t("v_kb_one_to_one")),
             ],
             "mouse_sens" => ["0.5", "0.75", "1.0", "1.25", "1.5", "2.0"]
                 .iter()

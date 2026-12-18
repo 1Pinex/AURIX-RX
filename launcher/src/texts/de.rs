@@ -380,7 +380,7 @@ pub static T: &[(&str, &str)] = &[
     ("v_int_soft", "Weich"),
     ("v_kb_classic", "PC klassisch"),
     ("v_kb_custom", "Eigene (deine Tasten)"),
-    ("v_kb_darner", "1:1-Kamera (bindings.ini)"),
+    ("v_kb_one_to_one", "1:1-Kamera (bindings.ini)"),
     ("v_kb_modern", "PC modern"),
     ("v_keys", "Tastaturtasten"),
     ("v_lang_auto", "Automatisch (Windows-Sprache)"),

@@ -380,7 +380,7 @@ pub static T: &[(&str, &str)] = &[
     ("v_int_soft", "柔和"),
     ("v_kb_classic", "经典 PC"),
     ("v_kb_custom", "自定义（你的按键）"),
-    ("v_kb_darner", "1:1 镜头 (bindings.ini)"),
+    ("v_kb_one_to_one", "1:1 镜头 (bindings.ini)"),
     ("v_kb_modern", "现代 PC"),
     ("v_keys", "键盘按键"),
     ("v_lang_auto", "自动（Windows 语言）"),

@@ -234,7 +234,7 @@ const CONTROL_OPTIONS: &[&str] = &[
 /// The keyboard's scheme chosen (`keyboard`), as the built-in keyboard takes it: its profile in
 /// `controls.ini` ([`controls_ini`]). Classic or Modern PC where the file has another: every key
 /// line taken out (the layer puts the profile's in), the options kept, the file before kept as
-/// `controls.before-<profile>.ini` when it had keys. Custom: the profile's line alone. Darner's
+/// `controls.before-<profile>.ini` when it had keys. Custom: the profile's line alone. The 1:1 camera's
 /// scheme leaves the file as it is. Whether the file was written.
 pub fn apply_keyboard(s: &Settings, layer: &Layer) -> std::io::Result<bool> {
     let profile = match s.get("keyboard") {
@@ -385,7 +385,7 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
     if let Some(v) = get(&file, "first_person").filter(|v| matches!(*v, "on" | "off")) {
         put(s, "first_person", v.to_owned());
     }
-    // The keyboard's scheme: Darner's where its switch is on, else the built-in keyboard's
+    // The keyboard's scheme: the 1:1 camera's where its switch is on, else the built-in keyboard's
     // profile in its file (F10 > Controls > Keys changes it).
     match get(&file, "darner_mouse") {
         Some("on") => put(s, "keyboard", "darner".to_owned()),
@@ -491,11 +491,11 @@ pub fn write_world(s: &Settings, layer: Option<&Layer>) -> bool {
 }
 
 /// The upscaler's lines of the game's `settings.ini` as `s` chooses them, written now (not at
-/// PLAY). For AURIX's adoption of the base launcher's preset ([`Settings::adopt_lumegx_preset`]):
+/// PLAY). For AURIX's adoption of the base launcher's preset ([`Settings::adopt_old_preset`]):
 /// that launcher left `upscaler = fsr` there, which [`sync_from_game`] would take back as a
 /// choice made in F10. Whether the file was written (no layer, no title or no file: not).
 ///
-/// [`Settings::adopt_lumegx_preset`]: crate::settings::Settings::adopt_lumegx_preset
+/// [`Settings::adopt_old_preset`]: crate::settings::Settings::adopt_old_preset
 pub fn write_upscaler(s: &Settings, layer: Option<&Layer>) -> bool {
     let Some(layer) = layer else { return false };
     let Some(id) = crate::paths::title_id(s.get("game_dir")) else { return false };
@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lumegx_launchers_file_is_written_over_at_the_adoption() {
+    fn the_old_launchers_file_is_written_over_at_the_adoption() {
         let d = scratch("adopt");
         let id = "7952987A";
         let game = d.join("game");
@@ -1083,14 +1083,14 @@ mod tests {
         s.set("upscaler", "fsr native");
         s.set("extra", "LARP_UPSCALER=dlss");
         sync_from_game(&mut s, Some(&layer));
-        assert!(s.adopt_lumegx_preset());
+        assert!(s.adopt_old_preset());
         assert!(write_upscaler(&s, Some(&layer)));
         let text = std::fs::read_to_string(data.join("settings.ini")).unwrap();
         assert!(text.contains("upscaler = dlss") && text.contains("upscaler_mode = native") && text.contains("language = pt-BR"));
         // The next start (no `extra` left to adopt) keeps AURIX's choice.
         let mut again = s.clone();
         sync_from_game(&mut again, Some(&layer));
-        assert!(!again.adopt_lumegx_preset());
+        assert!(!again.adopt_old_preset());
         assert_eq!(again.get("upscaler"), GAME_NATIVE);
         // No title: nothing written.
         s.set("game_dir", d.join("nowhere").display().to_string());
@@ -1302,7 +1302,7 @@ mod tests {
         // The storage workers the launcher may pick give way to `extra`'s.
         assert_eq!(get("LARP_DSTORAGE_WORKERS"), Some("6"));
         assert_eq!(e.iter().filter(|(n, _)| n == "LARP_DSTORAGE_WORKERS").count(), 1);
-        // Darner's mouse and keyboard is off by default: the built-in one (Classic PC) is the keyboard.
+        // The 1:1 camera's mouse and keyboard is off by default: the built-in one (Classic PC) is the keyboard.
         assert_eq!(get("LARP_MNK"), Some("0"));
         assert_eq!(e.iter().filter(|(n, _)| n.eq_ignore_ascii_case("LARP_AUDIO_LOCK")).count(), 1);
         assert!(get("BAD").is_none() && get("LARP_").is_none());
@@ -1389,7 +1389,7 @@ mod tests {
         assert!(path.parent().unwrap().join("controls.before-classic.ini").is_file());
         // Already Classic: nothing written.
         assert!(!apply_keyboard(&s, &layer).unwrap());
-        // Darner's: the file is left alone, and its switch goes on.
+        // The 1:1 camera's: the file is left alone, and its switch goes on.
         s.set("keyboard", "darner");
         assert!(!apply_keyboard(&s, &layer).unwrap());
         let (file, _) = menu_choices(&s, Some(&layer));
@@ -1401,7 +1401,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_launcher_file_keeps_darners_scheme() {
+    fn an_older_launcher_file_keeps_the_one_to_one_scheme() {
         assert_eq!(Settings::parse("darner_mouse = on\r\n").get("keyboard"), "darner");
         assert_eq!(Settings::parse("darner_mouse = off\r\n").get("keyboard"), "classic");
         assert_eq!(Settings::parse("darner_mouse = on\r\nkeyboard = modern\r\n").get("keyboard"), "modern");

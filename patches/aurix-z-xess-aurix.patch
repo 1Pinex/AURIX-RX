@@ -59,7 +59,7 @@ index e6f5cb1..a1f98f7 100644
 +/// AURIX: the names the log shows, with the layer's own as AURIX's.
 +pub fn aurix_names(line: &str) -> String {
 +    const NAMES: [(&str, &str); 6] =
-+        [("LumeGX", "AURIX"), ("larp.exe", "aurix.exe"), ("LARP_", "AURIX_"), ("larp_", "aurix_"), ("larp:", "aurix:"), ("larp-", "aurix-")];
++        [("Larp", "AURIX"), ("larp.exe", "aurix.exe"), ("LARP_", "AURIX_"), ("larp_", "aurix_"), ("larp:", "aurix:"), ("larp-", "aurix-")];
 +    let mut out = line.to_owned();
 +    for (old, new) in NAMES {
 +        if out.contains(old) {
@@ -106,7 +106,7 @@ index e6f5cb1..a1f98f7 100644
 +    #[test]
 +    fn the_log_shows_aurix_names() {
 +        assert_eq!(
-+            aurix_names("INFO larp_gpu::dlss: set LARP_XESS_PATH beside larp.exe (LumeGX)"),
++            aurix_names("INFO larp_gpu::dlss: set LARP_XESS_PATH beside larp.exe (Larp)"),
 +            "INFO aurix_gpu::dlss: set AURIX_XESS_PATH beside aurix.exe (AURIX)"
 +        );
 +        assert_eq!(aurix_names("frame: 16.6 ms"), "frame: 16.6 ms");

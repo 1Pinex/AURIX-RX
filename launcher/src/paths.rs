@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn the_game_folder_states() {
-        let dir = std::env::temp_dir().join(format!("larp-launcher-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aurix-launcher-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let d = dir.to_string_lossy().to_string();
         assert_eq!(game_exe(""), GameExe::Missing);

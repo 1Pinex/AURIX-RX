@@ -380,7 +380,7 @@ pub static T: &[(&str, &str)] = &[
     ("v_int_soft", "控えめ"),
     ("v_kb_classic", "クラシック PC"),
     ("v_kb_custom", "カスタム（自分のキー）"),
-    ("v_kb_darner", "1:1 カメラ (bindings.ini)"),
+    ("v_kb_one_to_one", "1:1 カメラ (bindings.ini)"),
     ("v_kb_modern", "モダン PC"),
     ("v_keys", "キーボードのキー"),
     ("v_lang_auto", "自動（Windows の言語）"),
