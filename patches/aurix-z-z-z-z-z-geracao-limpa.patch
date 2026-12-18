@@ -1265,28 +1265,28 @@ index 2e10862..60c8048 100644
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
-index 42028c7..3f6cca0 100644
+index 42028c7..8eda6eb 100644
 --- a/crates/larp-hle/src/modules/audio.rs
 +++ b/crates/larp-hle/src/modules/audio.rs
-@@ -362,7 +362,16 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
- /// `len` bytes of title memory at a device address, if one heap block holds
+@@ -363,6 +363,17 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
  /// them all.
  fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
--    let heap = lock(&HEAP);
-+    heap_bytes_in(&lock(&HEAP), apu, len)
+     let heap = lock(&HEAP);
++    heap_bytes_in(&heap, apu, len)
 +}
 +
 +/// As [`heap_bytes`], or nothing when the heap's lock is taken: for the title's
 +/// mixer thread, which must not wait.
 +fn heap_bytes_now<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
-+    heap_bytes_in(&HEAP.try_lock().ok()?, apu, len)
++    let heap = HEAP.try_lock().ok()?;
++    heap_bytes_in(&heap, apu, len)
 +}
 +
 +fn heap_bytes_in<'a>(heap: &Heap, apu: u32, len: usize) -> Option<&'a mut [u8]> {
      let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
      let offset = (apu - start) as usize;
      heap_range_fits(heap.blocks[&host].size, offset, len)
-@@ -884,6 +893,26 @@ impl Xma {
+@@ -884,6 +895,26 @@ impl Xma {
          context.set_field(9, 0, 5, read);
          if blocks > 0 {
              context.set_field(1, 31, 1, 1);
@@ -1313,7 +1313,7 @@ index 42028c7..3f6cca0 100644
          }
          taken.blocks += blocks as usize;
          taken.takes += 1;
-@@ -911,7 +940,11 @@ impl Xma {
+@@ -911,7 +942,11 @@ impl Xma {
          busy.extend(0..self.slots.len() as u32);
          let mut active = 0;
          let mut first = true;
@@ -1326,7 +1326,7 @@ index 42028c7..3f6cca0 100644
              busy.retain(|&index| {
                  let Some(context) = self.context(index) else {
                      return false;
-@@ -939,9 +972,26 @@ impl Xma {
+@@ -939,9 +974,26 @@ impl Xma {
  fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
      let mut decoding = DecoderContext::new(context, ring);
      let size = decoding.field(0, 22, 5);
@@ -1354,7 +1354,7 @@ index 42028c7..3f6cca0 100644
      // Preserve complete-block publication and the bounded empty-step guard
      // for skipped frames, input boundaries and malformed looping streams.
      for _ in 0..8 {
-@@ -949,7 +999,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -949,7 +1001,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
              break;
          }
      }
@@ -1363,7 +1363,7 @@ index 42028c7..3f6cca0 100644
          return false;
      }
      // Keep our out-of-range ring-offset fix. Only the decoder moves this
-@@ -963,6 +1013,37 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -963,6 +1015,37 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
      let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
          return false;
      };
@@ -1401,7 +1401,7 @@ index 42028c7..3f6cca0 100644
      // A run that only prepares the shaders is not heard.
      let silent = larp_gpu::pipeline::prepare_only();
      for pair in out.as_chunks_mut::<2>().0 {
-@@ -971,9 +1052,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -971,9 +1054,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
          voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
          pair.copy_from_slice(&sample.to_le_bytes());
      }
