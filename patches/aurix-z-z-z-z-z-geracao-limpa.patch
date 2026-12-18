@@ -78,10 +78,54 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 04490d3..1b67694 100644
+index 04490d3..2b84b19 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -14008,9 +14008,25 @@ impl Host {
+@@ -2658,6 +2658,43 @@ pub(crate) fn compile(
+     Ok(bytes.to_vec())
+ }
+ 
++/// AURIX, for the tests: what the compiler says of a program of ours that does not compile, none of one that does.
++#[cfg(test)]
++pub(crate) fn compile_errors(source: &str, entry: &str, target: &str) -> Option<String> {
++    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
++    use windows::Win32::Graphics::Direct3D::ID3DBlob;
++    let entry = std::ffi::CString::new(entry).ok()?;
++    let target = std::ffi::CString::new(target).ok()?;
++    let mut code: Option<ID3DBlob> = None;
++    let mut errors: Option<ID3DBlob> = None;
++    // SAFETY: the source and names live through the call; out pointers ours.
++    let compiled = unsafe {
++        D3DCompile(
++            source.as_ptr().cast(),
++            source.len(),
++            windows::core::s!("aurix"),
++            None,
++            None,
++            windows::core::PCSTR(entry.as_ptr().cast()),
++            windows::core::PCSTR(target.as_ptr().cast()),
++            0,
++            0,
++            &mut code,
++            Some(&mut errors),
++        )
++    };
++    let text = errors.map(|e| {
++        // SAFETY: the blob's own bytes.
++        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize()) })
++            .into_owned()
++    });
++    match compiled {
++        Err(e) => Some(text.unwrap_or_else(|| e.to_string())),
++        Ok(()) if code.is_none() => Some("no code".into()),
++        Ok(()) => None,
++    }
++}
++
+ impl PlanePass {
+     /// The root signature and pipeline for a twin of 16-bit steps (`steps`)
+     /// or of floats and the depth format `format`.
+@@ -14008,9 +14045,25 @@ impl Host {
              // one. Copied whole, that is the title's picture; else it is the back buffer once the first plane is
              // drawn on it scaled, below: Intel's swap chain takes no HUD-less picture of another size than its back
              // buffer (play77, RX 5700 XT: a 1920x1080 picture under a 3840x2160 interface, "hudless and backbuffer
@@ -231,7 +275,7 @@ index 4c237f2..9a31a41 100644
      const float3 dd = abs(a0.rgb - b0.rgb);
      const float du = max(dd.r, max(dd.g, dd.b));
 diff --git a/crates/larp-gpu/src/mvfg.rs b/crates/larp-gpu/src/mvfg.rs
-index 1c90db1..9fa7f9b 100644
+index 1c90db1..bc5ceb2 100644
 --- a/crates/larp-gpu/src/mvfg.rs
 +++ b/crates/larp-gpu/src/mvfg.rs
 @@ -55,7 +55,6 @@ const SCATTER: usize = 3;
@@ -337,6 +381,162 @@ index 1c90db1..9fa7f9b 100644
  pub(crate) fn interface(
      list: &ID3D12GraphicsCommandList,
      picture: &ID3D12Resource,
+@@ -704,3 +723,16 @@ pub(crate) fn interface(
+     }
+     Ok(())
+ }
++
++#[cfg(test)]
++mod aurix_shader_tests {
++    #[test]
++    fn aurix_shaders_compile_mvfg() {
++        for pass in 0..super::PASSES {
++            let source = format!("#define PASS {pass}\n{}", super::SOURCE);
++            if let Some(e) = crate::host::compile_errors(&source, "main", "cs_5_1") {
++                panic!("the frame generator's pass {pass} does not compile: {e}");
++            }
++        }
++    }
++}
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index 39a3231..585c609 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -446,6 +446,28 @@ uint pack_normal(float3 n, uint rest) {
+     return b.x | (b.y << 8) | (b.z << 16) | (rest & 0xff000000u);
+ }
+ 
++// AURIX: the light of a colour, and a colour brought down to `most` of it (0: as it is).
++float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
++float3 tamed(float3 c, float most) {
++    float l = luma(c);
++    return (most > 0 && l > most) ? c * (most / l) : c;
++}
++
++// AURIX: where a camera-relative point was on last frame's picture, in its texels: projected with the camera of the
++// frame before turned as it was (its move between the frames is not known and is left out, as this frame's place left
++// out both). Without the camera of the frame before, or at another render size, or off its picture: this frame's
++// place `q`. Without it a turn read the bounce light from where things were no longer, a light that trailed behind.
++int2 history_at(float3 p, float2 q, float2 size) {
++    float4 c = asfloat(sky.Load4(48));
++    if (c.w == 1 && all(c.yz == size)) {
++        float4 a = asfloat(sky.Load4(16)), b = asfloat(sky.Load4(32));
++        float3x3 before = float3x3(a.xyz, float3(a.w, b.xy), float3(b.zw, c.x));
++        float3 o = project(inverse3(before), p, size);
++        if (o.z > 0.05 && all(o.xy >= 0) && all(o.xy <= size - 1)) q = o.xy;
++    }
++    return min(int2(q * 0.5), int2(history_w, history_h) - 1);
++}
++
+ // The mean colour of the sky seen last frame (where this frame's depth is 0), carried over when none is seen.
+ // Kept in the scene's own units (last frame's colour x its k), so frames of other exposures in between
+ // do not leave it in a stale unit; the trace brings it to this frame's (x 1 / k).
+@@ -454,15 +476,33 @@ groupshared float4 sky_sum[256];
+ void sky_mean(uint3 tid : SV_GroupThreadID)
+ {
+     float4 s = 0;
++    // AURIX: a sample far brighter than the sky kept (the sun's disc, a glare) is brought to 4 x its light, so the
++    // mean does not leap as the sun comes into view and leaves it.
++    float4 was = asfloat(sky.Load4(0));
++    float k_was = asfloat(k_before.Load(0));
++    float most = (was.w > 0 && all(was.rgb == was.rgb) && k_was > 0 && k_was < 1e20) ? 4 * luma(was.rgb) / k_was : 0;
+     if (have_history != 0) {
+         for (uint k = 0; k < 16; k++) {
+             uint i = tid.x * 16 + k;
+             uint2 h = uint2((i % 64) * history_w / 64 + 2, (i / 64) * history_h / 64 + 2);
+             if (h.x < history_w && h.y < history_h && depth[min(h * 2, uint2(width - 1, height - 1))] == 0) {
+-                s += float4(history[h].rgb, 1);
++                s += float4(tamed(history[h].rgb, most), 1);
+             }
+         }
+     }
++    // AURIX: the camera of the frame before (its ray basis and render size, words 16 to 63), from what this pass
++    // kept last frame (words 64 to 111); then this frame's kept for the next. The trace finds with it where a point
++    // was on last frame's picture.
++    if (tid.x == 0) {
++        sky.Store4(16, sky.Load4(64));
++        sky.Store4(32, sky.Load4(80));
++        sky.Store4(48, sky.Load4(96));
++        float3x3 r = basis();
++        float2 size = render_size();
++        sky.Store4(64, asuint(float4(r[0], r[1].x)));
++        sky.Store4(80, asuint(float4(r[1].yz, r[2].xy)));
++        sky.Store4(96, asuint(float4(r[2].z, size, 1)));
++    }
+     sky_sum[tid.x] = s;
+     GroupMemoryBarrierWithGroupSync();
+     for (uint w = 128; w > 0; w >>= 1) {
+@@ -577,13 +617,13 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
+     float scale = asfloat(k_before.Load(0)) * asfloat(k_now.Load(4));
+     scale = (scale > 0.25 && scale < 4) ? scale : 1;
+-    float2 hsize = float2(history_w, history_h);
+     bool hit = false;
+     float3 light = 0;
+     int2 hi = int2(size) - 1;
+     float last = 0;
+     // The sky pixel the ray last crossed on screen (an opening it left through), and whether it crossed one.
+     int2 sky_at = 0;
++    float sky_t = 0;
+     bool sky_crossed = false;
+     for (uint i = 1; i <= (active ? steps : 0); i++) {
+         float f = float(i) / steps;
+@@ -591,12 +631,12 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         float3 q = project(inv, origin + dir * t, size);
+         if (q.z <= 0.05 || any(q.xy < 0) || any(q.xy > size - 1)) break;
+         float d = depth[int2(q.xy)];
+-        if (d <= 0) { last = t; sky_at = int2(q.xy); sky_crossed = true; continue; }
++        if (d <= 0) { last = t; sky_at = int2(q.xy); sky_t = t; sky_crossed = true; continue; }
+         float zs = lin_depth(d);
+         float thick = max(0.15, (t - last) * 1.5 + 0.02 * zs);
+         if (q.z > zs + 0.01 && q.z < zs + thick) {
+             hit = true;
+-            if (have_history != 0) light = history[min(int2(q.xy * 0.5), int2(hsize) - 1)].rgb * scale;
++            if (have_history != 0) light = history[history_at(origin + dir * t, q.xy, size)].rgb * scale;
+             break;
+         }
+         last = t;
+@@ -626,16 +666,21 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         float inv_k = asfloat(k_now.Load(4));
+         bool sky_ok = seen_sky.w > 0 && all(seen_sky.rgb == seen_sky.rgb) && inv_k > 0 && inv_k < 1e20;
+         float3 sky_mean = sky_ok ? seen_sky.rgb * inv_k : 0;
++        // AURIX: the sky a ray takes on screen at most 2 x the mean sky's light: the sun or a glare where it left
++        // lit the whole probe, and the light leapt as the camera tilted it into the picture and out.
++        float sky_most = sky_ok ? 2 * luma(sky_mean) : 0;
+         if (inside && sky_crossed && have_history != 0) {
+             // Out through a window or a door to the sky seen there: daylight comes in.
+-            light = history[min(sky_at / 2, int2(hsize) - 1)].rgb * scale;
++            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most);
+         } else if (inside) {
+-            light = hit_mean;
++            // AURIX: a probe in a room whose rays hit nothing at all took no light, a black patch on the wall: a tenth
++            // of the sky's light, the least a room with openings gets (at night the sky's is little).
++            light = own.w > 0 ? hit_mean : sky_mean * 0.1;
+         } else if (dir.z > -0.05) {
+             light = sky_mean;
+             float3 far = project(inv, dir, size);
+             if (have_history != 0 && far.z > 0 && all(far.xy >= 0) && all(far.xy <= size - 1) && depth[int2(far.xy)] == 0) {
+-                light = history[min(int2(far.xy * 0.5), int2(hsize) - 1)].rgb * scale;
++                light = tamed(history[history_at(dir, far.xy, size)].rgb * scale, sky_most);
+             }
+         } else {
+             light = own.w > 0 ? hit_mean : sky_mean * 0.25;
+@@ -1118,3 +1163,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+     }
+     made
+ }
++
++#[cfg(test)]
++mod aurix_shader_tests {
++    #[test]
++    fn aurix_shaders_compile_probes() {
++        for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace"] {
++            if let Some(e) = crate::host::compile_errors(super::SOURCE, entry, "cs_5_1") {
++                panic!("the probes' {entry} does not compile: {e}");
++            }
++        }
++    }
++}
 diff --git a/crates/larp-gpu/src/xefg.rs b/crates/larp-gpu/src/xefg.rs
 index 2e10862..60c8048 100644
 --- a/crates/larp-gpu/src/xefg.rs
