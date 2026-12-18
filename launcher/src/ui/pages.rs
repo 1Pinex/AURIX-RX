@@ -717,6 +717,7 @@ impl App {
         self.choice(ui, "input", "input", "input_note");
         self.choice(ui, "prompts", "prompts", "prompts_note");
         self.switch(ui, "first_person", "first_person", "first_person_note");
+        self.switch(ui, "anti_lag", "antilag", "antilag_note");
         self.section(ui, "grp_mouse", false);
         self.choice(ui, "keyboard", "keyboard", "keyboard_note");
         self.choice(ui, "mouse_sens", "sens", "");

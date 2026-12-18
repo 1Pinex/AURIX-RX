@@ -182,6 +182,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
         file.push((key, s.get(key).into()));
     }
     file.push(("first_person", s.get("first_person").into()));
+    file.push(("antilag2", if s.get("anti_lag") == "off" { "off" } else { "on" }.into()));
     // AURIX 0.4.5: the sun's glare on the lens (F10 > Picture), the same key there.
     file.push(("lens_flares", lens_flares(s.get("lens_flares")).into()));
     // The F10 menu keeps its own switch in the same file and applies it over LARP_MNK: the
@@ -384,6 +385,9 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
     }
     if let Some(v) = get(&file, "first_person").filter(|v| matches!(*v, "on" | "off")) {
         put(s, "first_person", v.to_owned());
+    }
+    if let Some(v) = get(&file, "antilag2").filter(|v| matches!(*v, "on" | "off")) {
+        put(s, "anti_lag", v.to_owned());
     }
     // The keyboard's scheme: the 1:1 camera's where its switch is on, else the built-in keyboard's
     // profile in its file (F10 > Controls > Keys changes it).
@@ -627,6 +631,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
             ("frame_generator", "LARP_FRAME_GENERATOR"),
             ("texture_detail", "LARP_TEXTURE_DETAIL"),
             ("first_person", "LARP_FIRST_PERSON"),
+            ("antilag2", "LARP_ANTILAG2"),
             ("display_mode", "LARP_DISPLAY_MODE"),
             ("prompts", "LARP_PROMPTS"),
             ("controls", "LARP_CONTROLS"),

@@ -1,3 +1,40 @@
+diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
+index 75389d1..d2956c9 100644
+--- a/crates/larp-game/src/settings.rs
++++ b/crates/larp-game/src/settings.rs
+@@ -97,7 +97,7 @@ impl Target {
+             Target::Exposure => Some("0.0 EV"),
+             Target::Borderless => Some("as the window is (Alt+Enter switches)"),
+             Target::Reflex => Some("on"),
+-            Target::AntiLag2 => Some("off"),
++            Target::AntiLag2 => Some("on"),
+             Target::FrameGeneration => Some("off"),
+             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+             Target::TextureDetail => Some("full"),
+diff --git a/crates/larp-gpu/src/antilag.rs b/crates/larp-gpu/src/antilag.rs
+index 300d328..9a8af48 100644
+--- a/crates/larp-gpu/src/antilag.rs
++++ b/crates/larp-gpu/src/antilag.rs
+@@ -1,5 +1,5 @@
+-//! AMD Radeon Anti-Lag 2 (the F10 menu's option, or `LARP_ANTILAG2=1`; off
+-//! by default): asks the AMD driver (`amdxc64.dll`,
++//! AMD Radeon Anti-Lag 2 (the F10 menu's option, or `LARP_ANTILAG2`; on
++//! unless turned off, the settings' default on AURIX): asks the AMD driver (`amdxc64.dll`,
+ //! `AmdExtD3DCreateInterface`) to pace each frame's game tick right before
+ //! the title reads input.
+ //!
+@@ -16,8 +16,9 @@
+ //! no tick runs and the driver is not called: the last mode it was given
+ //! stands until the next tick.
+ //!
+-//! - Off by default: nothing is looked for, loaded or called until the
+-//!   option is asked for ([`set`], from the settings at start or from the
++//! - Off until the settings ask (they do at start unless it was turned
++//!   off): nothing is looked for, loaded or called until the option is
++//!   asked for ([`set`], from the settings at start or from the
+ //!   menu while the title runs). The ask reaches the driver at the next
+ //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
+ //!   once, and then nothing more (the interface stays, unused).
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
 index 607bc8b..184af2e 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
@@ -587,6 +624,22 @@ index 2e10862..60c8048 100644
  }
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
+diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
+index 795a839..9b04486 100644
+--- a/crates/larp-hle/src/settings.rs
++++ b/crates/larp-hle/src/settings.rs
+@@ -394,7 +394,10 @@ fn ours(target: Target, value: Option<f64>) {
+             Some(2.0) => Mode::Boost,
+             _ => Mode::On,
+         }),
+-        Target::AntiLag2 => larp_gpu::antilag::set(value == Some(1.0)),
++        // AURIX: on unless turned off. At a low frame rate a frame that waits in the queue behind
++        // another is most of the delay between the pad and the screen; on a card of another make
++        // the driver's extension is not there and asking for it does nothing.
++        Target::AntiLag2 => larp_gpu::antilag::set(value != Some(0.0)),
+         Target::FrameGeneration => {
+             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
+         }
 diff --git a/crates/larp-hle/src/settings/look.rs b/crates/larp-hle/src/settings/look.rs
 index dc70e94..25ae46f 100644
 --- a/crates/larp-hle/src/settings/look.rs

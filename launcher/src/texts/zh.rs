@@ -9,6 +9,8 @@ pub static T: &[(&str, &str)] = &[
     ("all_pipes_note", "卡顿更少，启动更慢"),
     ("aniso", "纹理过滤"),
     ("aniso_note", "斜看街道更清晰。8 GB 显卡上 8× 开销很小"),
+    ("antilag", "降低输入延迟 (AMD Anti-Lag 2)"),
+    ("antilag_note", "游戏在更接近屏幕画面的时刻读取输入。AMD 显卡；帧生成时自动关闭"),
     ("audio_lock", "将游戏音频保留在内存中"),
     ("audio_lock_note", "适合长时间游玩后声音爆音的情况，最多占用 1 GB 内存"),
     ("b_backup", "立即备份"),

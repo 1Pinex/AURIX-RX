@@ -50,6 +50,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("prompts", "auto"),
     ("ds_triggers", "off"),
     ("first_person", "off"),
+    // AURIX 0.4.9: AMD Anti-Lag 2 (F10 > Picture, the same key there): on, off by itself while
+    // frame generation runs; a card of another make ignores it.
+    ("anti_lag", "on"),
     ("perf_panel", "on"),
     // AURIX 0.4.5: the window's see-through background (`off`: opaque).
     ("glass", "on"),

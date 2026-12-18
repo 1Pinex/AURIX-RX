@@ -9,6 +9,8 @@ pub static T: &[(&str, &str)] = &[
     ("all_pipes_note", "Fewer hitches, slower start"),
     ("aniso", "Texture filtering"),
     ("aniso_note", "Sharper streets seen at an angle. 8× costs little on an 8 GB card"),
+    ("antilag", "Lower input lag (AMD Anti-Lag 2)"),
+    ("antilag_note", "The game reads the pad closer to the frame on screen. AMD cards; off by itself with frame generation"),
     ("audio_lock", "Keep the game's audio in memory"),
     ("audio_lock_note", "For sound that crackles in long sessions. Takes up to 1 GB of RAM"),
     ("b_backup", "Back up now"),

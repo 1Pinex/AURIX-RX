@@ -9,6 +9,8 @@ pub static T: &[(&str, &str)] = &[
     ("all_pipes_note", "끊김은 줄고 시작은 느려집니다"),
     ("aniso", "텍스처 필터링"),
     ("aniso_note", "비스듬히 보는 거리가 더 선명해집니다. 8 GB 카드에서 8×는 부담이 적습니다"),
+    ("antilag", "입력 지연 줄이기 (AMD Anti-Lag 2)"),
+    ("antilag_note", "화면에 나오는 프레임에 더 가깝게 입력을 읽습니다. AMD 카드, 프레임 생성 중에는 자동으로 꺼짐"),
     ("audio_lock", "게임 오디오를 메모리에 유지"),
     ("audio_lock_note", "오래 플레이할 때 소리가 끊기는 경우에 사용. RAM 최대 1 GB 사용"),
     ("b_backup", "지금 백업"),
