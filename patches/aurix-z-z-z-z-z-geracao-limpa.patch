@@ -1044,10 +1044,18 @@ index 6df9be4..cddb379 100644
      let wanted = WANTED.load(Relaxed);
      if GIVEN.load(Relaxed) != wanted {
 diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
-index 39a3231..df14ddb 100644
+index 39a3231..7723644 100644
 --- a/crates/larp-gpu/src/screenprobes.rs
 +++ b/crates/larp-gpu/src/screenprobes.rs
-@@ -366,7 +366,7 @@ cbuffer C : register(b0) {
+@@ -313,6 +313,7 @@ struct Pass {
+     sky: ID3D12PipelineState,
+     place: ID3D12PipelineState,
+     trace: ID3D12PipelineState,
++    keep_depth: ID3D12PipelineState,
+     views: ID3D12DescriptorHeap,
+     cpu: usize,
+     gpu: u64,
+@@ -366,7 +367,7 @@ cbuffer C : register(b0) {
      uint value; uint count; uint width; uint height;
      uint probes; uint tiles; uint have_history; uint has_stencil;
      uint steps; float reach; uint history_w; uint history_h;
@@ -1056,7 +1064,17 @@ index 39a3231..df14ddb 100644
  };
  RWByteAddressBuffer words : register(u0);
  RWTexture2D<uint> image : register(u1);
-@@ -446,27 +446,81 @@ uint pack_normal(float3 n, uint rest) {
+@@ -406,7 +407,8 @@ void lit(uint3 id : SV_DispatchThreadID)
+         float3 c = colour[p].rgb;
+         if (all(c == c) && all(abs(c) < 65000)) { sum += max(c, 0); n += 1; }
+     }
+-    history[id.xy] = float4(n > 0 ? sum / n : 0, 1);
++    // AURIX: w is the linear depth `keep_depth` wrote for this picture's frame, kept.
++    history[id.xy] = float4(n > 0 ? sum / n : 0, history[id.xy].w);
+ }
+ 
+ // The camera (ActivateProbes' t1+1).
+@@ -446,27 +448,101 @@ uint pack_normal(float3 n, uint rest) {
      return b.x | (b.y << 8) | (b.z << 16) | (rest & 0xff000000u);
  }
  
@@ -1080,6 +1098,26 @@ index 39a3231..df14ddb 100644
 +        if (o.z > 0.05 && all(o.xy >= 0) && all(o.xy <= size - 1)) q = o.xy;
 +    }
 +    return min(int2(q * 0.5), int2(history_w, history_h) - 1);
++}
++
++// AURIX: as `history_at` for a ray's hit `ahead` metres behind a surface seen at `q` (`qz` deep), and whether last
++// frame's texel there showed that surface (its depth kept in w). Where something moved, the character walking by a
++// wall, last frame's picture showed the character where the wall is now: the wall took the character's dark colour,
++// a second shadow that trailed and painted the wall as the character passed. The camera's move between the frames is
++// not known, so the depth agrees within a tenth of it and 35 cm.
++bool same_surface(float3 p, float2 q, float qz, float ahead, float2 size, out int2 at) {
++    float was = qz;
++    float4 c = asfloat(sky.Load4(48));
++    if (c.w == 1 && all(c.yz == size)) {
++        float4 a = asfloat(sky.Load4(16)), b = asfloat(sky.Load4(32));
++        float3x3 before = float3x3(a.xyz, float3(a.w, b.xy), float3(b.zw, c.x));
++        float3 o = project(inverse3(before), p, size);
++        if (o.z > 0.05 && all(o.xy >= 0) && all(o.xy <= size - 1)) { q = o.xy; was = o.z; }
++    }
++    at = min(int2(q * 0.5), int2(history_w, history_h) - 1);
++    float kept = history[at].w;
++    float surface = was - ahead;
++    return kept > 0 && abs(kept - surface) < 0.1 * surface + 0.35;
 +}
 +
  // The mean colour of the sky seen last frame (where this frame's depth is 0), carried over when none is seen.
@@ -1141,7 +1179,7 @@ index 39a3231..df14ddb 100644
          GroupMemoryBarrierWithGroupSync();
      }
      float k = asfloat(k_before.Load(0));
-@@ -476,6 +530,15 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
+@@ -476,6 +552,15 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
          float3 kept = old.w > 0 && all(old.rgb == old.rgb) ? lerp(old.rgb, now, 0.2) : now;
          sky.Store4(0, asuint(float4(kept, 1)));
      }
@@ -1157,7 +1195,7 @@ index 39a3231..df14ddb 100644
  }
  
  // The normal at a pixel from the depth around it (the side with the nearer depth), facing the camera.
-@@ -555,6 +618,9 @@ uint e5(float3 c) {
+@@ -555,6 +640,9 @@ uint e5(float3 c) {
      return (asuint(c.z + ef) << 18) | ((e << 4) + 0x10000000u) | (asuint(c.y + ef) << 9) | (asuint(c.x + ef) & 0x1ffu);
  }
  
@@ -1167,12 +1205,13 @@ index 39a3231..df14ddb 100644
  groupshared float4 hits[64];
  groupshared float2 logs[64];
  groupshared float4 lights[64];
-@@ -577,26 +643,37 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -577,26 +665,42 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
      float scale = asfloat(k_before.Load(0)) * asfloat(k_now.Load(4));
      scale = (scale > 0.25 && scale < 4) ? scale : 1;
 -    float2 hsize = float2(history_w, history_h);
      bool hit = false;
++    bool fresh = true;
      float3 light = 0;
      int2 hi = int2(size) - 1;
      float last = 0;
@@ -1204,15 +1243,43 @@ index 39a3231..df14ddb 100644
          if (q.z > zs + 0.01 && q.z < zs + thick) {
              hit = true;
 -            if (have_history != 0) light = history[min(int2(q.xy * 0.5), int2(hsize) - 1)].rgb * scale;
-+            if (have_history != 0) light = history[history_at(origin + dir * t, q.xy, size)].rgb * scale;
++            if (have_history != 0) {
++                int2 at;
++                fresh = same_surface(origin + dir * t, q.xy, q.z, q.z - zs, size, at);
++                light = history[at].rgb * scale;
++            }
              break;
          }
          last = t;
-@@ -621,35 +698,52 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -604,7 +708,8 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     // A hit far brighter than the probe's others (a lamp, the sun on a small surface: a speck once gathered) is
+     // brought to 8 x the geometric mean of the probe's hits, by luminance.
+     float lum = dot(light, float3(0.2126, 0.7152, 0.0722));
+-    logs[gi] = hit ? float2(log2(max(lum, 1e-4)), 1) : 0;
++    bool counted = hit && fresh;
++    logs[gi] = counted ? float2(log2(max(lum, 1e-4)), 1) : 0;
+     GroupMemoryBarrierWithGroupSync();
+     for (uint a = 32; a > 0; a >>= 1) {
+         if (active && gi < a) logs[gi] += logs[gi + a];
+@@ -612,7 +717,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     }
+     float cap = logs[0].y > 0 ? 8 * exp2(logs[0].x / logs[0].y) : 0;
+     if (hit && lum > cap) light *= cap / lum;
+-    hits[gi] = hit ? float4(light, 1) : 0;
++    hits[gi] = counted ? float4(light, 1) : 0;
+     GroupMemoryBarrierWithGroupSync();
+     for (uint b = 32; b > 0; b >>= 1) {
+         if (active && gi < b) hits[gi] += hits[gi + b];
+@@ -620,42 +725,82 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     }
      float4 own = hits[0];
      float3 hit_mean = own.w > 0 ? own.rgb / own.w : 0;
-     if (active && !hit) {
+-    if (active && !hit) {
 -        bool inside = has_stencil != 0 && (stencil[clamp(pixel, 0, hi)].g & stencil_bits) != 0;
++    if (active && hit && !fresh && own.w > 0) {
++        // AURIX: a hit whose texel last frame showed something else takes the light of the probe's other hits.
++        light = hit_mean;
++    } else if (active && !counted) {
 +        // AURIX: with the camera in a room, what stands near it is in the room too, marked or not (the title does not
 +        // mark the characters): their backs took the open sky's light, a silvery sheen.
 +        bool inside = has_stencil != 0 && ((stencil[clamp(pixel, 0, hi)].g & stencil_bits) != 0 || (camera_in != 0 && z < NEAR_ROOM));
@@ -1230,9 +1297,10 @@ index 39a3231..df14ddb 100644
          if (inside && sky_crossed && have_history != 0) {
 -            // Out through a window or a door to the sky seen there: daylight comes in.
 -            light = history[min(sky_at / 2, int2(hsize) - 1)].rgb * scale;
-+            // Out through a window or a door to the sky seen there: daylight comes in. AURIX: at most the mean sky's
-+            // light in a room, so a door or a window in view does not light whoever stands before it white.
-+            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most * 0.5);
++            // Out through a window or a door to the sky seen there: daylight comes in. AURIX: at most 0.6 of the
++            // mean sky's light in a room, so a door or a window does not light whoever stands before it white, nor
++            // leave a silvery sheen on them when the sun is strong.
++            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most * 0.3);
          } else if (inside) {
 -            light = hit_mean;
 +            // AURIX: a probe in a room whose rays left the picture took the light of what little it hit, so a view of
@@ -1268,7 +1336,66 @@ index 39a3231..df14ddb 100644
          means.Store(p * 4, e5(s / 64));
          uint shift = (p & 1) * 16;
          uint old;
-@@ -974,7 +1068,7 @@ fn traced_pass(
+         flags.InterlockedOr((p / 2) * 4, 8u << shift, old);
+     }
+ }
++
++// AURIX: this frame's linear depth at half size, the nearest of each 2 x 2 (0: sky), in w of the kept colour, for the
++// next frame's trace to tell whether a texel still shows the surface a ray met. Run after the trace has read it; `lit`
++// then writes this frame's colour beside it.
++[numthreads(8, 8, 1)]
++void keep_depth(uint3 id : SV_DispatchThreadID)
++{
++    if (id.x >= history_w || id.y >= history_h) return;
++    float nearest = 0;
++    for (uint k = 0; k < 4; k++) {
++        uint2 p = min(id.xy * 2 + uint2(k & 1, k >> 1), uint2(width - 1, height - 1));
++        float d = depth[p];
++        if (d > 0) {
++            float z = lin_depth(d);
++            if (z == z && z > 0) nearest = nearest > 0 ? min(nearest, z) : z;
++        }
++    }
++    history[id.xy] = float4(history[id.xy].rgb, nearest);
++}
+ ";
+ 
+ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
+@@ -746,7 +891,7 @@ impl Pass {
+             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+         };
+         let code = |entry| crate::host::compile(SOURCE, entry, s!("cs_5_1"));
+-        let codes = [code(s!("fill"))?, code(s!("clear"))?, code(s!("lit"))?, code(s!("sky_mean"))?, code(s!("place"))?, code(s!("trace"))?];
++        let codes = [code(s!("fill"))?, code(s!("clear"))?, code(s!("lit"))?, code(s!("sky_mean"))?, code(s!("place"))?, code(s!("trace"))?, code(s!("keep_depth"))?];
+         // SAFETY: the descriptions point at live parameters, ranges and code;
+         // the blob's bytes are used before it is dropped; plain creations
+         // and queries.
+@@ -763,13 +908,14 @@ impl Pass {
+                     ..Default::default()
+                 })
+             };
+-            let [fill, clear, lit, sky, place, trace] = [
++            let [fill, clear, lit, sky, place, trace, keep_depth] = [
+                 made(&codes[0])?,
+                 made(&codes[1])?,
+                 made(&codes[2])?,
+                 made(&codes[3])?,
+                 made(&codes[4])?,
+                 made(&codes[5])?,
++                made(&codes[6])?,
+             ];
+             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+@@ -782,7 +928,7 @@ impl Pass {
+             let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
+             let spare = buffer(device, 256)?;
+             let sky_mean = buffer(device, 256)?;
+-            Ok(Pass { root, fill, clear, lit, sky, place, trace, views, cpu, gpu, step, spare, sky_mean })
++            Ok(Pass { root, fill, clear, lit, sky, place, trace, keep_depth, views, cpu, gpu, step, spare, sky_mean })
+         }
+     }
+ 
+@@ -974,7 +1120,7 @@ fn traced_pass(
          history_w,
          history_h,
          INTERIOR_BITS,
@@ -1277,7 +1404,23 @@ index 39a3231..df14ddb 100644
          0,
          0,
      ];
-@@ -1118,3 +1212,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+@@ -1016,6 +1162,15 @@ fn traced_pass(
+         l.SetPipelineState(&pass.trace);
+         l.Dispatch(probes as u32, 1, 1);
+     }
++    // AURIX: this frame's depth beside the kept colour, once the trace has read it.
++    if history.is_some() {
++        barrier(list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
++        // SAFETY: as above.
++        unsafe {
++            l.SetPipelineState(&pass.keep_depth);
++            l.Dispatch(history_w.div_ceil(8), history_h.div_ceil(8), 1);
++        }
++    }
+     for w in [&t.camera, &t.k_now, &t.k_before, &t.records, &t.means, &t.flags] {
+         list.hold_copy(&w.shadow);
+     }
+@@ -1118,3 +1273,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
      }
      made
  }
@@ -1286,7 +1429,7 @@ index 39a3231..df14ddb 100644
 +mod aurix_shader_tests {
 +    #[test]
 +    fn aurix_shaders_compile_probes() {
-+        for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace"] {
++        for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace", "keep_depth"] {
 +            if let Some(e) = crate::host::compile_errors(super::SOURCE, entry, "cs_5_1") {
 +                panic!("the probes' {entry} does not compile: {e}");
 +            }
@@ -1384,7 +1527,7 @@ index 2e10862..60c8048 100644
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
-index 42028c7..8eda6eb 100644
+index 42028c7..b943a7f 100644
 --- a/crates/larp-hle/src/modules/audio.rs
 +++ b/crates/larp-hle/src/modules/audio.rs
 @@ -363,6 +363,17 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
@@ -1445,7 +1588,7 @@ index 42028c7..8eda6eb 100644
              busy.retain(|&index| {
                  let Some(context) = self.context(index) else {
                      return false;
-@@ -939,9 +974,26 @@ impl Xma {
+@@ -939,9 +974,33 @@ impl Xma {
  fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
      let mut decoding = DecoderContext::new(context, ring);
      let size = decoding.field(0, 22, 5);
@@ -1463,6 +1606,13 @@ index 42028c7..8eda6eb 100644
 +        let want = decoding.rate() as usize * lead as usize / 1000 * decoding.channels();
 +        let mut busy = false;
 +        for _ in 0..2 {
++            // Ahead only while the title's input lasts: running out early
++            // ended the voice and flushed the decoder before the title had
++            // its turn to refill, a gap heard as a pop. The end of input is
++            // met at the ring's own pace, as before.
++            if voice.ended || decoding.field(0, 20, 2) == 0 {
++                break;
++            }
 +            if voice.pcm.len() >= want || !decode(&mut decoding, voice) {
 +                break;
 +            }
@@ -1473,7 +1623,7 @@ index 42028c7..8eda6eb 100644
      // Preserve complete-block publication and the bounded empty-step guard
      // for skipped frames, input boundaries and malformed looping streams.
      for _ in 0..8 {
-@@ -949,7 +1001,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -949,7 +1008,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
              break;
          }
      }
@@ -1482,7 +1632,7 @@ index 42028c7..8eda6eb 100644
          return false;
      }
      // Keep our out-of-range ring-offset fix. Only the decoder moves this
-@@ -963,6 +1015,37 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -963,6 +1022,37 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
      let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
          return false;
      };
@@ -1520,7 +1670,7 @@ index 42028c7..8eda6eb 100644
      // A run that only prepares the shaders is not heard.
      let silent = larp_gpu::pipeline::prepare_only();
      for pair in out.as_chunks_mut::<2>().0 {
-@@ -971,9 +1054,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+@@ -971,9 +1061,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
          voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
          pair.copy_from_slice(&sample.to_le_bytes());
      }
