@@ -1264,6 +1264,154 @@ index 2e10862..60c8048 100644
  }
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
+diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
+index 42028c7..3f6cca0 100644
+--- a/crates/larp-hle/src/modules/audio.rs
++++ b/crates/larp-hle/src/modules/audio.rs
+@@ -362,7 +362,16 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
+ /// `len` bytes of title memory at a device address, if one heap block holds
+ /// them all.
+ fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
+-    let heap = lock(&HEAP);
++    heap_bytes_in(&lock(&HEAP), apu, len)
++}
++
++/// As [`heap_bytes`], or nothing when the heap's lock is taken: for the title's
++/// mixer thread, which must not wait.
++fn heap_bytes_now<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
++    heap_bytes_in(&HEAP.try_lock().ok()?, apu, len)
++}
++
++fn heap_bytes_in<'a>(heap: &Heap, apu: u32, len: usize) -> Option<&'a mut [u8]> {
+     let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
+     let offset = (apu - start) as usize;
+     heap_range_fits(heap.blocks[&host].size, offset, len)
+@@ -884,6 +893,26 @@ impl Xma {
+         context.set_field(9, 0, 5, read);
+         if blocks > 0 {
+             context.set_field(1, 31, 1, 1);
++            // Blocks already decoded go out now, on the title's mixer thread,
++            // so a decoder that has not had its turn leaves no gap. Only
++            // try_lock: the mixer never waits for decoding.
++            if lead_ms() != 0
++                && let Ok(mut voice) = self.slots[index as usize].voice.try_lock()
++                && let Some(voice) = &mut *voice
++            {
++                while context.field(1, 31, 1) != 0 && block_ready(voice) {
++                    let write = context.field(0, 27, 5) % size;
++                    let Some(out) = heap_bytes_now(context.get(7) + write * BLOCK_BYTES as u32, BLOCK_BYTES) else {
++                        break;
++                    };
++                    write_block(out, voice, context.field(1, 29, 1) as usize + 1);
++                    let next = (write + 1) % size;
++                    context.set_field(0, 27, 5, next);
++                    if next == read {
++                        context.set_field(1, 31, 1, 0);
++                    }
++                }
++            }
+         }
+         taken.blocks += blocks as usize;
+         taken.takes += 1;
+@@ -911,7 +940,11 @@ impl Xma {
+         busy.extend(0..self.slots.len() as u32);
+         let mut active = 0;
+         let mut first = true;
+-        while !busy.is_empty() {
++        // Decoding ahead keeps a voice in the next round: bounded, so one pass
++        // cannot hold the decoder.
++        let mut rounds = 0;
++        while !busy.is_empty() && rounds < 64 {
++            rounds += 1;
+             busy.retain(|&index| {
+                 let Some(context) = self.context(index) else {
+                     return false;
+@@ -939,9 +972,26 @@ impl Xma {
+ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+     let mut decoding = DecoderContext::new(context, ring);
+     let size = decoding.field(0, 22, 5);
+-    if size == 0 || decoding.field(1, 31, 1) == 0 {
++    if size == 0 {
+         return false;
+     }
++    // With the ring full, decode ahead (two frames a turn) up to the lead,
++    // which the mixer's read takes straight into the ring.
++    let lead = lead_ms();
++    if decoding.field(1, 31, 1) == 0 {
++        if lead == 0 {
++            return false;
++        }
++        let want = decoding.rate() as usize * lead as usize / 1000 * decoding.channels();
++        let mut busy = false;
++        for _ in 0..2 {
++            if voice.pcm.len() >= want || !decode(&mut decoding, voice) {
++                break;
++            }
++            busy = true;
++        }
++        return busy;
++    }
+     // Preserve complete-block publication and the bounded empty-step guard
+     // for skipped frames, input boundaries and malformed looping streams.
+     for _ in 0..8 {
+@@ -949,7 +999,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+             break;
+         }
+     }
+-    if voice.pcm.is_empty() || (voice.pcm.len() < SAMPLES_PER_BLOCK && !voice.ended) {
++    if !block_ready(voice) {
+         return false;
+     }
+     // Keep our out-of-range ring-offset fix. Only the decoder moves this
+@@ -963,6 +1013,37 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+     let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
+         return false;
+     };
++    write_block(out, voice, decoding.channels());
++    publish(context, size, (write + 1) % size, ring);
++    true
++}
++
++/// Decoded samples a voice keeps ahead of its ring (`LARP_AUDIO_BUFFER_MS`,
++/// default 60, at most 500; `0` or `off`: none). At speed the title's
++/// streaming and the GPU's helpers keep the decoder from its turn for longer
++/// than a ring lasts, and a ring that runs dry is heard as crackling.
++fn lead_ms() -> u32 {
++    static MS: OnceLock<u32> = OnceLock::new();
++    *MS.get_or_init(|| {
++        let ms = match std::env::var("LARP_AUDIO_BUFFER_MS") {
++            Err(_) => 60,
++            Ok(v) => match v.trim() {
++                "off" => 0,
++                v => v.parse::<u32>().map_or(60, |ms| ms.min(500)),
++            },
++        };
++        tracing::info!(ms, "XMA: decoded lead (LARP_AUDIO_BUFFER_MS)");
++        ms
++    })
++}
++
++/// Whether a voice holds a whole block, or the tail of a stream that ended.
++fn block_ready(voice: &Voice) -> bool {
++    voice.pcm.len() >= SAMPLES_PER_BLOCK || (voice.ended && !voice.pcm.is_empty())
++}
++
++/// Moves one block of `voice`'s samples into `out`, zero past a short tail.
++fn write_block(out: &mut [u8], voice: &mut Voice, channels: usize) {
+     // A run that only prepares the shaders is not heard.
+     let silent = larp_gpu::pipeline::prepare_only();
+     for pair in out.as_chunks_mut::<2>().0 {
+@@ -971,9 +1052,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+         voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
+         pair.copy_from_slice(&sample.to_le_bytes());
+     }
+-    voice.trace.produced += SAMPLES_PER_BLOCK / decoding.channels();
+-    publish(context, size, (write + 1) % size, ring);
+-    true
++    voice.trace.produced += SAMPLES_PER_BLOCK / channels;
+ }
+ 
+ /// Recheck the live read position. A mixer read during decoding may have
 diff --git a/crates/larp-hle/src/runtime.rs b/crates/larp-hle/src/runtime.rs
 index 4d6ce34..db41f73 100644
 --- a/crates/larp-hle/src/runtime.rs
