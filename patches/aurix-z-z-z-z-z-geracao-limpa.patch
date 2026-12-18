@@ -681,10 +681,10 @@ index 6df9be4..cddb379 100644
      let wanted = WANTED.load(Relaxed);
      if GIVEN.load(Relaxed) != wanted {
 diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
-index 39a3231..585c609 100644
+index 39a3231..33b5085 100644
 --- a/crates/larp-gpu/src/screenprobes.rs
 +++ b/crates/larp-gpu/src/screenprobes.rs
-@@ -446,6 +446,28 @@ uint pack_normal(float3 n, uint rest) {
+@@ -446,27 +446,81 @@ uint pack_normal(float3 n, uint rest) {
      return b.x | (b.y << 8) | (b.z << 16) | (rest & 0xff000000u);
  }
  
@@ -713,7 +713,9 @@ index 39a3231..585c609 100644
  // The mean colour of the sky seen last frame (where this frame's depth is 0), carried over when none is seen.
  // Kept in the scene's own units (last frame's colour x its k), so frames of other exposures in between
  // do not leave it in a stale unit; the trace brings it to this frame's (x 1 / k).
-@@ -454,15 +476,33 @@ groupshared float4 sky_sum[256];
+ groupshared float4 sky_sum[256];
++groupshared float4 room_sum[256];
+ [numthreads(256, 1, 1)]
  void sky_mean(uint3 tid : SV_GroupThreadID)
  {
      float4 s = 0;
@@ -722,13 +724,23 @@ index 39a3231..585c609 100644
 +    float4 was = asfloat(sky.Load4(0));
 +    float k_was = asfloat(k_before.Load(0));
 +    float most = (was.w > 0 && all(was.rgb == was.rgb) && k_was > 0 && k_was < 1e20) ? 4 * luma(was.rgb) / k_was : 0;
++    // AURIX: the light of the room's own surfaces seen (stencil's room bit), each brought to at most 4 x the room's
++    // light kept (a lamp, a window), for the room's light kept (bytes 112 to 127).
++    float4 room = 0;
++    float4 room_was = asfloat(sky.Load4(112));
++    float room_most = (room_was.w > 0 && all(room_was.rgb == room_was.rgb) && k_was > 0 && k_was < 1e20)
++        ? 4 * luma(room_was.rgb) / k_was : 0;
      if (have_history != 0) {
          for (uint k = 0; k < 16; k++) {
              uint i = tid.x * 16 + k;
              uint2 h = uint2((i % 64) * history_w / 64 + 2, (i / 64) * history_h / 64 + 2);
-             if (h.x < history_w && h.y < history_h && depth[min(h * 2, uint2(width - 1, height - 1))] == 0) {
+-            if (h.x < history_w && h.y < history_h && depth[min(h * 2, uint2(width - 1, height - 1))] == 0) {
 -                s += float4(history[h].rgb, 1);
++            uint2 at = min(h * 2, uint2(width - 1, height - 1));
++            if (h.x < history_w && h.y < history_h && depth[at] == 0) {
 +                s += float4(tamed(history[h].rgb, most), 1);
++            } else if (h.x < history_w && h.y < history_h && has_stencil != 0 && (stencil[at].g & stencil_bits) != 0) {
++                room += float4(tamed(history[h].rgb, room_most), 1);
              }
          }
      }
@@ -746,9 +758,34 @@ index 39a3231..585c609 100644
 +        sky.Store4(96, asuint(float4(r[2].z, size, 1)));
 +    }
      sky_sum[tid.x] = s;
++    room_sum[tid.x] = room;
      GroupMemoryBarrierWithGroupSync();
      for (uint w = 128; w > 0; w >>= 1) {
-@@ -577,13 +617,13 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+-        if (tid.x < w) sky_sum[tid.x] += sky_sum[tid.x + w];
++        if (tid.x < w) {
++            sky_sum[tid.x] += sky_sum[tid.x + w];
++            room_sum[tid.x] += room_sum[tid.x + w];
++        }
+         GroupMemoryBarrierWithGroupSync();
+     }
+     float k = asfloat(k_before.Load(0));
+@@ -476,6 +530,15 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
+         float3 kept = old.w > 0 && all(old.rgb == old.rgb) ? lerp(old.rgb, now, 0.2) : now;
+         sky.Store4(0, asuint(float4(kept, 1)));
+     }
++    // AURIX: the room's light kept, in the scene's units: it rises a tenth of the way a frame and falls a
++    // thirtieth, so looking down at a dark floor, or past a lamp, does not take the room's light with it. A view
++    // with little of a room in it leaves it as it was.
++    if (tid.x == 0 && room_sum[0].w >= 64 && k > 0 && k < 1e20) {
++        float3 now = room_sum[0].rgb / room_sum[0].w * k;
++        bool had = room_was.w > 0 && all(room_was.rgb == room_was.rgb);
++        float rate = had && luma(now) < luma(room_was.rgb) ? 1.0 / 30 : 0.1;
++        sky.Store4(112, asuint(float4(had ? lerp(room_was.rgb, now, rate) : now, 1)));
++    }
+ }
+ 
+ // The normal at a pixel from the depth around it (the side with the nearer depth), facing the camera.
+@@ -577,13 +640,13 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
      float scale = asfloat(k_before.Load(0)) * asfloat(k_now.Load(4));
      scale = (scale > 0.25 && scale < 4) ? scale : 1;
@@ -763,7 +800,7 @@ index 39a3231..585c609 100644
      bool sky_crossed = false;
      for (uint i = 1; i <= (active ? steps : 0); i++) {
          float f = float(i) / steps;
-@@ -591,12 +631,12 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -591,12 +654,12 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
          float3 q = project(inv, origin + dir * t, size);
          if (q.z <= 0.05 || any(q.xy < 0) || any(q.xy > size - 1)) break;
          float d = depth[int2(q.xy)];
@@ -778,22 +815,30 @@ index 39a3231..585c609 100644
              break;
          }
          last = t;
-@@ -626,16 +666,21 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -626,30 +689,45 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
          float inv_k = asfloat(k_now.Load(4));
          bool sky_ok = seen_sky.w > 0 && all(seen_sky.rgb == seen_sky.rgb) && inv_k > 0 && inv_k < 1e20;
          float3 sky_mean = sky_ok ? seen_sky.rgb * inv_k : 0;
 +        // AURIX: the sky a ray takes on screen at most 2 x the mean sky's light: the sun or a glare where it left
 +        // lit the whole probe, and the light leapt as the camera tilted it into the picture and out.
 +        float sky_most = sky_ok ? 2 * luma(sky_mean) : 0;
++        // AURIX: the room's light kept (`sky_mean`), in this frame's units.
++        float4 kept_room = asfloat(sky.Load4(112));
++        bool room_ok = kept_room.w > 0 && all(kept_room.rgb == kept_room.rgb) && inv_k > 0 && inv_k < 1e20;
++        float3 room = room_ok ? kept_room.rgb * inv_k : 0;
          if (inside && sky_crossed && have_history != 0) {
-             // Out through a window or a door to the sky seen there: daylight comes in.
+-            // Out through a window or a door to the sky seen there: daylight comes in.
 -            light = history[min(sky_at / 2, int2(hsize) - 1)].rgb * scale;
-+            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most);
++            // Out through a window or a door to the sky seen there: daylight comes in. AURIX: at most the mean sky's
++            // light in a room, so a door or a window in view does not light whoever stands before it white.
++            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most * 0.5);
          } else if (inside) {
 -            light = hit_mean;
-+            // AURIX: a probe in a room whose rays hit nothing at all took no light, a black patch on the wall: a tenth
-+            // of the sky's light, the least a room with openings gets (at night the sky's is little).
-+            light = own.w > 0 ? hit_mean : sky_mean * 0.1;
++            // AURIX: a probe in a room whose rays left the picture took the light of what little it hit, so a view of
++            // the floor darkened the room: half of it is the room's light kept. One that hit nothing at all takes the
++            // room's light, or without it a tenth of the sky's, the least a room with openings gets.
++            if (own.w > 0) light = room_ok ? lerp(hit_mean, room, 0.5) : hit_mean;
++            else light = room_ok ? room : sky_mean * 0.1;
          } else if (dir.z > -0.05) {
              light = sky_mean;
              float3 far = project(inv, dir, size);
@@ -803,7 +848,26 @@ index 39a3231..585c609 100644
              }
          } else {
              light = own.w > 0 ? hit_mean : sky_mean * 0.25;
-@@ -1118,3 +1163,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+         }
+     }
+-    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(light);
+     lights[gi] = float4(light, 1);
+     GroupMemoryBarrierWithGroupSync();
+     for (uint c = 32; c > 1; c >>= 1) {
+         if (active && gi < c) lights[gi] += lights[gi + c];
+         GroupMemoryBarrierWithGroupSync();
+     }
++    float3 s = lights[0].rgb + lights[1].rgb;
++    // AURIX: each direction's light a third of the way to the probe's mean: one texel took the picture of last frame
++    // where its ray met it, and glossy floors and faces showed that picture again, moved (a repeated scene, specks
++    // of light on the character). The probe's mean is unchanged.
++    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(lerp(light, s / 64, 0.35));
+     if (gi == 0 && active) {
+-        float3 s = lights[0].rgb + lights[1].rgb;
+         means.Store(p * 4, e5(s / 64));
+         uint shift = (p & 1) * 16;
+         uint old;
+@@ -1118,3 +1196,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
      }
      made
  }
