@@ -142,7 +142,7 @@ index 300d328..9a8af48 100644
  //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
  //!   once, and then nothing more (the interface stays, unused).
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index 607bc8b..184af2e 100644
+index 607bc8b..31109da 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
 @@ -1570,8 +1570,12 @@ pub(crate) fn present(
@@ -207,6 +207,61 @@ index 607bc8b..184af2e 100644
                      }
                  }
                  let to_show: Vec<_> = pictures
+@@ -1908,13 +1938,16 @@ fn pace_from_made() -> bool {
+     *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
+ }
+ 
+-/// The most [`pacer`] waits for that picture and moves what waits by: a
+-/// step less a margin, so the title's own picture (planned at
+-/// `interval * each / (each + 1)`) stays ahead of its next present.
++/// The most [`pacer`] waits for that picture and moves what waits by: half a
++/// step, so the title's own picture (planned at `interval * each / (each + 1)`)
++/// stays half a step ahead of its next present. With a whole step it was
++/// planned a millisecond before that present, and a title whose frame times
++/// vary (at 15 to 25 a second, the card near its memory) sent its next frame
++/// first: its own picture then went out late, right before the next generated
++/// one, two pictures together and a gap after them, seen as the same scene
++/// shown twice.
+ fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
+-    let slot = interval / (each.max(1) + 1);
+-    let margin = Duration::from_millis(1).min(slot / 4);
+-    slot.saturating_sub(margin)
++    interval / (each.max(1) + 1) / 2
+ }
+ 
+ /// Of the pictures that wait, the next to show at `now`, and how many due
+@@ -2122,12 +2155,14 @@ mod pacing_tests {
+             for each in 1..=3u32 {
+                 let interval = Duration::from_millis(interval);
+                 let cap = anchor_wait_cap(interval, each);
+-                // The title's own picture, moved by the most the pacer waits.
+-                assert!(interval * each / (each + 1) + cap < interval);
++                // The title's own picture, moved by the most the pacer waits:
++                // still half a step ahead of the next frame.
++                let slot = interval / (each + 1);
++                assert!(interval * each / (each + 1) + cap + slot / 2 <= interval);
+             }
+         }
+-        assert_eq!(anchor_wait_cap(Duration::from_millis(66), 1), Duration::from_millis(32));
+-        assert_eq!(anchor_wait_cap(Duration::from_millis(64), 3), Duration::from_millis(15));
++        assert_eq!(anchor_wait_cap(Duration::from_millis(66), 1), Duration::from_micros(16_500));
++        assert_eq!(anchor_wait_cap(Duration::from_millis(64), 3), Duration::from_millis(8));
+     }
+ 
+     /// A camera at `at`, turned by `yaw` radians about its up axis.
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index 7e22624..ba7f473 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -6211,7 +6211,7 @@ impl State {
+         crate::meshsteps::lap(crate::meshsteps::Step::D_PUSH);
+         drop(_steps);
+         laps.lap(crate::census::STEP_R_DEFER);
+-        if self.deferred.len() >= crate::meshrecords::batch_size() {
++        if self.deferred.len() >= crate::meshrecords::batch_limit() {
+             crate::meshsteps::reason(crate::meshsteps::Ctr::R_FULL);
+             self.flush_mesh(list);
+         }
 diff --git a/crates/larp-gpu/src/dxgi.rs b/crates/larp-gpu/src/dxgi.rs
 index 52bd17f..f448954 100644
 --- a/crates/larp-gpu/src/dxgi.rs
@@ -221,7 +276,7 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 04490d3..dff2d2e 100644
+index 04490d3..83a15e7 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -1530,6 +1530,7 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
@@ -284,7 +339,15 @@ index 04490d3..dff2d2e 100644
  impl PlanePass {
      /// The root signature and pipeline for a twin of 16-bit steps (`steps`)
      /// or of floats and the depth format `format`.
-@@ -13682,6 +13721,7 @@ impl Meter {
+@@ -13516,6 +13555,7 @@ impl Meter {
+         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
+         let batch_dropped = MESH_GROUPS[2].swap(0, Ordering::Relaxed);
+         let batch_most = MESH_GROUPS[3].swap(0, Ordering::Relaxed);
++        crate::meshrecords::batch_report(batch_dropped);
+         if batch_most > 0 && crate::cardzones::times() {
+             tracing::info!(
+                 most_mb = batch_most as f64 / (1 << 20) as f64,
+@@ -13682,6 +13722,7 @@ impl Meter {
              self.logged = std::time::Instant::now();
              self.intervals_line();
              crate::reflex::line();
@@ -292,7 +355,7 @@ index 04490d3..dff2d2e 100644
              #[cfg(feature = "diagnostics")]
              crate::descriptor::makings_line();
              #[cfg(feature = "diagnostics")]
-@@ -14008,9 +14048,25 @@ impl Host {
+@@ -14008,9 +14049,25 @@ impl Host {
              // one. Copied whole, that is the title's picture; else it is the back buffer once the first plane is
              // drawn on it scaled, below: Intel's swap chain takes no HUD-less picture of another size than its back
              // buffer (play77, RX 5700 XT: a 1920x1080 picture under a 3840x2160 interface, "hudless and backbuffer
@@ -397,6 +460,62 @@ index a09eeef..cae919d 100644
  pub mod copyback;
  #[cfg(feature = "diagnostics")]
  mod constcheck;
+diff --git a/crates/larp-gpu/src/meshrecords.rs b/crates/larp-gpu/src/meshrecords.rs
+index ceeb424..9e8eec6 100644
+--- a/crates/larp-gpu/src/meshrecords.rs
++++ b/crates/larp-gpu/src/meshrecords.rs
+@@ -402,6 +402,51 @@ pub(crate) fn batch_size() -> usize {
+     })
+ }
+ 
++/// The most records a batch takes now: [`batch_size`], halved after a report
++/// in which records ran empty for want of room in the ring (down to 8), and grown back by 8 after every
++/// 30 reports without. A record that runs empty draws nothing for that frame: a car's body
++/// or a wall goes dark or away and comes back (a red car blinking black on a bridge, the
++/// densest streets). Smaller batches take less of the ring each, at a few more barriers.
++pub(crate) fn batch_limit() -> usize {
++    use std::sync::atomic::Ordering::Relaxed;
++    let most = batch_size();
++    match BATCH_CAP.load(Relaxed) {
++        0 => most,
++        cap => cap.min(most),
++    }
++}
++
++static BATCH_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++static BATCH_QUIET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// The frame report: `dropped` records ran empty for want of room since the last one.
++pub(crate) fn batch_report(dropped: u64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let most = batch_size();
++    if most == 0 {
++        return;
++    }
++    let now = batch_limit();
++    if dropped > 0 {
++        BATCH_QUIET.store(0, Relaxed);
++        let next = (now / 2).max(8).min(most);
++        if next != now {
++            BATCH_CAP.store(next, Relaxed);
++            tracing::info!(from = now, to = next, "mesh records: smaller batches, the ring had no room for some");
++        }
++        return;
++    }
++    if now >= most || BATCH_QUIET.fetch_add(1, Relaxed) + 1 < 30 {
++        return;
++    }
++    BATCH_QUIET.store(0, Relaxed);
++    let next = (now + 8).min(most);
++    BATCH_CAP.store(next, Relaxed);
++    if next == most {
++        tracing::info!(n = next, "mesh records: batches back to their full size");
++    }
++}
++
+ /// The command signature of a batched record's compute pass (`draw` false:
+ /// the records' address into root parameter `param`, then a dispatch) or of
+ /// its draw (the address, then a draw), under `root`, made once.
 diff --git a/crates/larp-gpu/src/mvfg.hlsl b/crates/larp-gpu/src/mvfg.hlsl
 index 4c237f2..75f5e5b 100644
 --- a/crates/larp-gpu/src/mvfg.hlsl
