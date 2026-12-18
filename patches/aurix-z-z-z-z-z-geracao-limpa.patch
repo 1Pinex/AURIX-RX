@@ -306,7 +306,7 @@ index a09eeef..cae919d 100644
  #[cfg(feature = "diagnostics")]
  mod constcheck;
 diff --git a/crates/larp-gpu/src/mvfg.hlsl b/crates/larp-gpu/src/mvfg.hlsl
-index 4c237f2..9a31a41 100644
+index 4c237f2..75f5e5b 100644
 --- a/crates/larp-gpu/src/mvfg.hlsl
 +++ b/crates/larp-gpu/src/mvfg.hlsl
 @@ -38,6 +38,7 @@ cbuffer Constants : register(b0)
@@ -317,7 +317,25 @@ index 4c237f2..9a31a41 100644
  #define F_NOFRINGE 0x80000000u
  
  Texture2D<float4> frameA : register(t0);
-@@ -383,12 +384,14 @@ bool near_edge(bool inA_, int2 q, float zP)
+@@ -249,6 +250,17 @@ float3 lp5(Texture2D<float4> s, float2 q)
+     }
+     return a / 5.0;
+ }
++// AURIX: the same place in both real frames, as one generated frame takes it where the warp cannot be trusted. Where
++// the two are about the same, a dissolve by time; where they clearly differ (a shadow or a light that moved, which the
++// title's motion does not describe), the frame nearer in time alone, so the place shows one copy that steps instead of
++// two half-transparent ones (the repeated shadows and outlines at 3x and 4x, where the frames are far apart).
++float4 same_place(float4 a, float4 b)
++{
++    const float3 d3 = abs(a.rgb - b.rgb);
++    const float k = saturate((max(d3.r, max(d3.g, d3.b)) - 16.0) / 24.0);
++    const float wa = lerp(1.0 - t, t < 0.5 ? 1.0 : 0.0, k);
++    return a * wa + b * (1.0 - wa);
++}
+ float4 out_of(float3 c, float a)
+ {
+     if ((flags & F_HDR) != 0u)
+@@ -383,12 +395,14 @@ bool near_edge(bool inA_, int2 q, float zP)
      }
      const float dA0 = rzA(int2(float2(p) / scA));
      bool visB = visB0;
@@ -333,7 +351,7 @@ index 4c237f2..9a31a41 100644
      }
      // the character's outline as a hairline in the sky on both sides on camera turns: one sample lands right beside
      // the character in its frame and carries the soft edge; the other frame has a clean sample: use that one alone
-@@ -415,6 +418,27 @@ bool near_edge(bool inA_, int2 q, float zP)
+@@ -415,6 +429,28 @@ bool near_edge(bool inA_, int2 q, float zP)
      }
      const float wA = shA / (shA + shB);
      float4 o = cA * wA + cB * (1.0 - wA);
@@ -345,7 +363,8 @@ index 4c237f2..9a31a41 100644
 +    {
 +        const float3 dp3 = abs(cA.rgb - cB.rgb);
 +        const float dp = max(dp3.r, max(dp3.g, dp3.b)); // 8-bit steps, HDR's PQ encoded alike (enc)
-+        const float kp = saturate((dp - 20.0) / 28.0);
++        // AURIX: from 14 steps, wholly by 38 (was 20 and 48): fewer half-transparent copies at 3x and 4x
++        const float kp = saturate((dp - 14.0) / 24.0);
 +        if (kp > 0.0)
 +        {
 +            const float errA = length(mA_land - v.xy) / max(4.0, 0.6 * length(v.xy));
@@ -361,6 +380,33 @@ index 4c237f2..9a31a41 100644
      const float4 a0 = fetch(frameA, p), b0 = fetch(frameB, p);
      const float3 dd = abs(a0.rgb - b0.rgb);
      const float du = max(dd.r, max(dd.g, dd.b));
+@@ -457,7 +493,7 @@ bool near_edge(bool inA_, int2 q, float zP)
+             const float3 d0 = abs(A0 - B0);
+             const float kst = kdis * (1.0 - saturate((max(d0.r, max(d0.g, d0.b)) - 6.0) / 6.0));
+             if (kst > 0.0 && (flags & F_NOCORE) == 0u)
+-                o.rgb = lerp(o.rgb, a0.rgb * (1.0 - t) + b0.rgb * t, kst);
++                o.rgb = lerp(o.rgb, same_place(a0, b0).rgb, kst);
+             else if (kst > 0.0)
+             {
+                 const float3 Aw = lp5(frameA, qA), Bw = lp5(frameB, qB);
+@@ -468,7 +504,7 @@ bool near_edge(bool inA_, int2 q, float zP)
+     // B's part is past the frame edge and A, where the sample lands, shows something that stands still on screen (the
+     // car): neither frame has this place, so the same place in both
+     if (offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy))
+-        o = a0 * (1.0 - t) + b0 * t;
++        o = same_place(a0, b0);
+     // a thin near thing (a pole, a wire) passing between its places in A and B: both frames show the far background
+     const float z0 = min(meters(dA0), meters(rzB(r)));
+     const bool thin = visA && visB && z0 > 15.0 && meters(v.z) < z0 * 0.9;
+@@ -495,7 +531,7 @@ bool near_edge(bool inA_, int2 q, float zP)
+         const float3 dwv = abs(cA.rgb - cB.rgb);
+         const float dw = max(dwv.r, max(dwv.g, dwv.b));
+         if (du < 0.25 * dw && du < 24.0 && dw > 48.0)
+-            o = a0 * (1.0 - t) + b0 * t;
++            o = same_place(a0, b0);
+     }
+     outImg[p] = out_of(o.rgb, b0.a);
+ }
 diff --git a/crates/larp-gpu/src/mvfg.rs b/crates/larp-gpu/src/mvfg.rs
 index 1c90db1..bc5ceb2 100644
 --- a/crates/larp-gpu/src/mvfg.rs
@@ -1080,6 +1126,251 @@ index 144bb14..5263d7d 100644
 +        assert_eq!(super::start_row(0), None);
 +    }
 +}
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index a84710b..fa8f093 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -5626,6 +5626,108 @@ impl<'a> Lower<'a> {
+         self.s.m.select(c, nan, least, median)
+     }
+ 
++    /// Whether a rounding to a whole number ([`RCP_QUANTIZERS`]) reads the reciprocal `inst`
++    /// writes after at most [`RCP_QUANT_DEPTH`] float multiplies or adds ([`RCP_CARRIERS`]);
++    /// moves, selects and phis count none. Only there is a quotient one ULP off a whole step
++    /// off (the title's `ceil(w * rcp(w / 2))`); elsewhere it stays one ULP, which is not worth
++    /// [`Self::rcp_rounded`]'s cost in every shader.
++    fn rcp_quantized(&self, inst: &Inst) -> bool {
++        let p = self.x.p;
++        let r = &self.readers;
++        let mut best: HashMap<Value, u32> = HashMap::new();
++        let mut work: Vec<(Value, u32)> = inst
++            .writes
++            .iter()
++            .filter(|w| matches!(w.0, Reg::V(_)))
++            .map(|w| (w.1, 0))
++            .collect();
++        while let Some((val, depth)) = work.pop() {
++            if best.get(&val).is_some_and(|&d| d <= depth) {
++                continue;
++            }
++            best.insert(val, depth);
++            for &phi in r.phis.get(&val).into_iter().flatten() {
++                work.push((phi, depth));
++            }
++            for &(b, i) in r.insts.get(&val).into_iter().flatten() {
++                let u = &p.blocks[b].insts[i];
++                let operands = crate::ir::operand_reads(p, u);
++                let regs: Vec<Reg> = u
++                    .reads
++                    .iter()
++                    .filter(|rd| rd.1 == val && operands.contains(&rd.0))
++                    .map(|rd| rd.0)
++                    .collect();
++                if regs.is_empty() {
++                    continue;
++                }
++                if RCP_QUANTIZERS.contains(&u.name()) {
++                    return true;
++                }
++                let next = if is_type_neutral_passthrough(u, &regs) {
++                    depth
++                } else if RCP_CARRIERS.contains(&u.name()) && depth < RCP_QUANT_DEPTH {
++                    depth + 1
++                } else {
++                    continue;
++                };
++                for &(wr, w) in &u.writes {
++                    if matches!(wr, Reg::V(_) | Reg::S(_)) {
++                        work.push((w, next));
++                    }
++                }
++            }
++        }
++        false
++    }
++
++    /// `r`, the host's quotient `1 / a` (within a few ULP), moved to the reciprocal rounded
++    /// to nearest (ported from `larpcity/larp` #3251).
++    fn rcp_rounded(&mut self, a: V, r: V) -> V {
++        let c = self.cur;
++        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
++        let ab = self.as_int(a);
++        let r0 = self.as_int(r);
++        let (frac, hidden) = (k(self, 0x7F_FFFF), k(self, 0x80_0000));
++        let (zero, one, k23, k255) = (k(self, 0), k(self, 1), k(self, 23), k(self, 255));
++        let ma = self.s.m.bin(c, Bin::And, ab, frac);
++        let ma = self.s.m.bin(c, Bin::Or, ma, hidden);
++        let e = self.s.m.bin(c, Bin::LShr, ab, k23);
++        let e = self.s.m.bin(c, Bin::And, e, k255);
++        let e1 = self.s.m.bin(c, Bin::Sub, e, one);
++        let top = k(self, RCP_EXP_MAX - 1);
++        let normal = self.s.m.cmp(c, pred::IULE, e1, top);
++        let mr = self.s.m.bin(c, Bin::And, r0, frac);
++        let mr = self.s.m.bin(c, Bin::Or, mr, hidden);
++        let d = self.s.m.bin(c, Bin::Mul, ma, mr);
++        let (abs, exp) = (k(self, 0x7FFF_FFFF), k(self, 0x7F80_0000));
++        let inv = self.s.m.bin(c, Bin::And, r0, abs);
++        let inv = self.as_float(inv);
++        let scale = self.s.m.bin(c, Bin::And, ab, exp);
++        let scale = self.as_float(scale);
++        let inv = self.s.m.bin(c, Bin::Mul, inv, scale);
++        let ulp = self.s.m.f32(0x3400_0000);
++        let inv = self.s.m.bin(c, Bin::Mul, inv, ulp);
++        let df = self.s.m.cast(c, Cast::SiToFp, d, self.s.t.f32);
++        let off = self.s.m.bin(c, Bin::Mul, df, inv);
++        let off = self.unary(26, off);
++        let off = self.s.m.cast(c, Cast::FpToSi, off, self.s.t.i32);
++        let rb = self.s.m.bin(c, Bin::Sub, r0, off);
++        let mr = self.s.m.bin(c, Bin::And, rb, frac);
++        let mr = self.s.m.bin(c, Bin::Or, mr, hidden);
++        let d = self.s.m.bin(c, Bin::Mul, ma, mr);
++        let d2 = self.s.m.bin(c, Bin::Shl, d, one);
++        let nma = self.s.m.bin(c, Bin::Sub, zero, ma);
++        let high = self.s.m.cmp(c, pred::SGT, d2, ma);
++        let down = self.s.m.select(c, high, one, zero);
++        let rb = self.s.m.bin(c, Bin::Sub, rb, down);
++        let low = self.s.m.cmp(c, pred::SLT, d2, nma);
++        let up = self.s.m.select(c, low, one, zero);
++        let rb = self.s.m.bin(c, Bin::Add, rb, up);
++        let rb = self.s.m.select(c, normal, rb, r0);
++        self.as_float(rb)
++    }
++
+     /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
+     /// would round to it (a tiny negative `a`), the result is `below_one`,
+     /// the largest value under 1.0 in the operation's width. Hosts differ
+@@ -11514,9 +11616,17 @@ impl<'a> Lower<'a> {
+             }
+             "v_rcp_f32" | "v_rcp_iflag_f32" => {
+                 // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
++                // AURIX: a host quotient a few ULP off is moved to the rounded reciprocal where a
++                // whole-number rounding reads it soon after (the 4x4 squares in water, puddle and
++                // glass reflections).
+                 let a = f(self, 0)?;
+                 let one = self.s.m.f32(1.0f32.to_bits());
+                 let r = self.s.m.bin(c, Bin::SDiv, one, a);
++                let r = if inst.name() == "v_rcp_f32" && self.rcp_quantized(inst) {
++                    self.rcp_rounded(a, r)
++                } else {
++                    r
++                };
+                 float(self, r)
+             }
+             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
+@@ -16185,6 +16295,113 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+     }
+ }
+ 
++/// The largest exponent field [`Lower::rcp_rounded`] corrects (`larpcity/larp` #3251).
++const RCP_EXP_MAX: u32 = 251;
++
++/// Roundings to a whole number: a reciprocal they read soon after is corrected
++/// ([`Lower::rcp_quantized`]).
++const RCP_QUANTIZERS: &[&str] = &[
++    "v_ceil_f32",
++    "v_floor_f32",
++    "v_trunc_f32",
++    "v_rndne_f32",
++    "v_fract_f32",
++    "v_cvt_u32_f32",
++    "v_cvt_i32_f32",
++    "v_cvt_flr_i32_f32",
++    "v_cvt_rpi_i32_f32",
++];
++
++/// The most [`RCP_CARRIERS`] a reciprocal may pass through to a rounding and be corrected.
++const RCP_QUANT_DEPTH: u32 = 1;
++
++/// Float operations a reciprocal's error carries through on its way to a rounding.
++const RCP_CARRIERS: &[&str] = &[
++    "v_mul_f32",
++    "v_mul_legacy_f32",
++    "v_mac_f32",
++    "v_mac_legacy_f32",
++    "v_fmac_f32",
++    "v_fmac_legacy_f32",
++    "v_mad_f32",
++    "v_madak_f32",
++    "v_madmk_f32",
++    "v_mad_legacy_f32",
++    "v_fma_f32",
++    "v_fmaak_f32",
++    "v_fmamk_f32",
++    "v_fma_legacy_f32",
++    "v_add_f32",
++    "v_sub_f32",
++    "v_subrev_f32",
++    "v_min_f32",
++    "v_max_f32",
++];
++
++#[cfg(test)]
++fn rcp_rounded_bits(a: u32, r: u32) -> u32 {
++    let e = a >> 23 & 0xFF;
++    if !(1..=RCP_EXP_MAX).contains(&e) {
++        return r;
++    }
++    let ma = a & 0x7F_FFFF | 0x80_0000;
++    let d = ma.wrapping_mul(r & 0x7F_FFFF | 0x80_0000) as i32;
++    let inv = f32::from_bits(r & 0x7FFF_FFFF)
++        * f32::from_bits(a & 0x7F80_0000)
++        * f32::from_bits(0x3400_0000);
++    let off = (d as f32 * inv).round_ties_even() as i32;
++    let rb = r.wrapping_sub(off as u32);
++    let d2 = (ma.wrapping_mul(rb & 0x7F_FFFF | 0x80_0000) << 1) as i32;
++    let t = ma as i32;
++    rb.wrapping_sub(u32::from(d2 > t)).wrapping_add(u32::from(d2 < -t))
++}
++
++#[cfg(test)]
++mod rcp_tests {
++    use super::rcp_rounded_bits;
++
++    fn rounded(a: f32) -> u32 {
++        ((1.0 / f64::from(a)) as f32).to_bits()
++    }
++
++    #[test]
++    fn a_quotient_a_few_ulps_off_is_moved_to_the_rounded_reciprocal() {
++        let mut values = vec![984.0f32, 992.0, 1000.0, 1.0, 2.0, 0.5, 3.0, 0.1, -7.3];
++        values.extend([1.0f32.next_up(), 2.0f32.next_down(), 2.0f32.next_up()]);
++        values.extend([f32::MIN_POSITIVE, f32::MIN_POSITIVE * 1.5, 2.0f32.powi(124) * 1.7]);
++        let mut x = 0x1234_5678u32;
++        for _ in 0..20_000 {
++            x ^= x << 13;
++            x ^= x >> 17;
++            x ^= x << 5;
++            let e = 1 + x % 251;
++            values.push(f32::from_bits(x & 0x807F_FFFF | e << 23));
++        }
++        for a in values {
++            let want = rounded(a);
++            let exact = 1.0 / f64::from(a);
++            let ulp = f64::from_bits(exact.abs().to_bits() >> 52 << 52) / f64::from(1 << 23);
++            for off in -6i32..=6 {
++                let r = want.wrapping_add_signed(off);
++                let err = (f64::from(f32::from_bits(r)) - exact).abs();
++                if r & 0x7F80_0000 != 0 && err <= 2.5 * ulp {
++                    assert_eq!(rcp_rounded_bits(a.to_bits(), r), want, "1/{a:e}, {off} off");
++                }
++            }
++        }
++        assert_eq!(rcp_rounded_bits(984.0f32.to_bits(), 0x3A85_3409), 0x3A85_3408);
++        assert_eq!(rcp_rounded_bits(2.0f32.to_bits(), 0x3EFF_FFFB), 0x3F00_0000);
++    }
++
++    #[test]
++    fn zero_denormals_infinities_and_nans_keep_the_quotient() {
++        for a in [0.0f32, -0.0, 1e-40, f32::INFINITY, f32::NAN, 2.0f32.powi(125), f32::MAX] {
++            let r = (1.0f32 / a).to_bits();
++            assert_eq!(rcp_rounded_bits(a.to_bits(), r), r);
++        }
++    }
++}
++
+ /// Whether `u` copies, selects, or applies type-neutral bitwise/lane-shuffle
+ /// ops to `regs` without implying either float or integer interpretation on its
+ /// own.
 diff --git a/locales/de.json b/locales/de.json
 index f8e5408..eead157 100644
 --- a/locales/de.json
