@@ -797,6 +797,112 @@ index 0000000..dc88a19
 +        assert_eq!(eased(64_000, 32_000), 60_000);
 +    }
 +}
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index 78e1d19..c654aa7 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -524,6 +524,9 @@ impl Locked {
+         if lowered == 0 {
+             return Pause::Off;
+         }
++        // Where the elastic budget rose over the lowered one ([`ELASTIC_HELD`]), that is what
++        // the budget goes back to after a pause, not the lowered one under it.
++        let lowered = lowered.max(ELASTIC_HELD.load(Relaxed));
+         let budget = self.budget();
+         let mb = |b: u64| b >> 20;
+         if !self.streaming_pause() {
+@@ -1704,9 +1707,15 @@ fn loan_past_room() -> bool {
+ // its target, it goes back down by a step a frame toward the title's own,
+ // never under what the pool holds then.
+ //
+-// Only where the budget is the title's own: a budget lowered by the launch
+-// (`--stream-budget`) keeps its loan in the streaming pause and nothing
+-// else. `LARP_STREAM_ELASTIC=0` leaves the title's budget fixed.
++// A budget lowered by the launch (`--stream-budget`) is elastic too, from
++// the lowered one up to the title's own and never past it: held to a fixed
++// 2000 or 2500 MB, the title gave back what stood near the camera to load
++// what came next, and walls and objects indoors went and came back (the
++// launcher's notes of 0.4.0 saw streets fill in piece by piece the same
++// way). It rises only while the title is refused and the card has room under
++// its target, so a card of little memory stays under it; in the streaming
++// pause the loans keep it as before. `LARP_STREAM_ELASTIC_LOWERED=0` leaves
++// a lowered budget fixed, `LARP_STREAM_ELASTIC=0` every budget.
+ 
+ /// Budget refusals since the start (never reset; read as differences).
+ static REFUSED_FOR_BUDGET: AtomicU64 = AtomicU64::new(0);
+@@ -1721,9 +1730,24 @@ static ELASTIC_FRAME: AtomicU64 = AtomicU64::new(0);
+ static ELASTIC_SEEN: AtomicU64 = AtomicU64::new(0);
+ /// Whether the first rise was said.
+ static ELASTIC_SAID: AtomicU8 = AtomicU8::new(0);
++/// Where the budget was lowered by the launch: the budget the elastic one
++/// stands at now, at least the lowered one ([`Locked::settle`]); 0 elsewhere.
++static ELASTIC_HELD: AtomicU64 = AtomicU64::new(0);
+ const ELASTIC_STEP: u64 = 32 << 20;
+ const ELASTIC_CALM: u64 = 300;
+ 
++/// Whether a budget lowered by the launch is elastic (`LARP_STREAM_ELASTIC_LOWERED`, on unless
++/// `0` / `off`).
++fn elastic_lowered_on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        !std::env::var("LARP_STREAM_ELASTIC_LOWERED").ok().is_some_and(|v| {
++            let v = v.trim();
++            v == "0" || v.eq_ignore_ascii_case("off")
++        })
++    })
++}
++
+ fn elastic_on() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+     *ON.get_or_init(|| {
+@@ -1738,7 +1762,27 @@ fn elastic_on() -> bool {
+ /// Arms the elastic budget as the arena of `arena` bytes opens, when the
+ /// title's own budget stands: it is the floor, the arena the ceiling.
+ fn elastic_arm(arena: u64) {
+-    if !elastic_on() || LOWERED.load(Relaxed) != 0 {
++    if !elastic_on() {
++        return;
++    }
++    let lowered = LOWERED.load(Relaxed);
++    if lowered != 0 {
++        if !elastic_lowered_on() {
++            return;
++        }
++        let most = OWN.load(Relaxed).min(arena) & !0xFFFF;
++        if most <= lowered {
++            return;
++        }
++        ELASTIC_HELD.store(lowered, Relaxed);
++        ELASTIC_BASE.store(lowered, Relaxed);
++        ELASTIC_MOST.store(most, Relaxed);
++        tracing::info!(
++            lowered_mb = lowered >> 20,
++            most_mb = most >> 20,
++            "streamed memory: elastic budget armed over the lowered one; the pool may grow up to the title's own while \
++             it is refused and the card has room (LARP_STREAM_ELASTIC_LOWERED=0 leaves it fixed)"
++        );
+         return;
+     }
+     let Some(t) = TITLE.get() else { return };
+@@ -1822,10 +1866,18 @@ pub(crate) fn elastic_frame(frame: u64) {
+         return;
+     }
+     let l = Locked::take();
++    let lowered = LOWERED.load(Relaxed) != 0;
++    // Over a lowered budget the streaming pause is the loans' ([`Locked::settle`]).
++    if lowered && l.streaming_pause() {
++        return;
++    }
+     let (used, budget) = (l.used(), l.budget());
+     let to = next(used, budget);
+     if to != budget {
+         l.set_budget(to);
++        if lowered {
++            ELASTIC_HELD.store(to, Relaxed);
++        }
+         if to > budget && ELASTIC_SAID.swap(1, Relaxed) == 0 {
+             tracing::info!(
+                 from_mb = budget >> 20,
 diff --git a/crates/larp-gpu/src/reflex.rs b/crates/larp-gpu/src/reflex.rs
 index 6df9be4..cddb379 100644
 --- a/crates/larp-gpu/src/reflex.rs
