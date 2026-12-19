@@ -915,10 +915,10 @@ index 1c90db1..bc5ceb2 100644
 +}
 diff --git a/crates/larp-gpu/src/pacer.rs b/crates/larp-gpu/src/pacer.rs
 new file mode 100644
-index 0000000..dc88a19
+index 0000000..34e012e
 --- /dev/null
 +++ b/crates/larp-gpu/src/pacer.rs
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,164 @@
 +//! AURIX: a short queue ahead of the card, on any make of card (`LARP_SHORT_QUEUE=0` turns it
 +//! off).
 +//!
@@ -937,8 +937,12 @@ index 0000000..dc88a19
 +//! rate stays. At a higher rate the threads' own time is closer to the card's, and two are kept
 +//! queued. A wait never takes longer than half a frame nor [`LONGEST`].
 +//!
-+//! Not while a driver already paces the tick (AMD Anti-Lag 2, NVIDIA Reflex), nor while frame
-+//! generation runs, which keeps its own queue (its presents are not counted here).
++//! Not while NVIDIA Reflex paces the tick, nor while frame generation runs, which keeps its own
++//! queue (its presents are not counted here). AURIX 0.4.21: with AMD Anti-Lag 2 too. Anti-Lag 2
++//! is told at the game tick, but it paces by what the driver sees of the frames, and the pad is
++//! read inside the title's own tick: at 20 to 27 frames a second with Anti-Lag 2 on (an RX 5700 XT,
++//! 2026-12-19), mouse, keyboard and pad still lagged. The two wait at the same place; the longer
++//! wait stands, and a wait is never longer than half a frame.
 +
 +use std::sync::OnceLock;
 +use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1009,22 +1013,9 @@ index 0000000..dc88a19
 +    if interval_us == 0 { Duration::ZERO } else { LONGEST.min(Duration::from_micros(interval_us / 2)) }
 +}
 +
-+/// Whether something else paces the queue now.
++/// Whether something else paces the queue now (AURIX 0.4.21: not Anti-Lag 2, see the top).
 +fn paced_elsewhere() -> bool {
-+    crate::reflex::driver_paces()
-+        || crate::dlssfg::generated_each() != 0
-+        || crate::xefg::presents()
-+        || anti_lag_runs()
-+}
-+
-+#[cfg(windows)]
-+fn anti_lag_runs() -> bool {
-+    crate::antilag::status().is_some_and(|(running, _)| running)
-+}
-+
-+#[cfg(not(windows))]
-+fn anti_lag_runs() -> bool {
-+    false
++    crate::reflex::driver_paces() || crate::dlssfg::generated_each() != 0 || crate::xefg::presents()
 +}
 +
 +/// The title's update thread is about to run a game tick, before it reads the pad.
