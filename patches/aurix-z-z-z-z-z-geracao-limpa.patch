@@ -913,185 +913,6 @@ index 1c90db1..bc5ceb2 100644
 +        }
 +    }
 +}
-diff --git a/crates/larp-gpu/src/pacer.rs b/crates/larp-gpu/src/pacer.rs
-new file mode 100644
-index 0000000..dc88a19
---- /dev/null
-+++ b/crates/larp-gpu/src/pacer.rs
-@@ -0,0 +1,173 @@
-+//! AURIX: a short queue ahead of the card, on any make of card (`LARP_SHORT_QUEUE=0` turns it
-+//! off).
-+//!
-+//! The title's frame is a chain of three threads: its update thread reads the pad at the start
-+//! of a game tick and simulates, its render thread builds the frame's draws, its submit thread
-+//! hands them to the card. When the card is the slowest of the four, every thread runs ahead of
-+//! it and waits further down the chain, so the pad read at a tick's start reaches the screen
-+//! only after the frames queued in front of it: at 15 frames a second each of those is some
-+//! 67 ms (an RX 5500 XT, no frame generation: "it feels like the game lags behind the pad").
-+//!
-+//! So at the start of a game tick, before the pad is read, the update thread waits while more
-+//! than [`most`] of the presents the layer sent are not finished by the card: the tick then
-+//! reads the pad when the card is about to need its frame, not frames before. One frame stays
-+//! queued, so the card is not left idle while the threads build the next: at a low frame rate
-+//! (a frame of [`LOW_RATE_US`] or longer) the threads take less than a frame, and the frame
-+//! rate stays. At a higher rate the threads' own time is closer to the card's, and two are kept
-+//! queued. A wait never takes longer than half a frame nor [`LONGEST`].
-+//!
-+//! Not while a driver already paces the tick (AMD Anti-Lag 2, NVIDIA Reflex), nor while frame
-+//! generation runs, which keeps its own queue (its presents are not counted here).
-+
-+use std::sync::OnceLock;
-+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-+use std::time::{Duration, Instant};
-+
-+/// Presents the layer sent ahead, and those of them the card has finished.
-+static SENT: AtomicU64 = AtomicU64::new(0);
-+static LANDED: AtomicU64 = AtomicU64::new(0);
-+/// The time between two presents, eased (microseconds; 0 until two were seen).
-+static INTERVAL_US: AtomicU64 = AtomicU64::new(0);
-+static LAST_SENT_US: AtomicU64 = AtomicU64::new(0);
-+
-+/// Since the last line: waits, their microseconds, the longest, and waits cut short.
-+static WAITS: AtomicU64 = AtomicU64::new(0);
-+static WAITED_US: AtomicU64 = AtomicU64::new(0);
-+static LONGEST_US: AtomicU64 = AtomicU64::new(0);
-+static CUT: AtomicU64 = AtomicU64::new(0);
-+
-+/// The longest a tick waits.
-+const LONGEST: Duration = Duration::from_millis(40);
-+/// A frame this long or longer (about 40 frames a second or fewer) keeps one queued.
-+const LOW_RATE_US: u64 = 25_000;
-+
-+fn epoch() -> Instant {
-+    static EPOCH: OnceLock<Instant> = OnceLock::new();
-+    *EPOCH.get_or_init(Instant::now)
-+}
-+
-+fn on() -> bool {
-+    static ON: OnceLock<bool> = OnceLock::new();
-+    *ON.get_or_init(|| {
-+        let on = !std::env::var("LARP_SHORT_QUEUE").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
-+        tracing::info!(on, "short queue: a game tick reads the pad once the card is about to need its frame (LARP_SHORT_QUEUE)");
-+        on
-+    })
-+}
-+
-+/// A present sent ahead (`crate::host`).
-+pub(crate) fn sent() {
-+    SENT.fetch_add(1, Relaxed);
-+    let now = epoch().elapsed().as_micros() as u64;
-+    let last = LAST_SENT_US.swap(now, Relaxed);
-+    if last != 0 && now > last {
-+        let step = (now - last).min(1_000_000);
-+        let was = INTERVAL_US.load(Relaxed);
-+        INTERVAL_US.store(eased(was, step), Relaxed);
-+    }
-+}
-+
-+/// A present sent ahead has been finished by the card (`crate::host`).
-+pub(crate) fn landed() {
-+    LANDED.fetch_add(1, Relaxed);
-+}
-+
-+/// The interval eased toward a new step: an eighth of the way.
-+fn eased(was: u64, step: u64) -> u64 {
-+    if was == 0 { step } else { was - was / 8 + step / 8 }
-+}
-+
-+/// How many presents may stay unfinished by the card at a tick's start, for a frame of
-+/// `interval_us`.
-+fn most(interval_us: u64) -> u64 {
-+    if interval_us >= LOW_RATE_US { 1 } else { 2 }
-+}
-+
-+/// The longest a tick waits, for a frame of `interval_us`.
-+fn cap(interval_us: u64) -> Duration {
-+    if interval_us == 0 { Duration::ZERO } else { LONGEST.min(Duration::from_micros(interval_us / 2)) }
-+}
-+
-+/// Whether something else paces the queue now.
-+fn paced_elsewhere() -> bool {
-+    crate::reflex::driver_paces()
-+        || crate::dlssfg::generated_each() != 0
-+        || crate::xefg::presents()
-+        || anti_lag_runs()
-+}
-+
-+#[cfg(windows)]
-+fn anti_lag_runs() -> bool {
-+    crate::antilag::status().is_some_and(|(running, _)| running)
-+}
-+
-+#[cfg(not(windows))]
-+fn anti_lag_runs() -> bool {
-+    false
-+}
-+
-+/// The title's update thread is about to run a game tick, before it reads the pad.
-+pub fn tick_begin() {
-+    if !on() || paced_elsewhere() {
-+        return;
-+    }
-+    let interval = INTERVAL_US.load(Relaxed);
-+    let (most, cap) = (most(interval), cap(interval));
-+    let air = || SENT.load(Relaxed).saturating_sub(LANDED.load(Relaxed));
-+    if cap.is_zero() || air() <= most {
-+        return;
-+    }
-+    let _zone = larp_tracy::zone!("short queue: the wait before the game tick");
-+    let start = Instant::now();
-+    loop {
-+        if air() <= most {
-+            break;
-+        }
-+        if start.elapsed() >= cap {
-+            CUT.fetch_add(1, Relaxed);
-+            break;
-+        }
-+        std::thread::sleep(Duration::from_micros(500));
-+    }
-+    let us = start.elapsed().as_micros() as u64;
-+    WAITS.fetch_add(1, Relaxed);
-+    WAITED_US.fetch_add(us, Relaxed);
-+    LONGEST_US.fetch_max(us, Relaxed);
-+}
-+
-+/// The log's line of what was counted since the last.
-+pub(crate) fn line() {
-+    let waits = WAITS.swap(0, Relaxed);
-+    if waits == 0 {
-+        return;
-+    }
-+    tracing::debug!(
-+        "short queue since the last line: {} waits before a game tick, {:.1} ms on average, the longest {:.1} ms, {} cut \
-+         short; a frame {:.1} ms",
-+        waits,
-+        WAITED_US.swap(0, Relaxed) as f64 / 1e3 / waits as f64,
-+        LONGEST_US.swap(0, Relaxed) as f64 / 1e3,
-+        CUT.swap(0, Relaxed),
-+        INTERVAL_US.load(Relaxed) as f64 / 1e3,
-+    );
-+}
-+
-+#[cfg(test)]
-+mod aurix_tests {
-+    use super::{LONGEST, cap, eased, most};
-+    use std::time::Duration;
-+
-+    #[test]
-+    fn the_short_queue_keeps_one_frame_at_a_low_rate_and_two_above() {
-+        assert_eq!(most(66_000), 1);
-+        assert_eq!(most(25_000), 1);
-+        assert_eq!(most(16_600), 2);
-+        // No wait before two presents were seen; half a frame at most, never past the longest.
-+        assert_eq!(cap(0), Duration::ZERO);
-+        assert_eq!(cap(30_000), Duration::from_millis(15));
-+        assert_eq!(cap(200_000), LONGEST);
-+        // Eased an eighth of the way, the first step taken whole.
-+        assert_eq!(eased(0, 40_000), 40_000);
-+        assert_eq!(eased(64_000, 32_000), 60_000);
-+    }
-+}
 diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
 index 78e1d19..c654aa7 100644
 --- a/crates/larp-gpu/src/pager.rs
@@ -1618,6 +1439,20 @@ index 39a3231..7805238 100644
 +        }
 +    }
 +}
+diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
+index a41d8a7..2db9a00 100644
+--- a/crates/larp-gpu/src/shader_cache.rs
++++ b/crates/larp-gpu/src/shader_cache.rs
+@@ -145,6 +145,9 @@ fn host_values(hash: &mut blake3::Hasher) {
+     if larp_shader::emit::legacy_mul_plain() {
+         hash.update(b"LARP_LEGACY_MUL_PLAIN=1");
+     }
++    if larp_shader::emit::legacy_mul_nan_zero() {
++        hash.update(b"LARP_LEGACY_MUL_NAN=1");
++    }
+     if larp_shader::emit::trim_guards() {
+         hash.update(b"LARP_TRIM_GUARDS=1");
+     }
 diff --git a/crates/larp-gpu/src/sharpen.rs b/crates/larp-gpu/src/sharpen.rs
 index b2c3d05..ca16651 100644
 --- a/crates/larp-gpu/src/sharpen.rs
