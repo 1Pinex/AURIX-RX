@@ -456,7 +456,11 @@ pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
     pieces.push(("fit_screen", render + output_cost(w, h)));
     let world = 0.5 * percent(s, "draw_scale", 0.6) + 0.2 * (percent(s, "crowd_density", 0.5) + percent(s, "traffic_density", 0.5)) / 2.0;
     pieces.push(("fit_world", world));
-    pieces.push(("fit_layer", 0.45));
+    // AURIX 0.4.21: the layer's own account, measured on an RX 5700 XT of 8 GB at the menu (1.57 GB,
+    // of it 0.36 the textures': the alias pool 0.87, the fed heap and the copies the rest). At 0.45
+    // the estimate said "fits" for settings that held 6.9 GB of a 6.6 GB budget and moved 1.1 GB more
+    // to the PC's memory for a whole session.
+    pieces.push(("fit_layer", 1.2));
     let up = s.get("upscaler");
     let upscaler = if up.starts_with("fsr ") {
         0.1
