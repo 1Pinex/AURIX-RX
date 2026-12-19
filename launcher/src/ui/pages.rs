@@ -444,6 +444,15 @@ impl App {
                     ui.add_space(8.0);
                 }
             });
+            // The last session's card filled and the layer took the streamed textures lower by
+            // itself (`card memory: full` in its log): said here, where the settings that keep
+            // the card under its limit are.
+            let dropped = perf::Last::from_text(self.s.get("perf_last")).map_or(0, |l| l.dropped);
+            if dropped > 0 {
+                ui.add_space(6.0);
+                let key = if dropped >= 2 { "fit_dropped_2" } else { "fit_dropped_1" };
+                ui.label(RichText::new(self.t(key)).font(small()).color(c::WARN));
+            }
             let can_trim = fit.verdict == perf::Verdict::Over && !perf::trim_to_fit(&self.s, vram, screen).is_empty();
             if can_trim || self.trim_undo.is_some() {
                 ui.add_space(8.0);

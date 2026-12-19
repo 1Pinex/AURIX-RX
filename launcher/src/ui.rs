@@ -1588,7 +1588,8 @@ impl App {
         }
         let nvidia = self.has_nvidia;
         let cost = perf::cost(&self.s, (hw.screen_w, hw.screen_h), self.threads, nvidia);
-        let last = perf::Last { fps: m.fps, low: m.low, minutes: m.seconds / 60.0, cost, gpu: hw.gpu.clone(), stamp };
+        let dropped = perf::textures_dropped(&log);
+        let last = perf::Last { fps: m.fps, low: m.low, minutes: m.seconds / 60.0, cost, gpu: hw.gpu.clone(), stamp, dropped };
         self.s.set("perf_last", last.to_text());
     }
 

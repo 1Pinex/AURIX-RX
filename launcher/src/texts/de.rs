@@ -67,6 +67,8 @@ pub static T: &[(&str, &str)] = &[
     ("find_title", "Gefundene Einstellungen"),
     ("first_person", "Beim Start in der Ich-Perspektive"),
     ("first_person_note", "F7 wechselt im Spiel"),
+    ("fit_dropped_1", "In der letzten Sitzung war der Speicher der Karte voll, daher liefen die Texturen bis zum Beenden 1 Stufe unter dem Maximum. Leichtere Texturen, Sichtweite oder Bildgenerierung halten die Karte unter ihrem Limit."),
+    ("fit_dropped_2", "In der letzten Sitzung war der Speicher der Karte voll, daher liefen die Texturen bis zum Beenden 2 Stufen unter dem Maximum. Leichtere Texturen, Sichtweite oder Bildgenerierung halten die Karte unter ihrem Limit."),
     ("fit_fits", "Passt mit Reserve"),
     ("fit_framegen", "Bildgenerierung"),
     ("fit_game", "Spiel"),

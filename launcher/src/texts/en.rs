@@ -67,6 +67,8 @@ pub static T: &[(&str, &str)] = &[
     ("find_title", "Settings found"),
     ("first_person", "First-person view at the start"),
     ("first_person_note", "F7 switches while playing"),
+    ("fit_dropped_1", "Last session the card's memory filled up, so textures ran 1 level below full until the game closed. Lighter textures, distance or frame generation keep the card under its limit."),
+    ("fit_dropped_2", "Last session the card's memory filled up, so textures ran 2 levels below full until the game closed. Lighter textures, distance or frame generation keep the card under its limit."),
     ("fit_fits", "Fits with room to spare"),
     ("fit_framegen", "Frame generation"),
     ("fit_game", "Game"),

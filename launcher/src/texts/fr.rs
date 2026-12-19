@@ -67,6 +67,8 @@ pub static T: &[(&str, &str)] = &[
     ("find_title", "Réglages trouvés"),
     ("first_person", "Vue à la première personne au démarrage"),
     ("first_person_note", "F7 change en jeu"),
+    ("fit_dropped_1", "Lors de la dernière partie, la mémoire de la carte s'est remplie et les textures sont restées 1 niveau sous le maximum jusqu'à la fermeture du jeu. Des textures, une distance ou une génération d'images plus légères gardent la carte sous sa limite."),
+    ("fit_dropped_2", "Lors de la dernière partie, la mémoire de la carte s'est remplie et les textures sont restées 2 niveaux sous le maximum jusqu'à la fermeture du jeu. Des textures, une distance ou une génération d'images plus légères gardent la carte sous sa limite."),
     ("fit_fits", "Tient largement"),
     ("fit_framegen", "Génération d'images"),
     ("fit_game", "Jeu"),

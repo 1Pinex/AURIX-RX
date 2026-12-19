@@ -139,6 +139,30 @@ pub fn read_log(path: &std::path::Path, warmup: f64, keep: u64) -> Option<Measur
     parse(&String::from_utf8_lossy(&bytes), warmup)
 }
 
+/// The levels below the texture detail picked that the layer took the streamed textures to by
+/// itself in the session of the log at `path`, the card's memory full for some seconds (its
+/// "card memory: full ... Streamed textures are now N levels below" lines, the most of them);
+/// 0 when none. The whole log is read, a line at a time: the drop is said once, early.
+pub fn textures_dropped(path: &std::path::Path) -> u32 {
+    use std::io::BufRead;
+    let Ok(f) = std::fs::File::open(path) else { return 0 };
+    std::io::BufReader::new(f)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| dropped_in(&plain(&String::from_utf8_lossy(&line))))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The levels a "card memory: full" line says the streamed textures were taken to.
+fn dropped_in(line: &str) -> Option<u32> {
+    const KEY: &str = "Streamed textures are now ";
+    let at = line.find(KEY)? + KEY.len();
+    let rest = &line[at..];
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    rest[..end].parse().ok().filter(|n| *n > 0)
+}
+
 /// The last session's measure as kept in `launcher.ini` (`perf_last`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Last {
@@ -150,12 +174,23 @@ pub struct Last {
     pub gpu: String,
     /// When the log was written (seconds since 1970), so that one log is read once.
     pub stamp: u64,
+    /// The levels the layer took off the streamed textures by itself that session, the card's
+    /// memory full ([`textures_dropped`]); 0 when none.
+    pub dropped: u32,
 }
 
 impl Last {
     pub fn to_text(&self) -> String {
         let low = self.low.map_or(String::new(), |l| format!("{l:.1}"));
-        format!("fps={:.1};low={low};min={:.0};cost={:.3};stamp={};gpu={}", self.fps, self.minutes, self.cost, self.stamp, self.gpu.replace(';', ","))
+        format!(
+            "fps={:.1};low={low};min={:.0};cost={:.3};stamp={};drop={};gpu={}",
+            self.fps,
+            self.minutes,
+            self.cost,
+            self.stamp,
+            self.dropped,
+            self.gpu.replace(';', ",")
+        )
     }
 
     pub fn from_text(text: &str) -> Option<Last> {
@@ -168,6 +203,7 @@ impl Last {
                 "min" => l.minutes = v.parse().unwrap_or(0.0),
                 "cost" => l.cost = v.parse().ok()?,
                 "stamp" => l.stamp = v.parse().unwrap_or(0),
+                "drop" => l.dropped = v.parse().unwrap_or(0),
                 "gpu" => l.gpu = v.trim().to_owned(),
                 _ => {}
             }
@@ -523,12 +559,31 @@ mod tests {
 
     #[test]
     fn the_last_session_keeps_in_one_line() {
-        let l = Last { fps: 24.25, low: Some(17.0), minutes: 42.0, cost: 1.0, gpu: "AMD Radeon RX 5700 XT".into(), stamp: 7 };
+        let l = Last { fps: 24.25, low: Some(17.0), minutes: 42.0, cost: 1.0, gpu: "AMD Radeon RX 5700 XT".into(), stamp: 7, dropped: 2 };
         let back = Last::from_text(&l.to_text()).unwrap();
         assert!((back.fps - 24.3).abs() < 0.01 || (back.fps - 24.2).abs() < 0.01);
         assert_eq!(back.gpu, l.gpu);
         assert_eq!(back.stamp, 7);
+        assert_eq!(back.dropped, 2);
         assert!(Last::from_text("").is_none());
+        // A line kept by an earlier version, with no drop: none.
+        assert_eq!(Last::from_text("fps=30.0;low=;min=5;cost=1.000;stamp=3;gpu=x").unwrap().dropped, 0);
+    }
+
+    #[test]
+    fn the_logs_full_card_lines_give_the_textures_dropped() {
+        let line = "\u{1b}[33m WARN\u{1b}[0m aurix_gpu::cardmem: card memory: full, 4100 MB in use of a budget of 3900 MB for 5 s: the system moves what is past the budget to the PC's memory and the card's frames take many times longer. Streamed textures are now 2 levels below the title's choice, for this run";
+        assert_eq!(dropped_in(&plain(line)), Some(2));
+        assert_eq!(dropped_in("card memory: full, 1 MB: nothing is taken off by the layer"), None);
+        let dir = std::env::temp_dir().join(format!("aurix-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("play.log");
+        std::fs::write(&log, format!("{LOG}{}\n{}\n", line.replace("now 2", "now 1"), line)).unwrap();
+        assert_eq!(textures_dropped(&log), 2);
+        std::fs::write(&log, LOG).unwrap();
+        assert_eq!(textures_dropped(&log), 0);
+        assert_eq!(textures_dropped(&dir.join("missing.log")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -546,7 +601,7 @@ mod tests {
     #[test]
     fn a_session_on_the_same_card_calibrates_the_estimate() {
         let mut s = Settings::default();
-        let last = Last { fps: 30.0, low: None, minutes: 10.0, cost: 1.0, gpu: "RX 5700 XT".into(), stamp: 0 };
+        let last = Last { fps: 30.0, low: None, minutes: 10.0, cost: 1.0, gpu: "RX 5700 XT".into(), stamp: 0, dropped: 0 };
         let e = estimate(&s, "RX 5700 XT", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
         assert!(e.calibrated && (e.mid() - 30.0).abs() < 1e-9);
         // FSR performance: fewer pixels, more frames.
@@ -566,7 +621,7 @@ mod tests {
     fn the_frame_rate_limit_cuts_the_range() {
         let mut s = Settings::default();
         s.set("frame_rate", "30");
-        let last = Last { fps: 40.0, low: None, minutes: 10.0, cost: 1.0, gpu: "X".into(), stamp: 0 };
+        let last = Last { fps: 40.0, low: None, minutes: 10.0, cost: 1.0, gpu: "X".into(), stamp: 0, dropped: 0 };
         let e = estimate(&s, "X", 8.0, (1920, 1080), 16, Some(&last)).unwrap();
         assert_eq!(e.hi, 30.0);
         assert_eq!(e.capped, Some(30.0));

@@ -67,6 +67,8 @@ pub static T: &[(&str, &str)] = &[
     ("find_title", "Impostazioni trovate"),
     ("first_person", "Prima persona all'avvio"),
     ("first_person_note", "F7 la cambia durante il gioco"),
+    ("fit_dropped_1", "Nell'ultima partita la memoria della scheda si è riempita e le texture sono rimaste 1 livello sotto il massimo fino alla chiusura del gioco. Texture, distanza o generazione di fotogrammi più leggere mantengono la scheda nel suo limite."),
+    ("fit_dropped_2", "Nell'ultima partita la memoria della scheda si è riempita e le texture sono rimaste 2 livelli sotto il massimo fino alla chiusura del gioco. Texture, distanza o generazione di fotogrammi più leggere mantengono la scheda nel suo limite."),
     ("fit_fits", "Ci sta con margine"),
     ("fit_framegen", "Generazione di fotogrammi"),
     ("fit_game", "Gioco"),
