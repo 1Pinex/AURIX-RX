@@ -275,6 +275,46 @@ index 52bd17f..f448954 100644
          *slot = unit;
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
+diff --git a/crates/larp-gpu/src/fgcadence.rs b/crates/larp-gpu/src/fgcadence.rs
+index d1ccd3a..b005ca0 100644
+--- a/crates/larp-gpu/src/fgcadence.rs
++++ b/crates/larp-gpu/src/fgcadence.rs
+@@ -30,7 +30,13 @@ impl Cadence {
+         let step = clamp_step(step);
+         let interval = self.interval.map_or(step, |last| ((last + step) / 2).min(step));
+         self.interval = Some(interval);
+-        Some(interval)
++        // AURIX: the title's own picture is planned half a pace after the generated one; with
++        // the frame time swinging (driving fast), a frame shorter than the pace by a quarter came
++        // before that picture went out, and it went out late, right before the next generated
++        // one: two pictures together and a gap, seen as the scene repeated (one frame in five in
++        // a drive). The pace is no longer than the step before either, so the plan follows the
++        // shorter of the two last frames.
++        Some(previous.map_or(interval, |p| interval.min(clamp_step(p))))
+     }
+ }
+ 
+@@ -126,6 +132,20 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn fg_pacing_a_swinging_frame_time_plans_by_the_shorter_step() {
++        let mut c = Cadence::default();
++        assert_eq!(c.observe(ms(30)), Some(ms(30)));
++        assert_eq!(c.observe(ms(40)), Some(ms(30)));
++        assert_eq!(c.observe(ms(30)), Some(ms(30)));
++        assert_eq!(c.observe(ms(45)), Some(ms(30)));
++        for _ in 0..10 {
++            c.observe(ms(40));
++        }
++        let pace = c.observe(ms(40)).unwrap();
++        assert!(pace <= ms(40) && pace >= ms(39));
++    }
++
+     #[test]
+     fn fg_pacing_hitches_are_skipped_and_the_pace_comes_back() {
+         let mut c = Cadence::default();
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
 index 04490d3..83dff05 100644
 --- a/crates/larp-gpu/src/host.rs

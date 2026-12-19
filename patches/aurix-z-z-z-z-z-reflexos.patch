@@ -25,7 +25,7 @@ index a5c5823..76d43c6 100644
          if v.eq_ignore_ascii_case("off") {
              return None;
 diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
-index a84710b..f6ed773 100644
+index a84710b..18e5aca 100644
 --- a/crates/larp-shader/src/emit/lower.rs
 +++ b/crates/larp-shader/src/emit/lower.rs
 @@ -5626,6 +5626,108 @@ impl<'a> Lower<'a> {
@@ -155,7 +155,7 @@ index a84710b..f6ed773 100644
                  float(self, r)
              }
              "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
-@@ -16185,6 +16295,106 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+@@ -16185,6 +16295,107 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
      }
  }
  
@@ -163,11 +163,12 @@ index a84710b..f6ed773 100644
 +const RCP_EXP_MAX: u32 = 251;
 +
 +/// Roundings to a whole number: a reciprocal they read soon after is corrected
-+/// ([`Lower::rcp_quantized`]). AURIX: the float roundings only, where the title's squares
-+/// come from (`ceil(w * rcp(w / 2))`); a conversion to an integer is left with the card's
-+/// own reciprocal, as the console computes it: the integer steps of picture and video code
-+/// (a TV's programme came out broken) are written around the reciprocal the card gives.
-+const RCP_QUANTIZERS: &[&str] = &["v_ceil_f32", "v_floor_f32", "v_trunc_f32", "v_rndne_f32", "v_fract_f32"];
++/// ([`Lower::rcp_quantized`]). AURIX: the rounding up only, where the title's squares come
++/// from (`ceil(w * rcp(w / 2))`); every other rounding and conversion is left with the card's
++/// own reciprocal, as the console computes it: the steps of picture and video code (a TV's
++/// programme came out broken, still so with the floors and fractions corrected) are written
++/// around the reciprocal the card gives.
++const RCP_QUANTIZERS: &[&str] = &["v_ceil_f32"];
 +
 +/// The most [`RCP_CARRIERS`] a reciprocal may pass through to a rounding and be corrected.
 +const RCP_QUANT_DEPTH: u32 = 1;
