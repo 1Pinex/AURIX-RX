@@ -1175,7 +1175,7 @@ index 6df9be4..cddb379 100644
      let wanted = WANTED.load(Relaxed);
      if GIVEN.load(Relaxed) != wanted {
 diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
-index 39a3231..7723644 100644
+index 39a3231..7805238 100644
 --- a/crates/larp-gpu/src/screenprobes.rs
 +++ b/crates/larp-gpu/src/screenprobes.rs
 @@ -313,6 +313,7 @@ struct Pass {
@@ -1336,13 +1336,21 @@ index 39a3231..7723644 100644
  groupshared float4 hits[64];
  groupshared float2 logs[64];
  groupshared float4 lights[64];
-@@ -577,26 +665,42 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -576,27 +664,49 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     float3 dir = texel_direction(tid.xy, n);
      float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
      float scale = asfloat(k_before.Load(0)) * asfloat(k_now.Load(4));
-     scale = (scale > 0.25 && scale < 4) ? scale : 1;
+-    scale = (scale > 0.25 && scale < 4) ? scale : 1;
 -    float2 hsize = float2(history_w, history_h);
++    // AURIX: a jump of the exposure past 4x between two frames (at night, toward a street light or
++    // away from it) is held at 4x, not taken as no change: the bounce light was off by the whole jump
++    // for that frame, and the scene flashed bright or went dark at once. Only a value that is not a
++    // number (no exposure read) counts as no change.
++    scale = (scale > 0 && scale < 1e20) ? clamp(scale, 0.25, 4) : 1;
      bool hit = false;
 +    bool fresh = true;
++    // AURIX: whether this direction's light is daylight coming in through a window or a door.
++    bool window_light = false;
      float3 light = 0;
      int2 hi = int2(size) - 1;
      float last = 0;
@@ -1382,7 +1390,7 @@ index 39a3231..7723644 100644
              break;
          }
          last = t;
-@@ -604,7 +708,8 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -604,7 +714,8 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      // A hit far brighter than the probe's others (a lamp, the sun on a small surface: a speck once gathered) is
      // brought to 8 x the geometric mean of the probe's hits, by luminance.
      float lum = dot(light, float3(0.2126, 0.7152, 0.0722));
@@ -1392,7 +1400,7 @@ index 39a3231..7723644 100644
      GroupMemoryBarrierWithGroupSync();
      for (uint a = 32; a > 0; a >>= 1) {
          if (active && gi < a) logs[gi] += logs[gi + a];
-@@ -612,7 +717,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -612,7 +723,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      }
      float cap = logs[0].y > 0 ? 8 * exp2(logs[0].x / logs[0].y) : 0;
      if (hit && lum > cap) light *= cap / lum;
@@ -1401,7 +1409,7 @@ index 39a3231..7723644 100644
      GroupMemoryBarrierWithGroupSync();
      for (uint b = 32; b > 0; b >>= 1) {
          if (active && gi < b) hits[gi] += hits[gi + b];
-@@ -620,42 +725,82 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -620,42 +731,85 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      }
      float4 own = hits[0];
      float3 hit_mean = own.w > 0 ? own.rgb / own.w : 0;
@@ -1432,6 +1440,7 @@ index 39a3231..7723644 100644
 +            // mean sky's light in a room, so a door or a window does not light whoever stands before it white, nor
 +            // leave a silvery sheen on them when the sun is strong.
 +            light = tamed(history[history_at(origin + dir * sky_t, float2(sky_at), size)].rgb * scale, sky_most * 0.3);
++            window_light = true;
          } else if (inside) {
 -            light = hit_mean;
 +            // AURIX: a probe in a room whose rays left the picture took the light of what little it hit, so a view of
@@ -1461,7 +1470,9 @@ index 39a3231..7723644 100644
 +    // AURIX: each direction's light a third of the way to the probe's mean: one texel took the picture of last frame
 +    // where its ray met it, and glossy floors and faces showed that picture again, moved (a repeated scene, specks
 +    // of light on the character). The probe's mean is unchanged.
-+    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(lerp(light, s / 64, 0.35));
++    // AURIX: daylight through a window two thirds of the way: the room's glossy surfaces and the characters showed the
++    // window's bright opening as a silvery sheen. The light the probe gathers, its mean, changes little.
++    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(lerp(light, s / 64, window_light ? 0.65 : 0.35));
      if (gi == 0 && active) {
 -        float3 s = lights[0].rgb + lights[1].rgb;
          means.Store(p * 4, e5(s / 64));
@@ -1492,7 +1503,7 @@ index 39a3231..7723644 100644
  ";
  
  fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
-@@ -746,7 +891,7 @@ impl Pass {
+@@ -746,7 +900,7 @@ impl Pass {
              Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
          };
          let code = |entry| crate::host::compile(SOURCE, entry, s!("cs_5_1"));
@@ -1501,7 +1512,7 @@ index 39a3231..7723644 100644
          // SAFETY: the descriptions point at live parameters, ranges and code;
          // the blob's bytes are used before it is dropped; plain creations
          // and queries.
-@@ -763,13 +908,14 @@ impl Pass {
+@@ -763,13 +917,14 @@ impl Pass {
                      ..Default::default()
                  })
              };
@@ -1517,7 +1528,7 @@ index 39a3231..7723644 100644
              ];
              let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                  Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-@@ -782,7 +928,7 @@ impl Pass {
+@@ -782,7 +937,7 @@ impl Pass {
              let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
              let spare = buffer(device, 256)?;
              let sky_mean = buffer(device, 256)?;
@@ -1526,7 +1537,7 @@ index 39a3231..7723644 100644
          }
      }
  
-@@ -974,7 +1120,7 @@ fn traced_pass(
+@@ -974,7 +1129,7 @@ fn traced_pass(
          history_w,
          history_h,
          INTERIOR_BITS,
@@ -1535,7 +1546,7 @@ index 39a3231..7723644 100644
          0,
          0,
      ];
-@@ -1016,6 +1162,15 @@ fn traced_pass(
+@@ -1016,6 +1171,15 @@ fn traced_pass(
          l.SetPipelineState(&pass.trace);
          l.Dispatch(probes as u32, 1, 1);
      }
@@ -1551,7 +1562,7 @@ index 39a3231..7723644 100644
      for w in [&t.camera, &t.k_now, &t.k_before, &t.records, &t.means, &t.flags] {
          list.hold_copy(&w.shadow);
      }
-@@ -1118,3 +1273,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+@@ -1118,3 +1282,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
      }
      made
  }

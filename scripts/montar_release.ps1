@@ -60,8 +60,9 @@ $Itens = Get-ChildItem $Pasta | Where-Object Name -ne "vcruntime140.dll" | ForEa
 tar.exe -a -cf $Update -C $Pasta @Itens
 if ($LASTEXITCODE) { throw "tar falhou" }
 
-# Completo: o mesmo, dentro de uma pasta AURIX-RX, com a configuração AURIX de fábrica.
-Copy-Item (Join-Path $Raiz "config\launcher.ini") $Pasta
+# Completo: o mesmo, dentro de uma pasta AURIX-RX. Sem launcher.ini: numa pasta nova o launcher
+# começa com os padrões dele, e quem extrai o zip por cima de uma instalação mantém as próprias
+# escolhas.
 $Full = Join-Path $Saida "AURIX-RX-v$Versao.zip"
 if (Test-Path $Full) { Remove-Item $Full }
 tar.exe -a -cf $Full -C $Tmp AURIX-RX
