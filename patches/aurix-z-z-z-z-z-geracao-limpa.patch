@@ -915,10 +915,10 @@ index 1c90db1..bc5ceb2 100644
 +}
 diff --git a/crates/larp-gpu/src/pacer.rs b/crates/larp-gpu/src/pacer.rs
 new file mode 100644
-index 0000000..4ad5ea7
+index 0000000..dc88a19
 --- /dev/null
 +++ b/crates/larp-gpu/src/pacer.rs
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,173 @@
 +//! AURIX: a short queue ahead of the card, on any make of card (`LARP_SHORT_QUEUE=0` turns it
 +//! off).
 +//!
@@ -939,11 +939,6 @@ index 0000000..4ad5ea7
 +//!
 +//! Not while a driver already paces the tick (AMD Anti-Lag 2, NVIDIA Reflex), nor while frame
 +//! generation runs, which keeps its own queue (its presents are not counted here).
-+//!
-+//! The launcher's "lowest latency" (`LARP_LOW_LATENCY=1`, off unless asked): one frame queued at
-+//! any frame rate, and the wait taken with Anti-Lag 2 running too (Reflex and frame generation
-+//! still pace it alone). The card may then idle a moment between frames: a few frames a second
-+//! fewer at a high rate, the pad read later before each.
 +
 +use std::sync::OnceLock;
 +use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1003,20 +998,10 @@ index 0000000..4ad5ea7
 +    if was == 0 { step } else { was - was / 8 + step / 8 }
 +}
 +
-+/// Whether the launcher's "lowest latency" is on (`LARP_LOW_LATENCY`, off unless `1` / `on`).
-+fn lowest() -> bool {
-+    static ON: OnceLock<bool> = OnceLock::new();
-+    *ON.get_or_init(|| {
-+        let on = std::env::var("LARP_LOW_LATENCY").is_ok_and(|v| matches!(v.trim(), "1" | "on"));
-+        tracing::info!(on, "short queue: lowest latency, one frame queued at any rate and with Anti-Lag 2 (LARP_LOW_LATENCY)");
-+        on
-+    })
-+}
-+
 +/// How many presents may stay unfinished by the card at a tick's start, for a frame of
-+/// `interval_us`; `lowest`: one at any rate.
-+fn most(interval_us: u64, lowest: bool) -> u64 {
-+    if lowest || interval_us >= LOW_RATE_US { 1 } else { 2 }
++/// `interval_us`.
++fn most(interval_us: u64) -> u64 {
++    if interval_us >= LOW_RATE_US { 1 } else { 2 }
 +}
 +
 +/// The longest a tick waits, for a frame of `interval_us`.
@@ -1024,12 +1009,12 @@ index 0000000..4ad5ea7
 +    if interval_us == 0 { Duration::ZERO } else { LONGEST.min(Duration::from_micros(interval_us / 2)) }
 +}
 +
-+/// Whether something else paces the queue now (with "lowest latency", Anti-Lag 2 does not).
++/// Whether something else paces the queue now.
 +fn paced_elsewhere() -> bool {
 +    crate::reflex::driver_paces()
 +        || crate::dlssfg::generated_each() != 0
 +        || crate::xefg::presents()
-+        || (!lowest() && anti_lag_runs())
++        || anti_lag_runs()
 +}
 +
 +#[cfg(windows)]
@@ -1048,7 +1033,7 @@ index 0000000..4ad5ea7
 +        return;
 +    }
 +    let interval = INTERVAL_US.load(Relaxed);
-+    let (most, cap) = (most(interval, lowest()), cap(interval));
++    let (most, cap) = (most(interval), cap(interval));
 +    let air = || SENT.load(Relaxed).saturating_sub(LANDED.load(Relaxed));
 +    if cap.is_zero() || air() <= most {
 +        return;
@@ -1095,12 +1080,9 @@ index 0000000..4ad5ea7
 +
 +    #[test]
 +    fn the_short_queue_keeps_one_frame_at_a_low_rate_and_two_above() {
-+        assert_eq!(most(66_000, false), 1);
-+        assert_eq!(most(25_000, false), 1);
-+        assert_eq!(most(16_600, false), 2);
-+        // "Lowest latency": one at any rate.
-+        assert_eq!(most(16_600, true), 1);
-+        assert_eq!(most(8_000, true), 1);
++        assert_eq!(most(66_000), 1);
++        assert_eq!(most(25_000), 1);
++        assert_eq!(most(16_600), 2);
 +        // No wait before two presents were seen; half a frame at most, never past the longest.
 +        assert_eq!(cap(0), Duration::ZERO);
 +        assert_eq!(cap(30_000), Duration::from_millis(15));
@@ -1233,33 +1215,10 @@ index 6df9be4..cddb379 100644
      let wanted = WANTED.load(Relaxed);
      if GIVEN.load(Relaxed) != wanted {
 diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
-index 39a3231..711d668 100644
+index 39a3231..7805238 100644
 --- a/crates/larp-gpu/src/screenprobes.rs
 +++ b/crates/larp-gpu/src/screenprobes.rs
-@@ -99,6 +99,22 @@ pub(crate) fn fast() -> bool {
-     })
- }
- 
-+/// AURIX: how far each direction's light goes to its probe's mean past the usual third, the
-+/// launcher's "steadier indirect light" (`LARP_PROBES_CALM`: `1` / `on` is 0.7, a number 0 to 0.9
-+/// is taken as is; off, 0, unless asked). Less of last frame's picture shown again (a ghost of a
-+/// shadow at night and in rooms), the light a little less directional.
-+fn calm() -> f32 {
-+    static V: OnceLock<f32> = OnceLock::new();
-+    *V.get_or_init(|| {
-+        let v = std::env::var("LARP_PROBES_CALM").map_or(0.0, |v| match v.trim() {
-+            "1" | "on" => 0.7,
-+            v => v.parse::<f32>().map_or(0.0, |v| if v.is_finite() { v.clamp(0.0, 0.9) } else { 0.0 }),
-+        });
-+        tracing::info!(calm = v, "screen probes: steadier indirect light (LARP_PROBES_CALM)");
-+        v
-+    })
-+}
-+
- /// Whether our pass traces the probes' light (`LARP_SCREEN_PROBES_TRACE=0`: the light is left at zero).
- fn trace() -> bool {
-     static ON: OnceLock<bool> = OnceLock::new();
-@@ -313,6 +329,7 @@ struct Pass {
+@@ -313,6 +313,7 @@ struct Pass {
      sky: ID3D12PipelineState,
      place: ID3D12PipelineState,
      trace: ID3D12PipelineState,
@@ -1267,16 +1226,16 @@ index 39a3231..711d668 100644
      views: ID3D12DescriptorHeap,
      cpu: usize,
      gpu: u64,
-@@ -366,7 +383,7 @@ cbuffer C : register(b0) {
+@@ -366,7 +367,7 @@ cbuffer C : register(b0) {
      uint value; uint count; uint width; uint height;
      uint probes; uint tiles; uint have_history; uint has_stencil;
      uint steps; float reach; uint history_w; uint history_h;
 -    uint stencil_bits; uint pad0; uint pad1; uint pad2;
-+    uint stencil_bits; uint camera_in; float calm; uint pad2;
++    uint stencil_bits; uint camera_in; uint pad1; uint pad2;
  };
  RWByteAddressBuffer words : register(u0);
  RWTexture2D<uint> image : register(u1);
-@@ -406,7 +423,8 @@ void lit(uint3 id : SV_DispatchThreadID)
+@@ -406,7 +407,8 @@ void lit(uint3 id : SV_DispatchThreadID)
          float3 c = colour[p].rgb;
          if (all(c == c) && all(abs(c) < 65000)) { sum += max(c, 0); n += 1; }
      }
@@ -1286,7 +1245,7 @@ index 39a3231..711d668 100644
  }
  
  // The camera (ActivateProbes' t1+1).
-@@ -446,27 +464,101 @@ uint pack_normal(float3 n, uint rest) {
+@@ -446,27 +448,101 @@ uint pack_normal(float3 n, uint rest) {
      return b.x | (b.y << 8) | (b.z << 16) | (rest & 0xff000000u);
  }
  
@@ -1391,7 +1350,7 @@ index 39a3231..711d668 100644
          GroupMemoryBarrierWithGroupSync();
      }
      float k = asfloat(k_before.Load(0));
-@@ -476,6 +568,15 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
+@@ -476,6 +552,15 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
          float3 kept = old.w > 0 && all(old.rgb == old.rgb) ? lerp(old.rgb, now, 0.2) : now;
          sky.Store4(0, asuint(float4(kept, 1)));
      }
@@ -1407,7 +1366,7 @@ index 39a3231..711d668 100644
  }
  
  // The normal at a pixel from the depth around it (the side with the nearer depth), facing the camera.
-@@ -555,6 +656,9 @@ uint e5(float3 c) {
+@@ -555,6 +640,9 @@ uint e5(float3 c) {
      return (asuint(c.z + ef) << 18) | ((e << 4) + 0x10000000u) | (asuint(c.y + ef) << 9) | (asuint(c.x + ef) & 0x1ffu);
  }
  
@@ -1417,7 +1376,7 @@ index 39a3231..711d668 100644
  groupshared float4 hits[64];
  groupshared float2 logs[64];
  groupshared float4 lights[64];
-@@ -576,27 +680,49 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -576,27 +664,49 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      float3 dir = texel_direction(tid.xy, n);
      float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
      float scale = asfloat(k_before.Load(0)) * asfloat(k_now.Load(4));
@@ -1471,7 +1430,7 @@ index 39a3231..711d668 100644
              break;
          }
          last = t;
-@@ -604,7 +730,8 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -604,7 +714,8 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      // A hit far brighter than the probe's others (a lamp, the sun on a small surface: a speck once gathered) is
      // brought to 8 x the geometric mean of the probe's hits, by luminance.
      float lum = dot(light, float3(0.2126, 0.7152, 0.0722));
@@ -1481,7 +1440,7 @@ index 39a3231..711d668 100644
      GroupMemoryBarrierWithGroupSync();
      for (uint a = 32; a > 0; a >>= 1) {
          if (active && gi < a) logs[gi] += logs[gi + a];
-@@ -612,7 +739,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -612,7 +723,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      }
      float cap = logs[0].y > 0 ? 8 * exp2(logs[0].x / logs[0].y) : 0;
      if (hit && lum > cap) light *= cap / lum;
@@ -1490,7 +1449,7 @@ index 39a3231..711d668 100644
      GroupMemoryBarrierWithGroupSync();
      for (uint b = 32; b > 0; b >>= 1) {
          if (active && gi < b) hits[gi] += hits[gi + b];
-@@ -620,42 +747,89 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+@@ -620,42 +731,85 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
      }
      float4 own = hits[0];
      float3 hit_mean = own.w > 0 ? own.rgb / own.w : 0;
@@ -1553,11 +1512,7 @@ index 39a3231..711d668 100644
 +    // of light on the character). The probe's mean is unchanged.
 +    // AURIX: daylight through a window two thirds of the way: the room's glossy surfaces and the characters showed the
 +    // window's bright opening as a silvery sheen. The light the probe gathers, its mean, changes little.
-+    // AURIX: the launcher's steadier indirect light (`calm`, 0 when off) takes each direction further to the
-+    // mean: less of last frame's picture shown again in floors and faces (a ghost of a shadow at night and in rooms).
-+    float to_mean = window_light ? 0.65 : 0.35;
-+    if (calm > 0) to_mean = max(to_mean, calm);
-+    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(lerp(light, s / 64, to_mean));
++    if (active) image[uint2((p & 255) * 8 + tid.x, (p >> 8) * 8 + tid.y)] = e5(lerp(light, s / 64, window_light ? 0.65 : 0.35));
      if (gi == 0 && active) {
 -        float3 s = lights[0].rgb + lights[1].rgb;
          means.Store(p * 4, e5(s / 64));
@@ -1588,7 +1543,7 @@ index 39a3231..711d668 100644
  ";
  
  fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
-@@ -746,7 +920,7 @@ impl Pass {
+@@ -746,7 +900,7 @@ impl Pass {
              Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
          };
          let code = |entry| crate::host::compile(SOURCE, entry, s!("cs_5_1"));
@@ -1597,7 +1552,7 @@ index 39a3231..711d668 100644
          // SAFETY: the descriptions point at live parameters, ranges and code;
          // the blob's bytes are used before it is dropped; plain creations
          // and queries.
-@@ -763,13 +937,14 @@ impl Pass {
+@@ -763,13 +917,14 @@ impl Pass {
                      ..Default::default()
                  })
              };
@@ -1613,7 +1568,7 @@ index 39a3231..711d668 100644
              ];
              let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                  Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-@@ -782,7 +957,7 @@ impl Pass {
+@@ -782,7 +937,7 @@ impl Pass {
              let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
              let spare = buffer(device, 256)?;
              let sky_mean = buffer(device, 256)?;
@@ -1622,18 +1577,16 @@ index 39a3231..711d668 100644
          }
      }
  
-@@ -974,8 +1149,8 @@ fn traced_pass(
+@@ -974,7 +1129,7 @@ fn traced_pass(
          history_w,
          history_h,
          INTERIOR_BITS,
 -        0,
--        0,
 +        u32::from(crate::ambient::camera_in_room()),
-+        calm().to_bits(),
+         0,
          0,
      ];
-     // SAFETY: our live buffer.
-@@ -1016,6 +1191,15 @@ fn traced_pass(
+@@ -1016,6 +1171,15 @@ fn traced_pass(
          l.SetPipelineState(&pass.trace);
          l.Dispatch(probes as u32, 1, 1);
      }
@@ -1649,7 +1602,7 @@ index 39a3231..711d668 100644
      for w in [&t.camera, &t.k_now, &t.k_before, &t.records, &t.means, &t.flags] {
          list.hold_copy(&w.shadow);
      }
-@@ -1118,3 +1302,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+@@ -1118,3 +1282,15 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
      }
      made
  }

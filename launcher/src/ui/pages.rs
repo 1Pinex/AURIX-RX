@@ -553,7 +553,6 @@ impl App {
         });
         self.choice(ui, "lens_flares", "lens_flares", "lens_flares_note");
         self.choice(ui, "interior_light", "interior", "interior_note");
-        self.switch(ui, "steady_light", "steady_light", "steady_light_note");
         if !self.filtering() {
             banner(ui, self.t("live_note"), false);
         }
@@ -728,7 +727,6 @@ impl App {
         self.choice(ui, "prompts", "prompts", "prompts_note");
         self.switch(ui, "first_person", "first_person", "first_person_note");
         self.switch(ui, "anti_lag", "antilag", "antilag_note");
-        self.switch(ui, "low_latency", "low_latency", "low_latency_note");
         self.section(ui, "grp_mouse", false);
         self.choice(ui, "keyboard", "keyboard", "keyboard_note");
         self.choice(ui, "mouse_sens", "sens", "");
