@@ -250,10 +250,11 @@ impl App {
         // AURIX 0.4.19: "Support AURIX", in the card's lower right corner (the same page as
         // System > Support AURIX), opening the support page in the browser.
         let label = self.t("t_support");
-        let bw = text_w(ui, label, strong()) + 46.0;
-        let b = Rect::from_min_size(pos2(r.right() - 18.0 - bw, r.bottom() - 48.0), vec2(bw, 34.0));
+        let bw = text_w(ui, label, head_font(13.5)) + 32.0;
+        let b = Rect::from_min_size(pos2(r.right() - 18.0 - bw, r.bottom() - 50.0), vec2(bw, 34.0));
         let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(b));
-        if quiet_button(&mut corner, "\u{EB51}", label, 34.0).on_hover_text(self.t("t_support_note")).clicked() {
+        // In AURIX's red, as PLAY.
+        if button(&mut corner, label, true, bw, 34.0).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(self.t("t_support_note")).clicked() {
             paths::open(paths::SUPPORT_URL);
         }
         if let Some(l) = perf::Last::from_text(self.s.get("perf_last")).filter(|_| !self.game_was_running && self.prep.is_none()) {
