@@ -142,10 +142,38 @@ index 300d328..9a8af48 100644
  //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
  //!   once, and then nothing more (the interface stays, unused).
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index 607bc8b..31109da 100644
+index 607bc8b..1e8b309 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -1570,8 +1570,12 @@ pub(crate) fn present(
+@@ -1185,9 +1185,17 @@ impl Presenting {
+ 
+     /// The title's next frame is here: of what still waits, the generated
+     /// pictures are let go and the title's own picture is shown now.
++    ///
++    /// AURIX 0.4.21: while frames are generated, the title's own picture that
++    /// waits is let go too ([`late_own_shown`]): shown now, it went out right
++    /// before the generated picture that follows the next frame, two pictures
++    /// together and a gap after them, a car seen twice on the road (15 to 19
++    /// of some 90 a 5 s at 18 frames a second, the card near its memory). The
++    /// generated picture after it is nearer the next frame in time.
+     fn catch_up(&mut self, host: &Host) {
+         self.anchor = None;
+         let waiting = std::mem::take(&mut self.waiting);
++        let generating = generated_each() != 0;
+         for (_, shown) in waiting {
+             match shown {
+                 Shown::Generated(_) => {
+@@ -1195,6 +1203,9 @@ impl Presenting {
+                 }
+                 Shown::Kept => {
+                     LATE.fetch_add(1, Relaxed);
++                    if generating && !late_own_shown() {
++                        continue;
++                    }
+                     self.show(host, Shown::Kept);
+                 }
+             }
+@@ -1570,8 +1581,12 @@ pub(crate) fn present(
      // here whether or not this frame is generated: a copy of an earlier
      // frame's composite is never taken for a later one's.
      let hudless = crate::hudless::presented(&shown.texture);
@@ -160,7 +188,7 @@ index 607bc8b..31109da 100644
          return false;
      }
      let target = wanted();
-@@ -1788,10 +1792,17 @@ pub(crate) fn present(
+@@ -1788,10 +1803,17 @@ pub(crate) fn present(
                          failure = context.generate(list, &frame).err();
                      }
                      Of::Mvfg(context) => {
@@ -179,7 +207,7 @@ index 607bc8b..31109da 100644
                              outputs: &pictures.generated,
                              size,
                              format,
-@@ -1801,8 +1812,27 @@ pub(crate) fn present(
+@@ -1801,8 +1823,27 @@ pub(crate) fn present(
                              planes: inputs.planes,
                              depth_inverted: inputs.depth_inverted,
                              reset,
@@ -207,13 +235,21 @@ index 607bc8b..31109da 100644
                      }
                  }
                  let to_show: Vec<_> = pictures
-@@ -1908,13 +1938,16 @@ fn pace_from_made() -> bool {
+@@ -1908,13 +1949,24 @@ fn pace_from_made() -> bool {
      *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
  }
  
 -/// The most [`pacer`] waits for that picture and moves what waits by: a
 -/// step less a margin, so the title's own picture (planned at
 -/// `interval * each / (each + 1)`) stays ahead of its next present.
++/// AURIX 0.4.21: whether the title's own picture that is late when its next
++/// frame arrives is still shown (`LARP_FG_LATE_OWN=1`, as before); else it is
++/// let go while frames are generated ([`Presenting::catch_up`]).
++fn late_own_shown() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LARP_FG_LATE_OWN").is_ok_and(|v| v.trim() == "1"))
++}
++
 +/// The most [`pacer`] waits for that picture and moves what waits by: half a
 +/// step, so the title's own picture (planned at `interval * each / (each + 1)`)
 +/// stays half a step ahead of its next present. With a whole step it was
@@ -230,7 +266,18 @@ index 607bc8b..31109da 100644
  }
  
  /// Of the pictures that wait, the next to show at `now`, and how many due
-@@ -2122,12 +2155,14 @@ mod pacing_tests {
+@@ -1979,8 +2031,8 @@ fn shown_pacing() {
+     let dropped = DROPPED.load(Relaxed);
+     tracing::info!(
+         "frame generation: pictures shown {:.1} a second; between them shortest {:.1} ms, median {:.1}, 95th \
+-         percentile {:.1}, longest {:.1}; {} of {} under 8 ms, {} over 25 ms; {} of the title's own shown late, {} \
+-         generated let go",
++         percentile {:.1}, longest {:.1}; {} of {} under 8 ms, {} over 25 ms; {} of the title's own late (let go while \
++         generating), {} generated let go",
+         times.len() as f64 / seconds,
+         at(0.0),
+         at(0.5),
+@@ -2122,12 +2174,14 @@ mod pacing_tests {
              for each in 1..=3u32 {
                  let interval = Duration::from_millis(interval);
                  let cap = anchor_wait_cap(interval, each);

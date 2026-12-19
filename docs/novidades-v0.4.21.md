@@ -5,6 +5,7 @@ AURIX RX is a launcher and graphics layer tuned for AMD Radeon RX cards, built f
 
 ## What's new in v0.4.21
 - Lower input latency for mouse, keyboard and controller when AMD Anti-Lag 2 is on
+- Fewer doubled images on fast-moving cars with frame generation at a low base frame rate
 - More accurate video memory estimate in the launcher, so settings that do not fit the card are flagged and Trim to fit can bring them back within its limit
 - General cleanup and smaller fixes
 
