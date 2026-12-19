@@ -39,7 +39,7 @@ index a5c5823..76d43c6 100644
          if v.eq_ignore_ascii_case("off") {
              return None;
 diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
-index a84710b..33cb842 100644
+index a84710b..bc9a57b 100644
 --- a/crates/larp-shader/src/emit/lower.rs
 +++ b/crates/larp-shader/src/emit/lower.rs
 @@ -5626,6 +5626,108 @@ impl<'a> Lower<'a> {
@@ -151,11 +151,16 @@ index a84710b..33cb842 100644
      /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
      /// would round to it (a tiny negative `a`), the result is `below_one`,
      /// the largest value under 1.0 in the operation's width. Hosts differ
-@@ -5702,7 +5804,22 @@ impl<'a> Lower<'a> {
+@@ -5701,9 +5803,28 @@ impl<'a> Lower<'a> {
+         if self.same_fsrc(inst, 0, 1) {
              return self.s.m.bin(c, Bin::Mul, a, a);
          }
-         if super::legacy_mul_plain() {
--            return self.s.m.bin(c, Bin::Mul, a, b);
+-        if super::legacy_mul_plain() {
++        if super::legacy_mul_plain() && !super::legacy_mul_nan_zero() {
++            // The plain product, as up to 0.4.19.
+             return self.s.m.bin(c, Bin::Mul, a, b);
+         }
++        if super::legacy_mul_plain() {
 +            for (x, k) in [(a, b), (b, a)] {
 +                match self.s.m.f32_value(k) {
 +                    Some(f) if f == 0.0 => return self.s.m.f32(0),
@@ -172,10 +177,11 @@ index a84710b..33cb842 100644
 +            let nan = self.s.m.cmp(c, pred::UNO, m, m);
 +            let zero = self.s.m.f32(0);
 +            return self.s.m.select(c, nan, zero, m);
-         }
++        }
          for (x, k) in [(a, b), (b, a)] {
              match self.s.m.f32_value(k) {
-@@ -11514,9 +11631,17 @@ impl<'a> Lower<'a> {
+                 Some(f) if f == 0.0 => return self.s.m.f32(0),
+@@ -11514,9 +11635,17 @@ impl<'a> Lower<'a> {
              }
              "v_rcp_f32" | "v_rcp_iflag_f32" => {
                  // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
@@ -193,7 +199,7 @@ index a84710b..33cb842 100644
                  float(self, r)
              }
              "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
-@@ -16185,6 +16310,107 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+@@ -16185,6 +16314,107 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
      }
  }
  
@@ -302,10 +308,10 @@ index a84710b..33cb842 100644
  /// ops to `regs` without implying either float or integer interpretation on its
  /// own.
 diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
-index 11aadc4..7fa7a20 100644
+index 11aadc4..f6aba36 100644
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
-@@ -269,6 +269,16 @@ pub fn legacy_mul_plain() -> bool {
+@@ -269,6 +269,18 @@ pub fn legacy_mul_plain() -> bool {
      *ON.get_or_init(|| std::env::var("LARP_LEGACY_MUL_PLAIN").map_or(true, |v| v.trim() != "0"))
  }
  
@@ -313,10 +319,12 @@ index 11aadc4..7fa7a20 100644
 +/// for `0 * inf` (and 0 for a NaN factor, where the console keeps the NaN): one compare and one
 +/// select a product, against the console's two compares, an or and a select. A NaN left in a
 +/// product reaches the picture as a black pixel that comes and goes (white hair blinking black).
-+/// On with the plain product unless `LARP_LEGACY_MUL_NAN=0`. The shader cache keys on it.
++/// Off unless `LARP_LEGACY_MUL_NAN=1` (with the plain product): on by default in 0.4.20 and 0.4.21,
++/// the light indoors in daylight came back blown out (the title's own lighting and exposure
++/// programs, translated with it, take a NaN product otherwise than a 0). The shader cache keys on it.
 +pub fn legacy_mul_nan_zero() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| legacy_mul_plain() && !std::env::var("LARP_LEGACY_MUL_NAN").is_ok_and(|v| v.trim() == "0"))
++    *ON.get_or_init(|| legacy_mul_plain() && std::env::var("LARP_LEGACY_MUL_NAN").is_ok_and(|v| v.trim() == "1"))
 +}
 +
  /// Joins a branch's region shares with code outside it split, so the driver's compiler gets
