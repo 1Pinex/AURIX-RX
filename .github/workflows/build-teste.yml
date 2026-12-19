@@ -72,6 +72,11 @@ jobs:
             (Get-Content $toml) -replace '^version = ".*"$', 'version = "0.0.1"' | Set-Content $toml
             Write-Host "launcher de teste: versão 0.0.1"
           }
+          else {
+            # Um teste comum: o número da versão com "-teste" no fim, que aparece no launcher.
+            $toml = "apps\aurix-launcher\Cargo.toml"
+            (Get-Content $toml) -replace '^version = "(.*)"$', 'version = "$1-teste"' | Set-Content $toml
+          }
           cargo build --release -p aurix-launcher
           if ($LASTEXITCODE) { throw "o launcher não compilou" }
           cargo test -p aurix-launcher
