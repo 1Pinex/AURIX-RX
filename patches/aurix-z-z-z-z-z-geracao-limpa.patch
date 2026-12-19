@@ -1578,6 +1578,76 @@ index 39a3231..7805238 100644
 +        }
 +    }
 +}
+diff --git a/crates/larp-gpu/src/sharpen.rs b/crates/larp-gpu/src/sharpen.rs
+index b2c3d05..ca16651 100644
+--- a/crates/larp-gpu/src/sharpen.rs
++++ b/crates/larp-gpu/src/sharpen.rs
+@@ -191,7 +191,52 @@ fn source(hdr: bool) -> String {
+         u8::from(hdr),
+         u8::from(!hdr)
+     );
+-    options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
++    let shader = options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1);
++    if !hdr {
++        return shader;
++    }
++    // AURIX (from the base's 1.0.8): a lone bright pixel the sharpening lifts far above its four
++    // neighbours (the specks on a car's paint, chrome and glass) is held near them; the peaks of the
++    // HDR picture can be rolled off too (reserved0, unused). NVSharpen's final store only.
++    let (prefix, sharpen) = shader.split_once("void NVSharpen(").expect("NIS sharpening entry");
++    let filtered = sharpen.replacen(
++        "NVTEX_STORE(out_texture, dstCoord, NVCLAMP(op));",
++        r"if (reserved1 > 0.0) {
++            // NIS already holds sqrt(luminance) in shared memory. Only limit
++            // an isolated spike when all four axial neighbours are dimmer.
++            float support = max(max(p[1][2], p[3][2]), max(p[2][1], p[2][3]));
++            float limitY = 1.42 * support + 0.035;
++            float ratio = saturate(limitY / max(newY, 0.0001));
++            op.rgb *= lerp(1.0, ratio * ratio, reserved1);
++        }
++        if (reserved0 > 0.0) {
++            float peak = max(op.r, max(op.g, op.b));
++            float excess = max(peak - 1.15, 0.0);
++            float mapped = 1.15 + excess / (1.0 + 0.55 * excess);
++            op.rgb *= lerp(1.0, mapped / max(peak, 1.15), reserved0);
++        }
++        NVTEX_STORE(out_texture, dstCoord, NVCLAMP(op));",
++        1,
++    );
++    format!("{prefix}void NVSharpen({filtered}")
++}
++
++/// AURIX: how much of a lone speck the HDR sharpening holds back (`LARP_SHARPEN_SPECKS`: 0 to 1,
++/// default 0.85; `0` keeps every speck as the sharpening makes it).
++fn specks() -> f32 {
++    static V: OnceLock<f32> = OnceLock::new();
++    *V.get_or_init(|| {
++        std::env::var("LARP_SHARPEN_SPECKS").ok().and_then(|v| v.trim().parse::<f32>().ok()).map_or(0.85, |v| v.clamp(0.0, 1.0))
++    })
++}
++
++#[test]
++fn aurix_speck_limit_reaches_only_the_hdr_sharpen_store() {
++    let hdr = source(true);
++    let sharpen = hdr.split_once("void NVSharpen(").unwrap().1;
++    assert!(sharpen.contains("if (reserved1 > 0.0)"));
++    assert_eq!(hdr.matches("if (reserved1 > 0.0)").count(), 1);
++    assert!(!source(false).contains("if (reserved1 > 0.0)"));
+ }
+ 
+ /// What the pass records with: the heap of its views, the root signature,
+@@ -413,7 +458,10 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
+     let desc = unsafe { output.GetDesc() };
+     let Some(copy) = pass.copy(&host.device, &desc, hdr) else { return };
+     let (width, height) = (desc.Width as u32, desc.Height);
+-    let constants = config(strength, width, height, hdr);
++    let mut constants = config(strength, width, height, hdr);
++    if hdr {
++        constants.reserved[1] = specks();
++    }
+     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
+     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
+     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
 diff --git a/crates/larp-gpu/src/threadpol.rs b/crates/larp-gpu/src/threadpol.rs
 index fc6f850..a9ed96a 100644
 --- a/crates/larp-gpu/src/threadpol.rs
