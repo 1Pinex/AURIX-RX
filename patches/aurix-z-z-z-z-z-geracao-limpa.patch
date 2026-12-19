@@ -1439,20 +1439,6 @@ index 39a3231..7805238 100644
 +        }
 +    }
 +}
-diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
-index a41d8a7..2db9a00 100644
---- a/crates/larp-gpu/src/shader_cache.rs
-+++ b/crates/larp-gpu/src/shader_cache.rs
-@@ -145,6 +145,9 @@ fn host_values(hash: &mut blake3::Hasher) {
-     if larp_shader::emit::legacy_mul_plain() {
-         hash.update(b"LARP_LEGACY_MUL_PLAIN=1");
-     }
-+    if larp_shader::emit::legacy_mul_nan_zero() {
-+        hash.update(b"LARP_LEGACY_MUL_NAN=1");
-+    }
-     if larp_shader::emit::trim_guards() {
-         hash.update(b"LARP_TRIM_GUARDS=1");
-     }
 diff --git a/crates/larp-gpu/src/sharpen.rs b/crates/larp-gpu/src/sharpen.rs
 index b2c3d05..ca16651 100644
 --- a/crates/larp-gpu/src/sharpen.rs
