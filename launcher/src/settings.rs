@@ -39,6 +39,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("traffic_density", "50%"),
     // AURIX 0.4.2: the light in a room with no lamp on (`play::interior_light`).
     ("interior_light", "soft"),
+    // AURIX 0.4.19: the indirect light steadier, less of the last frame shown again in floors and
+    // faces (`LARP_PROBES_CALM`); off, as the light turns a little less directional.
+    ("steady_light", "off"),
     // AURIX 0.4.5: the glare of the sun on the lens at half (`soft`); F10 > Picture turns it off
     // or back to the title's own.
     ("lens_flares", "soft"),
@@ -53,6 +56,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // AURIX 0.4.9: AMD Anti-Lag 2 (F10 > Picture, the same key there): on, off by itself while
     // frame generation runs; a card of another make ignores it.
     ("anti_lag", "on"),
+    // AURIX 0.4.19: one frame queued at any rate, with Anti-Lag 2 too (`LARP_LOW_LATENCY`); off,
+    // as it may cost a few frames a second.
+    ("low_latency", "off"),
     ("perf_panel", "on"),
     // AURIX 0.4.5: the window's see-through background (`off`: opaque).
     ("glass", "on"),

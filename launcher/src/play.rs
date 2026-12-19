@@ -667,6 +667,14 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         "off" => set(&mut e, "LARP_AUDIO_LOCK", "0".into()),
         _ => {}
     }
+    // AURIX 0.4.19: "Lowest latency" (one frame queued, with Anti-Lag 2 too) and "Steadier
+    // indirect light", each off unless the player turns it on.
+    if s.on("low_latency") {
+        set(&mut e, "LARP_LOW_LATENCY", "1".into());
+    }
+    if s.on("steady_light") {
+        set(&mut e, "LARP_PROBES_CALM", "1".into());
+    }
     let _ = stamp;
     // The pipelines (`play-rx5700xt.cmd`): the menu waits for the ones earlier runs drew, and
     // workers make the rest beside the game; or the menu waits for every one of them.

@@ -134,10 +134,10 @@ const RAIL_GROUPS: [(usize, &str); 2] = [(1, "rail_settings"), (P_SAVES, "rail_m
 
 /// The choices of each settings page, for "changed" and for putting a page back.
 const PAGE_KEYS: [(&str, &[&str]); 5] = [
-    ("display", &["window_mode", "resolution", "frame_rate", "exposure", "lens_flares", "interior_light"]),
+    ("display", &["window_mode", "resolution", "frame_rate", "exposure", "lens_flares", "interior_light", "steady_light"]),
     ("upscaling", &["upscaler", "dlss_model", "fsr_version", "sharpening", "frame_generation"]),
     ("quality", &["texture_detail", "anisotropy", "stream_budget", "draw_scale", "crowd_density", "traffic_density"]),
-    ("controls", &["input", "prompts", "first_person", "anti_lag", "keyboard", "mouse_sens", "invert_y", "ds_triggers"]),
+    ("controls", &["input", "prompts", "first_person", "anti_lag", "low_latency", "keyboard", "mouse_sens", "invert_y", "ds_triggers"]),
     ("advanced", &["pipelines_all", "pipeline_wait", "mesh_batch", "perf_panel", "audio_lock", "extra"]),
 ];
 

@@ -353,6 +353,9 @@ pub fn end_processes(pids: &[u32]) -> Vec<u32> {
 }
 
 /// Opens `target` (a page's address, a folder) the way Explorer would.
+/// AURIX 0.4.19: where a player can support the project (System > Support AURIX).
+pub const SUPPORT_URL: &str = "https://livepix.gg/pinex";
+
 pub fn open(target: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;

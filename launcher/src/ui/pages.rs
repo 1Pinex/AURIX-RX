@@ -553,6 +553,7 @@ impl App {
         });
         self.choice(ui, "lens_flares", "lens_flares", "lens_flares_note");
         self.choice(ui, "interior_light", "interior", "interior_note");
+        self.switch(ui, "steady_light", "steady_light", "steady_light_note");
         if !self.filtering() {
             banner(ui, self.t("live_note"), false);
         }
@@ -727,6 +728,7 @@ impl App {
         self.choice(ui, "prompts", "prompts", "prompts_note");
         self.switch(ui, "first_person", "first_person", "first_person_note");
         self.switch(ui, "anti_lag", "antilag", "antilag_note");
+        self.switch(ui, "low_latency", "low_latency", "low_latency_note");
         self.section(ui, "grp_mouse", false);
         self.choice(ui, "keyboard", "keyboard", "keyboard_note");
         self.choice(ui, "mouse_sens", "sens", "");
@@ -886,7 +888,7 @@ impl App {
     }
 
     pub(super) fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import"];
+        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import", "b_support"];
         let bw = keys.iter().map(|k| text_w(ui, self.t(k), strong()) + 32.0).fold(124.0, f32::max);
         let layer = self.root.layer.clone();
         let mut act = "";
@@ -921,7 +923,8 @@ impl App {
             toggle(ui, &mut glass);
         });
         self.s.set("glass", if glass { "on" } else { "off" });
-        for (title, note, label, what) in [("t_reset", "t_reset_note", "b_reset", "reset"), ("t_page", "t_page_note", "b_open", "page")] {
+        let rows = [("t_reset", "t_reset_note", "b_reset", "reset"), ("t_page", "t_page_note", "b_open", "page"), ("t_support", "t_support_note", "b_support", "support")];
+        for (title, note, label, what) in rows {
             card(ui, self.t(title), self.t(note), true, |ui| {
                 if button(ui, self.t(label), false, bw, 34.0).clicked() {
                     act = what;
@@ -981,6 +984,8 @@ impl App {
                 None => paths::open(&self.root.dir.display().to_string()),
             },
             "update" => self.on_update(),
+            // AURIX 0.4.19: the page where a player can support the project, in the browser.
+            "support" => paths::open(paths::SUPPORT_URL),
             _ => {}
         }
     }
