@@ -310,6 +310,8 @@ pub static T: &[(&str, &str)] = &[
     ("stop", "停止"),
     ("stop_tip", "关闭游戏（启动器保持打开）"),
     ("stopping", "正在关闭…"),
+    ("support_card", "支持 AURIX"),
+    ("support_card_sub", "帮助项目继续进步"),
     ("sv_backup", "存档备份"),
     ("sv_backup_note", "尝试模组或新版本前先备份，保护你的进度。备份数：{0}。"),
     ("sv_folder", "存档文件夹"),

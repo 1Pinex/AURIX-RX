@@ -310,6 +310,8 @@ pub static T: &[(&str, &str)] = &[
     ("stop", "중지"),
     ("stop_tip", "게임 닫기 (런처는 열려 있음)"),
     ("stopping", "닫는 중…"),
+    ("support_card", "AURIX 후원"),
+    ("support_card_sub", "프로젝트가 계속 발전하도록 도와주세요"),
     ("sv_backup", "세이브 백업"),
     ("sv_backup_note", "모드나 새 버전을 쓰기 전에 백업하면 진행 상황이 안전합니다. 백업: {0}."),
     ("sv_folder", "세이브 폴더"),

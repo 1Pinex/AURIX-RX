@@ -2,7 +2,7 @@
 name = "aurix-launcher"
 description = "AURIX RX: launcher for AMD Radeon (RDNA), by Pinex. GPL-3.0-or-later."
 # A versão própria do AURIX Launcher (a da base fica no VERSION da raiz).
-version = "0.4.19"
+version = "0.4.20"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

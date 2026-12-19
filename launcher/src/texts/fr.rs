@@ -310,6 +310,8 @@ pub static T: &[(&str, &str)] = &[
     ("stop", "ARRÊTER"),
     ("stop_tip", "Ferme le jeu (le launcher reste ouvert)"),
     ("stopping", "FERMETURE…"),
+    ("support_card", "Soutenez AURIX"),
+    ("support_card_sub", "Aidez le projet à continuer d'évoluer"),
     ("sv_backup", "Copies des sauvegardes"),
     ("sv_backup_note", "Une copie avant d'essayer des mods ou une nouvelle version protège votre progression. Copies : {0}."),
     ("sv_folder", "Dossier des sauvegardes"),

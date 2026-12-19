@@ -39,15 +39,19 @@ impl App {
         let top = rx.bottom() + 30.0;
         let lang_y = rect.bottom() - 10.0 - 34.0;
         let card_top = lang_y - 8.0 - 52.0;
+        // AURIX 0.4.19: "Support AURIX" over the version, while the window has room for it.
+        let support_top = card_top - 8.0 - 52.0;
         let n_pages = PAGES.len() as f32;
         let group_h = 26.0;
         let fits = |bottom: f32, groups: bool| (bottom - 8.0 - top - if groups { group_h * RAIL_GROUPS.len() as f32 } else { 0.0 }) / n_pages;
-        let (step, groups, show_card) = if fits(card_top, true) >= 33.0 {
-            (fits(card_top, true).min(42.0), true, true)
+        let (step, groups, show_card, show_support) = if fits(support_top, true) >= 31.0 {
+            (fits(support_top, true).min(42.0), true, true, true)
+        } else if fits(card_top, true) >= 33.0 {
+            (fits(card_top, true).min(42.0), true, true, false)
         } else if fits(lang_y, true) >= 31.0 {
-            (fits(lang_y, true).min(42.0), true, false)
+            (fits(lang_y, true).min(42.0), true, false, false)
         } else {
-            (fits(lang_y, false).max(27.0), false, false)
+            (fits(lang_y, false).max(27.0), false, false, false)
         };
         let marks = self.marks();
         let base = ui.scope_id();
@@ -89,6 +93,25 @@ impl App {
         self.rail_language(ui, Rect::from_min_size(pos2(rect.left() + 12.0, lang_y), vec2(rect.width() - 24.0, 34.0)));
         if show_card {
             self.rail_version(ui, Rect::from_min_size(pos2(rect.left() + 12.0, card_top), vec2(rect.width() - 24.0, 52.0)));
+        }
+        if show_support {
+            self.rail_support(ui, Rect::from_min_size(pos2(rect.left() + 12.0, support_top), vec2(rect.width() - 24.0, 52.0)));
+        }
+    }
+
+    /// AURIX 0.4.19: "Support AURIX", in AURIX's red over the version, opening the support page
+    /// in the browser.
+    fn rail_support(&mut self, ui: &mut egui::Ui, card: Rect) {
+        let resp = ui.interact(card, ui.scope_id().with("support"), Sense::click()).on_hover_text(self.t("t_support_note")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let t = fade(ui, resp.id, resp.hovered());
+        let fill = if resp.is_pointer_button_down_on() { c::ACCENT_DOWN } else { mix(c::ACCENT, c::ACCENT_HOVER, t) };
+        ui.painter().rect_filled(card, CornerRadius::same(8), fill);
+        paint_text(ui, pos2(card.left() + 22.0, card.center().y), Align2::CENTER_CENTER, "\u{EB52}", icon(15.0), c::ACCENT_FG);
+        let (tx, room) = (card.left() + 43.0, card.width() - 43.0 - 10.0);
+        paint_cut(ui, pos2(tx, card.top() + 8.0), self.t("support_card"), strong(), c::ACCENT_FG, room);
+        paint_cut(ui, pos2(tx, card.top() + 28.0), self.t("support_card_sub"), small(), c::ACCENT_FG.gamma_multiply(0.85), room);
+        if resp.clicked() {
+            paths::open(paths::SUPPORT_URL);
         }
     }
 
@@ -247,16 +270,6 @@ impl App {
         let at = pos2(x + 5.0, r.bottom() - 30.0);
         status_dot(ui, at, light);
         let s = paint_text(ui, at + vec2(15.0, 0.0), Align2::LEFT_CENTER, state, strong(), c::TEXT);
-        // AURIX 0.4.19: "Support AURIX", in the card's lower right corner (the same page as
-        // System > Support AURIX), opening the support page in the browser.
-        let label = self.t("t_support");
-        let bw = text_w(ui, label, head_font(13.5)) + 32.0;
-        let b = Rect::from_min_size(pos2(r.right() - 18.0 - bw, r.bottom() - 50.0), vec2(bw, 34.0));
-        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(b));
-        // In AURIX's red, as PLAY.
-        if button(&mut corner, label, true, bw, 34.0).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(self.t("t_support_note")).clicked() {
-            paths::open(paths::SUPPORT_URL);
-        }
         if let Some(l) = perf::Last::from_text(self.s.get("perf_last")).filter(|_| !self.game_was_running && self.prep.is_none()) {
             let line = fmt(self.t("hero_last"), &[&self.ago(l.stamp as i64)]);
             paint_text(ui, pos2(s.right() + 18.0, at.y), Align2::LEFT_CENTER, &line, body(), Color32::from_rgb(160, 148, 152));
