@@ -1905,6 +1905,45 @@ index 42028c7..69dae9f 100644
              tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
              std::thread::Builder::new()
                  .name("larp XMA decoder".into())
+diff --git a/crates/larp-hle/src/modules/lifecycle.rs b/crates/larp-hle/src/modules/lifecycle.rs
+index cc6841f..c6e3d4b 100644
+--- a/crates/larp-hle/src/modules/lifecycle.rs
++++ b/crates/larp-hle/src/modules/lifecycle.rs
+@@ -179,6 +179,34 @@ fn hook(hwnd: HWND) {
+     }
+     super::theme::apply(hwnd);
+     super::gameinput::mnk::register_raw_mouse(hwnd);
++    message_thread_raised();
++}
++
++/// AURIX: the thread that made the title's window takes its messages, and with them the mouse's raw
++/// motion and the keys, which the camera reads from what they left. At the title's own level it
++/// waited behind the GPU's helper and submission threads under load, and the motion came a frame
++/// late and in bursts: a mouse and keyboard felt slower than a pad, which is read when the title
++/// asks. Raised once to above normal, the helpers' level (`LARP_WINDOW_PRIORITY=<-2..2>`, default
++/// 1; `0` leaves it), never lowered.
++fn message_thread_raised() {
++    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
++    static DONE: AtomicBool = AtomicBool::new(false);
++    if DONE.swap(true, Ordering::Relaxed) {
++        return;
++    }
++    let level = std::env::var("LARP_WINDOW_PRIORITY")
++        .ok()
++        .and_then(|v| v.trim().parse::<i32>().ok())
++        .map_or(1, |p| p.clamp(-2, 2));
++    // SAFETY: this thread's own pseudo-handle and priority.
++    let was = unsafe { GetThreadPriority(GetCurrentThread()) };
++    if level == 0 || !(-15..level).contains(&was) {
++        tracing::info!(was, level, "title window thread: priority left as it is (LARP_WINDOW_PRIORITY)");
++        return;
++    }
++    // SAFETY: as above.
++    let set = unsafe { SetThreadPriority(GetCurrentThread(), level) } != 0;
++    tracing::info!(was, level, set, "title window thread: raised for the mouse's and the keys' messages (LARP_WINDOW_PRIORITY)");
+ }
+ 
+ /// Mouse and keyboard's share of the window's messages
 diff --git a/crates/larp-hle/src/runtime.rs b/crates/larp-hle/src/runtime.rs
 index 4d6ce34..db41f73 100644
 --- a/crates/larp-hle/src/runtime.rs
