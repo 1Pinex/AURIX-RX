@@ -276,7 +276,7 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 04490d3..515c032 100644
+index 04490d3..83dff05 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -1530,6 +1530,7 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
@@ -355,7 +355,16 @@ index 04490d3..515c032 100644
              #[cfg(feature = "diagnostics")]
              crate::descriptor::makings_line();
              #[cfg(feature = "diagnostics")]
-@@ -14008,9 +14049,25 @@ impl Host {
+@@ -13901,6 +13942,8 @@ impl Host {
+             .collect();
+         let own = (desc.Width as u32, desc.Height);
+         let (width, height) = over.iter().fold(own, |(w, h), plane| (w.max(plane.2), h.max(plane.3)));
++        // AURIX: no larger than the screen it is shown on.
++        let (width, height) = fit_to_screen(own, (width, height));
+         // The first plane is copied where it has the picture's size and no
+         // exposure adjustment is active; otherwise it is drawn through `planes`.
+         let whole = own == (width, height)
+@@ -14008,9 +14051,25 @@ impl Host {
              // one. Copied whole, that is the title's picture; else it is the back buffer once the first plane is
              // drawn on it scaled, below: Intel's swap chain takes no HUD-less picture of another size than its back
              // buffer (play77, RX 5700 XT: a 1920x1080 picture under a 3840x2160 interface, "hudless and backbuffer
@@ -383,7 +392,94 @@ index 04490d3..515c032 100644
              }
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
-@@ -15017,6 +15074,13 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
+@@ -14274,6 +14333,86 @@ fn title_window() -> Option<HWND> {
+ /// The window the swap chain shows the picture in; 0 before there is one.
+ static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+ 
++/// AURIX: the picture's size for the swap chain, brought down to the screen's where it is larger
++/// in both directions and of the same shape: the title draws its interface at 3840x2160 over a
++/// smaller picture, so the swap chain was made at 4K on a 1080p screen. Every frame then went out
++/// at 4K for the system to shrink and compose, a frame's wait the screen could not skip, and the
++/// card copied and kept four times the pixels it showed. The title's own picture is never shrunk
++/// (the interface is, as the system shrank it before). `LARP_PRESENT_FIT=0` keeps the picture's
++/// size.
++fn fit_to_screen(own: (u32, u32), picture: (u32, u32)) -> (u32, u32) {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if !*ON.get_or_init(|| !std::env::var("LARP_PRESENT_FIT").is_ok_and(|v| v.trim() == "0")) {
++        return picture;
++    }
++    let hwnd = SHOWN_IN.load(Ordering::Acquire);
++    if hwnd == 0 {
++        return picture;
++    }
++    let Some((mw, mh)) = monitor_pixels(HWND(hwnd as *mut _)) else {
++        return picture;
++    };
++    fit_size(own, picture, (mw, mh))
++}
++
++/// [`fit_to_screen`]'s sizes: the picture's, or the screen's (at least the title's own picture's)
++/// where the picture is larger than the screen in both directions and of its shape within 1%.
++fn fit_size(own: (u32, u32), picture: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
++    let ((pw, ph), (mw, mh)) = (picture, screen);
++    if mw < 320 || mh < 200 || pw <= mw || ph <= mh {
++        return picture;
++    }
++    let (a, b) = (u64::from(pw) * u64::from(mh), u64::from(ph) * u64::from(mw));
++    if a.abs_diff(b) * 100 > a {
++        return picture;
++    }
++    (mw.max(own.0).min(pw), mh.max(own.1).min(ph))
++}
++
++/// The size in its own pixels of the monitor the window is mostly on.
++fn monitor_pixels(hwnd: HWND) -> Option<(u32, u32)> {
++    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
++    #[link(name = "user32")]
++    unsafe extern "system" {
++        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
++    }
++    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
++    const PER_MONITOR: isize = -4;
++    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
++    // SAFETY: this thread's DPI awareness, set back after one query of a live window's monitor.
++    let known = unsafe {
++        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
++        let known = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
++        if was != 0 {
++            SetThreadDpiAwarenessContext(was);
++        }
++        known
++    };
++    let w = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
++    let h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32;
++    (known && w > 0 && h > 0).then_some((w, h))
++}
++
++#[cfg(test)]
++mod aurix_fit_tests {
++    use super::fit_size;
++
++    #[test]
++    fn a_4k_interface_over_1080p_fits_a_1080p_screen() {
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (1920, 1080)), (1920, 1080));
++        assert_eq!(fit_size((2560, 1440), (3840, 2160), (1920, 1080)), (2560, 1440));
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (2560, 1440)), (2560, 1440));
++    }
++
++    #[test]
++    fn a_picture_the_screen_holds_or_of_another_shape_stays() {
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (3840, 2160)), (3840, 2160));
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (2560, 1080)), (3840, 2160));
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (1920, 1200)), (3840, 2160));
++        assert_eq!(fit_size((1920, 1080), (3840, 2160), (0, 0)), (3840, 2160));
++    }
++}
++
+ /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
+ pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
+     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
+@@ -15017,6 +15156,13 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
      std::thread::Builder::new()
          .name("larp-window".into())
          .spawn(move || {
@@ -397,7 +493,7 @@ index 04490d3..515c032 100644
              let made = make_window(width, height);
              let ok = made.is_ok();
              let _ = sender.send(made.map(|h| h.0 as usize));
-@@ -15286,6 +15350,20 @@ fn switch_borderless(hwnd: HWND) {
+@@ -15286,6 +15432,20 @@ fn switch_borderless(hwnd: HWND) {
      }
  }
  
@@ -1472,7 +1568,7 @@ index 39a3231..7723644 100644
 +    }
 +}
 diff --git a/crates/larp-gpu/src/threadpol.rs b/crates/larp-gpu/src/threadpol.rs
-index fc6f850..231ceda 100644
+index fc6f850..a9ed96a 100644
 --- a/crates/larp-gpu/src/threadpol.rs
 +++ b/crates/larp-gpu/src/threadpol.rs
 @@ -226,6 +226,7 @@ fn tagged(role: Role) {
@@ -1483,12 +1579,12 @@ index fc6f850..231ceda 100644
      if policy().frame {
          tracing::info!(thread = id, role = role.name(), base_priority = base, "frame threads: thread tagged");
      }
-@@ -235,6 +236,27 @@ fn tagged(role: Role) {
+@@ -235,6 +236,29 @@ fn tagged(role: Role) {
      threads.push(Entry { id, handle, base, role });
  }
  
-+/// AURIX: the title's audio mixer at least above normal, the level the layer's XMA decoder and the
-+/// GPU's helper and submission threads run at (`LARP_TITLE_AUDIO_PRIORITY=0` leaves it as the title
++/// AURIX: the title's audio mixer at highest, as the layer's XMA decoder, above the GPU's helper and
++/// submission threads at above normal (`LARP_TITLE_AUDIO_PRIORITY=0` leaves it as the title
 +/// set it). At the title's own level it waited behind them while driving fast, when streaming and
 +/// the GPU's helpers load every core, and the sound broke up. Its work is a few short commands a
 +/// block, so the frame loses nothing to it. A priority above that is kept; the new level is the
@@ -1497,15 +1593,17 @@ index fc6f850..231ceda 100644
 +fn title_audio_raised(role: Role, base: i32, own: windows_sys::Win32::Foundation::HANDLE) -> i32 {
 +    static ON: OnceLock<bool> = OnceLock::new();
 +    let on = *ON.get_or_init(|| !std::env::var("LARP_TITLE_AUDIO_PRIORITY").is_ok_and(|v| v.trim() == "0"));
-+    if !on || role != Role::TitleAudio || !(-15..1).contains(&base) {
++    if !on || role != Role::TitleAudio || !(-15..2).contains(&base) {
 +        return base;
 +    }
++    // AURIX: highest, not above normal: at above normal it shared its turns with the GPU's ten-odd
++    // helpers at that level, and at speed the sound still popped now and then.
 +    // SAFETY: the calling thread's own pseudo-handle.
-+    if unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(own, 1) } == 0 {
++    if unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(own, 2) } == 0 {
 +        return base;
 +    }
-+    tracing::info!(was = base, "title audio: the mixer thread runs above normal (LARP_TITLE_AUDIO_PRIORITY=0 leaves it)");
-+    1
++    tracing::info!(was = base, "title audio: the mixer thread runs at highest (LARP_TITLE_AUDIO_PRIORITY=0 leaves it)");
++    2
 +}
 +
  /// Names the calling thread: its description (which samplers and the
@@ -1562,7 +1660,7 @@ index 2e10862..60c8048 100644
  
  /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
-index 42028c7..b943a7f 100644
+index 42028c7..69dae9f 100644
 --- a/crates/larp-hle/src/modules/audio.rs
 +++ b/crates/larp-hle/src/modules/audio.rs
 @@ -363,6 +363,17 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
@@ -1716,6 +1814,16 @@ index 42028c7..b943a7f 100644
  }
  
  /// Recheck the live read position. A mixer read during decoding may have
+@@ -1186,7 +1274,8 @@ fn wake_decoder() {
+             let priority = std::env::var("LARP_XMA_PRIORITY")
+                 .ok()
+                 .and_then(|v| v.trim().parse::<i32>().ok())
+-                .map_or(1, |p| p.clamp(-2, 2));
++                // AURIX: highest by default (was above normal), as the title's mixer it feeds.
++                .map_or(2, |p| p.clamp(-2, 2));
+             tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
+             std::thread::Builder::new()
+                 .name("larp XMA decoder".into())
 diff --git a/crates/larp-hle/src/runtime.rs b/crates/larp-hle/src/runtime.rs
 index 4d6ce34..db41f73 100644
 --- a/crates/larp-hle/src/runtime.rs
