@@ -4,6 +4,7 @@
 AURIX RX is a launcher and graphics layer tuned for AMD Radeon RX cards, built for higher frame rates, smooth frame pacing and efficient use of video memory.
 
 ## What's new in v0.4.23
+- Daylight indoors no longer blows out at windows and doors
 - Shadows, car edges and in-game TV screens are back to how they looked before v0.4.22
 - General cleanup and smaller fixes
 
