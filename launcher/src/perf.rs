@@ -28,8 +28,14 @@ pub struct Measure {
 
 /// How many windows the live line keeps (five seconds each: five minutes).
 pub const RECENT: usize = 60;
-/// The first seconds left out of a session's average.
+/// The first seconds of play left out of a session's average.
 pub const WARMUP_S: f64 = 30.0;
+/// AURIX 0.4.29: a window that drew fewer than this many draws a frame was a menu or a loading
+/// screen, not play, and is left out of the session's average and its lows: the title's menus
+/// and loading screens draw 1 to 21 a frame at 60 frames a second, its streets thousands
+/// (RX 5700 XT, 20/12/2026). Counted in, two and a half minutes of menu at 60 raised a session
+/// of 23 to 30.
+pub const MENU_DRAWS: f64 = 200.0;
 
 /// The line without the terminal's colour codes (`ESC [ ... m`).
 fn plain(line: &str) -> std::borrow::Cow<'_, str> {
@@ -60,52 +66,90 @@ fn number_after(line: &str, key: &str) -> Option<f64> {
     rest[..end].parse().ok()
 }
 
-/// The frame line's window: (frames, milliseconds, fps, ms per frame).
-fn frame_window(line: &str) -> Option<(f64, f64, f64, f64)> {
+/// One frame line's window.
+struct Window {
+    frames: f64,
+    /// Milliseconds.
+    span: f64,
+    fps: f64,
+    ms: f64,
+    /// Draws a frame, where the line says them.
+    draws: Option<f64>,
+}
+
+/// The number right before `key` in `line` (`7673 draws/frame`).
+fn number_before(line: &str, key: &str) -> Option<f64> {
+    let at = line.find(key)?;
+    line[..at].rsplit(|c: char| c.is_whitespace() || c == ',').next()?.parse().ok()
+}
+
+/// The frame line's window. Its frames and time as the line says them (`fps window N frames in
+/// T ms`); else, as AURIX's own layer writes the line (with no window), the frames the presents'
+/// line just before it counted over the same five seconds (`presented`), or five seconds' worth.
+fn frame_window(line: &str, presented: Option<f64>) -> Option<Window> {
     let head = line.find(" fps, ")?;
     let fps: f64 = line[..head].rsplit(|c: char| c.is_whitespace()).next()?.parse().ok()?;
     let ms = number_after(line, " fps, ")?;
-    if !line[head..].contains("ms/frame") {
+    if !line[head..].contains("ms/frame") || !fps.is_finite() {
         return None;
     }
-    let frames = number_after(line, "fps window ")?;
-    let span = number_after(line, " frames in ")?;
-    (frames > 0.0 && span > 0.0 && fps.is_finite()).then_some((frames, span, fps, ms))
+    let (frames, span) = match (number_after(line, "fps window "), number_after(line, " frames in ")) {
+        (Some(n), Some(t)) => (n, t),
+        _ if fps > 0.0 => {
+            let n = presented.filter(|n| *n > 0.0).unwrap_or(fps * 5.0);
+            (n, n / fps * 1e3)
+        }
+        _ => return None,
+    };
+    (frames > 0.0 && span > 0.0).then_some(Window { frames, span, fps, ms, draws: number_before(line, " draws/frame") })
 }
 
-/// The 99th percentile of the times between presents, in milliseconds.
-fn present_p99(line: &str) -> Option<f64> {
-    if !line.contains("times between presents over ") {
+/// The presents' line's window: the frames it was over, and the 99th percentile of the times
+/// between them in milliseconds.
+fn presents(line: &str) -> Option<(Option<f64>, Option<f64>)> {
+    const KEY: &str = "times between presents over ";
+    if !line.contains(KEY) {
         return None;
     }
-    number_after(line, "99th ").filter(|v| *v > 0.0)
+    Some((number_after(line, KEY), number_after(line, "99th ").filter(|v| *v > 0.0)))
 }
 
-/// A session's frame rate from the log's text; `warmup` seconds left out of the average.
+/// A session's frame rate from the log's text: the windows of play (not a menu nor a loading
+/// screen, [`MENU_DRAWS`]), their first `warmup` seconds left out of the average.
 pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
-    let (mut frames, mut ms_total, mut elapsed) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut frames, mut ms_total, mut played) = (0.0f64, 0.0f64, 0.0f64);
     let mut lows = Vec::new();
     let mut m = Measure::default();
     let mut seen = false;
+    let mut last_played = None;
+    // The presents' line of the window whose frame line comes next.
+    let mut before: Option<(Option<f64>, Option<f64>)> = None;
     for raw in text.lines() {
         let line = plain(raw);
-        if let Some((n, span, fps, ms)) = frame_window(&line) {
-            seen = true;
-            elapsed += span / 1e3;
-            m.last = Some(fps);
-            m.last_ms = Some(ms);
-            m.recent.push(fps as f32);
-            if m.recent.len() > RECENT {
-                m.recent.remove(0);
+        if let Some(p) = presents(&line) {
+            before = Some(p);
+            continue;
+        }
+        let Some(w) = frame_window(&line, before.and_then(|b| b.0)) else { continue };
+        let p99 = before.take().and_then(|b| b.1);
+        seen = true;
+        m.last = Some(w.fps);
+        m.last_ms = Some(w.ms);
+        m.recent.push(w.fps as f32);
+        if m.recent.len() > RECENT {
+            m.recent.remove(0);
+        }
+        if w.draws.is_some_and(|d| d < MENU_DRAWS) {
+            continue;
+        }
+        played += w.span / 1e3;
+        last_played = Some(w.fps);
+        if played > warmup {
+            frames += w.frames;
+            ms_total += w.span;
+            if let Some(p99) = p99 {
+                lows.push(1e3 / p99);
             }
-            if elapsed > warmup {
-                frames += n;
-                ms_total += span;
-            }
-        } else if let Some(p99) = present_p99(&line)
-            && elapsed > warmup
-        {
-            lows.push(1e3 / p99);
         }
     }
     if !seen {
@@ -115,9 +159,9 @@ pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
         m.fps = frames / (ms_total / 1e3);
         m.seconds = ms_total / 1e3;
     } else {
-        // A short session: everything there is.
-        m.fps = m.last.unwrap_or(0.0);
-        m.seconds = elapsed;
+        // A short session: everything there is of play (none: the menu's, over no time).
+        m.fps = last_played.or(m.last).unwrap_or(0.0);
+        m.seconds = played;
     }
     if !lows.is_empty() {
         lows.sort_by(f64::total_cmp);
@@ -179,11 +223,17 @@ pub struct Last {
     pub dropped: u32,
 }
 
+/// AURIX 0.4.29: the version of how `perf_last` is measured. A line of an earlier one is not
+/// taken: it counted the menus' 60 frames a second in, and its cost had DLSS's native mode on a
+/// card without NVIDIA's at eight times the others' (a session there made every other setting's
+/// estimate eight times too high, and the other way round: "2 FPS" for the mode played at 23).
+const LAST_VERSION: &str = "2";
+
 impl Last {
     pub fn to_text(&self) -> String {
         let low = self.low.map_or(String::new(), |l| format!("{l:.1}"));
         format!(
-            "fps={:.1};low={low};min={:.0};cost={:.3};stamp={};drop={};gpu={}",
+            "v={LAST_VERSION};fps={:.1};low={low};min={:.0};cost={:.3};stamp={};drop={};gpu={}",
             self.fps,
             self.minutes,
             self.cost,
@@ -195,9 +245,11 @@ impl Last {
 
     pub fn from_text(text: &str) -> Option<Last> {
         let mut l = Last::default();
+        let mut version = false;
         for piece in text.split(';') {
             let Some((k, v)) = piece.split_once('=') else { continue };
             match k.trim() {
+                "v" => version = v.trim() == LAST_VERSION,
                 "fps" => l.fps = v.parse().ok()?,
                 "low" => l.low = v.parse().ok(),
                 "min" => l.minutes = v.parse().unwrap_or(0.0),
@@ -208,7 +260,7 @@ impl Last {
                 _ => {}
             }
         }
-        (l.fps > 0.0 && l.cost > 0.0).then_some(l)
+        (version && l.fps > 0.0 && l.cost > 0.0).then_some(l)
     }
 }
 
@@ -247,7 +299,7 @@ pub fn framegen_mult(s: &Settings) -> f64 {
 /// How long a frame takes with these settings, relative to AURIX's own defaults at 1080p on the
 /// same PC (1.0). Rough weights: most of the GPU's time grows with the pixels drawn, the world's
 /// distance and density weigh on both the GPU and the processor.
-pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f64 {
+pub fn cost(s: &Settings, screen: (u32, u32), threads: usize) -> f64 {
     let (w, h) = output_size(s, screen);
     let scale = render_scale(s.get("upscaler"));
     let pixels = f64::from(w) * f64::from(h) * scale * scale / 2_073_600.0;
@@ -260,8 +312,11 @@ pub fn cost(s: &Settings, screen: (u32, u32), threads: usize, nvidia: bool) -> f
         c += 0.06;
     } else if up.starts_with("dlss ") {
         // HelixSR's DLSS on a card without Tensor Cores: Quality ran at FSR Balanced's frame rate
-        // on the RX 5700 XT; its native (DLAA) cost 300 to 400 ms a frame.
-        c += if nvidia || up != "dlss native" { 0.03 } else { 7.0 };
+        // on the RX 5700 XT. AURIX 0.4.29: its native (DLAA, preset M) too is as FSR's native now,
+        // not 300 to 400 ms a frame as an earlier HelixSR was: 22 to 25 frames a second against
+        // FSR native's 20 to 28 in the same streets (RX 5700 XT, 20/12/2026). At eight times the
+        // others' cost it showed "2 FPS" for a mode that played at 23.
+        c += 0.03;
     }
     if s.get("console") == "series-x" {
         c *= 1.12;
@@ -386,8 +441,7 @@ impl Estimate {
 /// The frame rate expected with these settings on this card: from the player's last session on
 /// it when there is one (its frame rate times the change in cost), else from the card's model.
 pub fn estimate(s: &Settings, gpu: &str, vram_gb: f64, screen: (u32, u32), threads: usize, last: Option<&Last>) -> Option<Estimate> {
-    let nvidia = gpu.to_ascii_lowercase().contains("nvidia") || gpu.contains("GeForce");
-    let mut now = cost(s, screen, threads, nvidia);
+    let mut now = cost(s, screen, threads);
     let fit = vram_fit(s, vram_gb, screen);
     if fit.verdict == Verdict::Over {
         // Textures spilled into the PC's memory: slower, and uneven.
@@ -540,10 +594,10 @@ mod tests {
     use super::*;
 
     const LOG: &str = "\
-2026-12-16T12:00:05Z  INFO larp_gpu::host: times between presents over 120 frames: shortest 30.1 ms, median 41.0, 95th percentile 55.0, 99th 70.0, longest 90.0; change from one to the next: median 2.0 ms, 95th percentile 9.0, largest 20.0
-2026-12-16T12:00:05Z  INFO larp_gpu::host: 24.0 fps, 41.7 ms/frame (5.0 ms preparing: copies 1.0 ms 2.0 MB; 30.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 3000 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 120 frames in 5000.000 ms
-\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m larp_gpu::host: times between presents over 150 frames: shortest 25.0 ms, median 33.0, 95th percentile 40.0, 99th 50.0, longest 60.0; change
-\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m larp_gpu::host: 30.0 fps, 33.3 ms/frame (x), 1 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 150 frames in 5000.000 ms
+2026-12-16T12:00:05Z  INFO aurix_gpu::host: times between presents over 120 frames: shortest 30.1 ms, median 41.0, 95th percentile 55.0, 99th 70.0, longest 90.0; change from one to the next: median 2.0 ms, 95th percentile 9.0, largest 20.0
+2026-12-16T12:00:05Z  INFO aurix_gpu::host: 24.0 fps, 41.7 ms/frame (5.0 ms preparing: copies 1.0 ms 2.0 MB; 30.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 3000 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 120 frames in 5000.000 ms
+\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m aurix_gpu::host: times between presents over 150 frames: shortest 25.0 ms, median 33.0, 95th percentile 40.0, 99th 50.0, longest 60.0; change
+\u{1b}[2m2026-12-16T12:00:10Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m aurix_gpu::host: 30.0 fps, 33.3 ms/frame (x), 3100 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window 150 frames in 5000.000 ms
 ";
 
     #[test]
@@ -570,8 +624,63 @@ mod tests {
         assert_eq!(back.stamp, 7);
         assert_eq!(back.dropped, 2);
         assert!(Last::from_text("").is_none());
-        // A line kept by an earlier version, with no drop: none.
-        assert_eq!(Last::from_text("fps=30.0;low=;min=5;cost=1.000;stamp=3;gpu=x").unwrap().dropped, 0);
+        // A line with no drop: none.
+        assert_eq!(Last::from_text("v=2;fps=30.0;low=;min=5;cost=1.000;stamp=3;gpu=x").unwrap().dropped, 0);
+        // A line kept by an earlier version (menus counted in, DLSS native at eight times): not taken.
+        assert!(Last::from_text("fps=14.7;low=3.6;min=2;cost=1.030;stamp=1797365754;gpu=AMD Radeon RX 5700 XT").is_none());
+        assert!(Last::from_text("v=1;fps=30.0;low=;min=5;cost=1.000;stamp=3;gpu=x").is_none());
+    }
+
+    /// AURIX's own layer's lines (no `fps window`), as an RX 5700 XT's session wrote them: two
+    /// windows of the title's menu and one of its loading screen at 60, then the street.
+    const AURIX_LOG: &str = "\
+2026-12-20T21:25:28.0Z  INFO aurix_gpu::host: times between presents over 301 frames: shortest 15.0 ms, median 16.6, 95th percentile 18.3, 99th 20.0, longest 40.0; change from one to the next: median 0.7 ms
+2026-12-20T21:25:28.0Z  INFO aurix_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 4 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions
+2026-12-20T21:25:33.0Z  INFO aurix_gpu::host: times between presents over 300 frames: shortest 15.0 ms, median 16.6, 95th percentile 18.3, 99th 20.0, longest 40.0; change from one to the next: median 0.7 ms
+2026-12-20T21:25:33.0Z  INFO aurix_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 11 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions
+2026-12-20T21:25:38.0Z  INFO aurix_gpu::host: times between presents over 300 frames: shortest 15.0 ms, median 16.6, 95th percentile 18.3, 99th 25.0, longest 40.0; change from one to the next: median 0.7 ms
+2026-12-20T21:25:38.0Z  INFO aurix_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 16 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions
+2026-12-20T21:26:03.0Z  INFO aurix_gpu::host: times between presents over 120 frames: shortest 30.0 ms, median 41.0, 95th percentile 55.0, 99th 80.0, longest 90.0; change from one to the next: median 2.0 ms
+\u{1b}[2m2026-12-20T21:26:03.0Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m aurix_gpu::host: 24.0 fps, 41.7 ms/frame (6.7 ms preparing: copies 0.1 ms 0.3 MB; 0.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 4654 draws/frame; dropped per frame: 5 without a host pipeline (0 being made), 748 indirect executions; depth twins per frame (AURIX_TWIN_KEEP): copies 19.4 made, 2.0 left out
+2026-12-20T21:26:08.0Z  INFO aurix_gpu::host: times between presents over 100 frames: shortest 30.0 ms, median 50.0, 95th percentile 60.0, 99th 100.0, longest 120.0; change from one to the next: median 2.0 ms
+2026-12-20T21:26:08.0Z  INFO aurix_gpu::host: 20.0 fps, 50.0 ms/frame (7.1 ms preparing: copies 0.1 ms 0.3 MB; 0.0 ms on the GPU; 0.1 ms copying back 0.0 MB), 7673 draws/frame; dropped per frame: 5 without a host pipeline (0 being made), 742 indirect executions
+";
+
+    #[test]
+    fn aurix_s_own_lines_give_the_frame_rate_of_play_without_the_menus() {
+        let m = parse(AURIX_LOG, 0.0).unwrap();
+        // The street's two windows alone: 220 frames over 10 seconds.
+        assert!((m.fps - 22.0).abs() < 1e-9, "{}", m.fps);
+        assert!((m.seconds - 10.0).abs() < 1e-9, "{}", m.seconds);
+        // Their lows alone (1000/80 and 1000/100; the median of two is the upper one), not the menu's.
+        assert!((m.low.unwrap() - 12.5).abs() < 1e-9, "{:?}", m.low);
+        // Live: the last window, and every window on its line (menus too).
+        assert_eq!((m.last, m.recent.len()), (Some(20.0), 5));
+        // The first five seconds of play left out: the street's second window.
+        assert!((parse(AURIX_LOG, 5.0).unwrap().fps - 20.0).abs() < 1e-9);
+        // Only the menu: its frame rate live, but no time played to keep as a session.
+        let menu: String = AURIX_LOG.lines().take(6).map(|l| format!("{l}\n")).collect();
+        let only = parse(&menu, 30.0).unwrap();
+        assert_eq!((only.last, only.seconds), (Some(60.0), 0.0));
+        // A frame line with no presents' line before it: five seconds' worth.
+        let lone = "x host: 30.0 fps, 33.3 ms/frame (1 ms), 5000 draws/frame; dropped per frame: 0\n";
+        let l = parse(lone, 0.0).unwrap();
+        assert!((l.fps - 30.0).abs() < 1e-9 && (l.seconds - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dlss_native_costs_as_the_other_upscalers_native() {
+        let mut s = Settings::default();
+        s.set("upscaler", "dlss native");
+        let dlss = cost(&s, (1920, 1080), 16);
+        s.set("upscaler", "fsr native");
+        let fsr = cost(&s, (1920, 1080), 16);
+        assert!((dlss - fsr).abs() < 0.05, "{dlss} {fsr}");
+        // A session at 23 played with DLSS native estimates its own settings at 23, not 2.
+        s.set("upscaler", "dlss native");
+        let last = Last { fps: 23.0, low: None, minutes: 10.0, cost: dlss, gpu: "AMD Radeon RX 5700 XT".into(), stamp: 0, dropped: 0 };
+        let e = estimate(&s, "AMD Radeon RX 5700 XT", 7.96, (1920, 1080), 16, Some(&last)).unwrap();
+        assert!((e.mid() - 23.0).abs() < 1e-9, "{e:?}");
     }
 
     #[test]
@@ -593,7 +702,7 @@ mod tests {
     #[test]
     fn the_defaults_cost_one_and_fit_an_eight_gb_card() {
         let s = Settings::default();
-        let c = cost(&s, (1920, 1080), 16, false);
+        let c = cost(&s, (1920, 1080), 16);
         assert!((c - 1.0).abs() < 1e-9, "{c}");
         let fit = vram_fit(&s, 8.0, (1920, 1080));
         assert_eq!(fit.verdict, Verdict::Fits, "{fit:?}");

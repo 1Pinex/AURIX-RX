@@ -155,6 +155,7 @@ pub static T: &[(&str, &str)] = &[
     ("m_deps_first", "このフォルダーには、ゲームの起動に必要な Microsoft の DirectX 12 Agility SDK と、映像をくっきりさせる AMD の FSR（NVIDIA カードでは DLSS も）がまだありません。\n\n公式の配布元から今すぐダウンロードしますか？（約 95 MB、1 回だけ。各ファイルの SHA-256 と発行元の署名を確認します。）"),
     ("m_failed", "起動できませんでした：{0}"),
     ("m_folder", "ゲームのコピーがあるフォルダー（game_scarlett_master.exe を含むもの）を選んでください。"),
+    ("m_from_game", "ゲーム中に F10 で変更した設定をランチャーにも反映したので、プレイ時も維持されます：\n\n{0}"),
     ("m_game_cloud", "このフォルダーの game_scarlett_master.exe はクラウド（OneDrive など）のファイルで、この PC にありません。ゲームフォルダーを右クリック > このデバイス上に常に保持する、またはクラウド外のフォルダーにコピーしてください。"),
     ("m_game_empty", "このフォルダーの game_scarlett_master.exe は {0} です。ゲームが最後までコピーされていません（コピーまたは展開の中断）。もう一度コピーしてください。"),
     ("m_game_full", "フルサイズ"),

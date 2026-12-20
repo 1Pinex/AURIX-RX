@@ -155,6 +155,7 @@ pub static T: &[(&str, &str)] = &[
     ("m_deps_first", "Esta pasta ainda não tem o DirectX 12 Agility SDK da Microsoft, que o AURIX precisa para abrir o jogo, nem o FSR da AMD (e o DLSS da NVIDIA numa placa NVIDIA), que ele usa para uma imagem mais nítida.\n\nBaixar agora das fontes oficiais? (Uns 95 MB, uma vez só. O SHA-256 e a assinatura de quem publicou cada arquivo são conferidos.)"),
     ("m_failed", "Não foi possível abrir: {0}"),
     ("m_folder", "Escolha a pasta da sua cópia do jogo (a que tem o game_scarlett_master.exe)."),
+    ("m_from_game", "Mudado no F10 durante o jogo, e agora também no launcher, então o JOGAR mantém:\n\n{0}"),
     ("m_game_cloud", "O game_scarlett_master.exe desta pasta é um arquivo da nuvem (OneDrive ou parecido) que não está neste PC. Clique com o botão direito na pasta do jogo > Sempre manter neste dispositivo, ou copie-a para uma pasta fora da nuvem."),
     ("m_game_empty", "O game_scarlett_master.exe desta pasta tem {0}: o jogo não foi copiado inteiro (uma cópia ou extração interrompida). Copie a pasta do jogo de novo."),
     ("m_game_full", "Tamanho total"),

@@ -951,12 +951,10 @@ impl App {
                     for m in ["native", "quality", "balanced", "performance"] {
                         let key = format!("v_dlss_{m}");
                         let text = self.t(&key).to_owned();
-                        // HelixSR's native (DLAA) cost 300 to 400 ms a frame on the RX 5700 XT: said so.
-                        let label = match (helixsr, m) {
-                            (true, "native") => format!("{text} (HelixSR, {})", self.t("v_very_slow")),
-                            (true, _) => format!("{text} (HelixSR)"),
-                            _ => text,
-                        };
+                        // AURIX 0.4.29: no longer "very slow" at native: an earlier HelixSR's DLAA
+                        // cost 300 to 400 ms a frame on the RX 5700 XT; its preset M plays as FSR's
+                        // native there (`perf::cost`).
+                        let label = if helixsr { format!("{text} (HelixSR)") } else { text };
                         v.push((format!("dlss {m}"), label));
                     }
                 }
@@ -1307,13 +1305,17 @@ impl App {
             self.live = if running { self.root.layer.as_ref().and_then(|l| perf::read_log(&l.home.join("logs").join("play.log"), 0.0, 256 << 10)) } else { None };
             if self.game_was_running && !running {
                 self.read_shaders();
-                self.take_last_session();
-                play::sync_from_game(&mut self.s, self.root.layer.as_ref());
+                // AURIX 0.4.29: F10's changes first, then the session's measure, so that its cost
+                // is the settings it was played with (F10's), not the ones PLAY started it with.
+                let before = self.s.clone();
+                let changed = play::sync_from_game(&mut self.s, self.root.layer.as_ref());
                 // The game was another launcher's run: its file's upscaler is that launcher's.
                 if self.adopt_unwritten {
                     self.s.set("upscaler", play::GAME_NATIVE);
                     self.adopt_unwritten = !play::write_upscaler(&self.s, self.root.layer.as_ref());
                 }
+                self.take_last_session();
+                self.tell_from_game(&before, &changed);
             }
             self.game_was_running = running;
             // launcher.ini changed by another program (a preset applied while the launcher was
@@ -1591,13 +1593,45 @@ impl App {
         if m.seconds < 60.0 || m.fps <= 0.0 {
             return;
         }
-        let nvidia = self.has_nvidia;
-        let cost = perf::cost(&self.s, (hw.screen_w, hw.screen_h), self.threads, nvidia);
+        let cost = perf::cost(&self.s, (hw.screen_w, hw.screen_h), self.threads);
         let dropped = perf::textures_dropped(&log);
         let last = perf::Last { fps: m.fps, low: m.low, minutes: m.seconds / 60.0, cost, gpu: hw.gpu.clone(), stamp, dropped };
         self.s.set("perf_last", last.to_text());
     }
 
+    /// AURIX 0.4.29: the choices the F10 menu changed in the game that ended, now the launcher's
+    /// (`changed`, from [`play::sync_from_game`]; `before`, the launcher's until then), said in a
+    /// note: a mode changed in F10 came back as the launcher's at its next open without a word,
+    /// and its estimate and video memory looked like the same settings gone wrong.
+    fn tell_from_game(&mut self, before: &Settings, changed: &[&'static str]) {
+        // The page's title of each choice F10 changes (the same as its row's).
+        fn title(key: &str) -> &str {
+            match key {
+                "language" => "game_language",
+                "frame_rate" => "rate",
+                "frame_generation" => "framegen",
+                "texture_detail" => "texture",
+                "stream_budget" => "budget",
+                "crowd_density" => "crowd",
+                "traffic_density" => "traffic",
+                "anti_lag" => "antilag",
+                "window_mode" => "window",
+                "ds_triggers" => "triggers",
+                "mouse_sens" => "sens",
+                "invert_y" => "invert",
+                "perf_panel" => "perf",
+                other => other,
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let lines: Vec<String> = changed
+            .iter()
+            .map(|&k| format!("• {}: {} → {}", self.t(title(k)), self.label_of(k, before.get(k)), self.label_of(k, self.s.get(k))))
+            .collect();
+        self.say(fmt(self.t("m_from_game"), &[&lines.join("\n")]), Kind::Info);
+    }
 }
 
 impl eframe::App for App {

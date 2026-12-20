@@ -155,6 +155,7 @@ pub static T: &[(&str, &str)] = &[
     ("m_deps_first", "이 폴더에는 게임 시작에 필요한 Microsoft의 DirectX 12 Agility SDK와 더 선명한 화면을 위한 AMD FSR(NVIDIA 카드에서는 DLSS도)이 아직 없습니다.\n\n지금 공식 출처에서 받을까요? (약 95 MB, 한 번만. 파일마다 SHA-256과 게시자 서명을 확인합니다.)"),
     ("m_failed", "시작하지 못했습니다: {0}"),
     ("m_folder", "게임 사본이 있는 폴더를 선택하세요(game_scarlett_master.exe가 있는 폴더)."),
+    ("m_from_game", "게임 중 F10에서 바꾼 설정을 런처에도 반영했으므로 플레이할 때 유지됩니다:\n\n{0}"),
     ("m_game_cloud", "이 폴더의 game_scarlett_master.exe는 이 PC에 없는 클라우드 파일(OneDrive 등)입니다. 게임 폴더를 마우스 오른쪽 버튼으로 클릭 > 항상 이 장치에 유지, 또는 클라우드 밖의 폴더로 복사하세요."),
     ("m_game_empty", "이 폴더의 game_scarlett_master.exe가 {0}입니다. 게임이 끝까지 복사되지 않았습니다(복사 또는 압축 해제 중단). 게임 폴더를 다시 복사하세요."),
     ("m_game_full", "전체 크기"),

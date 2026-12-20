@@ -155,6 +155,7 @@ pub static T: &[(&str, &str)] = &[
     ("m_deps_first", "此文件夹还缺少 Microsoft 的 DirectX 12 Agility SDK（AURIX 启动游戏所必需），以及用于提升画面清晰度的 AMD FSR（NVIDIA 显卡还需 DLSS）。\n\n现在从官方来源下载吗？（约 95 MB，只需一次。每个文件都会校验 SHA-256 和发布者签名。）"),
     ("m_failed", "无法启动：{0}"),
     ("m_folder", "请选择你的游戏副本所在文件夹（含 game_scarlett_master.exe）。"),
+    ("m_from_game", "游戏中在 F10 里更改的设置，启动器也已采用，开始游戏时会保留：\n\n{0}"),
     ("m_game_cloud", "此文件夹中的 game_scarlett_master.exe 是云端文件（OneDrive 等），不在这台电脑上。右键单击游戏文件夹 > 始终保留在此设备上，或将其复制到云端以外的文件夹。"),
     ("m_game_empty", "此文件夹中的 game_scarlett_master.exe 为 {0}：游戏没有完整复制（复制或解压中断）。请重新复制游戏文件夹。"),
     ("m_game_full", "完整尺寸"),
