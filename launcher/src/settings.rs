@@ -19,6 +19,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("resolution", "1920x1080"),
     ("screen_size", "on"),
     ("frame_rate", "60"),
+    // AURIX 0.4.26: the smooth pace (`AURIX_SMOOTH`): off, auto or frames a second on the screen.
+    ("smooth", "off"),
     ("hdr", "off"),
     ("exposure", "0"),
     ("upscaler", "game native"),

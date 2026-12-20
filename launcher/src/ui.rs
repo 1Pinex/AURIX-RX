@@ -134,7 +134,7 @@ const RAIL_GROUPS: [(usize, &str); 2] = [(1, "rail_settings"), (P_SAVES, "rail_m
 
 /// The choices of each settings page, for "changed" and for putting a page back.
 const PAGE_KEYS: [(&str, &[&str]); 5] = [
-    ("display", &["window_mode", "resolution", "frame_rate", "exposure", "lens_flares", "interior_light"]),
+    ("display", &["window_mode", "resolution", "frame_rate", "smooth", "exposure", "lens_flares", "interior_light"]),
     ("upscaling", &["upscaler", "dlss_model", "fsr_version", "sharpening", "frame_generation"]),
     ("quality", &["texture_detail", "anisotropy", "stream_budget", "draw_scale", "crowd_density", "traffic_density"]),
     ("controls", &["input", "prompts", "first_person", "anti_lag", "keyboard", "mouse_sens", "invert_y", "ds_triggers"]),
@@ -874,6 +874,7 @@ impl App {
                     "draw_scale" => self.t("draw_scale"),
                     "crowd_density" => self.t("crowd"),
                     "traffic_density" => self.t("traffic"),
+                    "smooth" => self.t("smooth"),
                     _ => self.t("texture"),
                 };
                 lines.push(format!("{name}: {}  ->  {}", self.label_of(key, &now), self.label_of(key, &want)));
@@ -938,6 +939,10 @@ impl App {
                 }))
                 .collect(),
             "frame_rate" => ["30", "40", "60"].iter().map(|v| ((*v).to_owned(), format!("{v} FPS"))).collect(),
+            "smooth" => [("off".to_owned(), t("v_off")), ("auto".to_owned(), t("v_smooth_auto"))]
+                .into_iter()
+                .chain(["20", "25", "30", "40", "60"].iter().map(|v| ((*v).to_owned(), format!("{v} FPS"))))
+                .collect(),
             "upscaler" => {
                 let mut v = Vec::new();
                 // HelixSR's DLSS on cards without NVIDIA's: the same modes, marked as its.

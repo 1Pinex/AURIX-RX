@@ -1,0 +1,1101 @@
+diff --git a/crates/larp-gpu/src/ambient.rs b/crates/larp-gpu/src/ambient.rs
+index 14f1b4c..4f10bd3 100644
+--- a/crates/larp-gpu/src/ambient.rs
++++ b/crates/larp-gpu/src/ambient.rs
+@@ -498,6 +498,50 @@ pub(crate) fn room_marked(inside: bool) {
+     ROOM.store(if inside { crate::queue::presented() + 1 } else { 0 }, Relaxed);
+ }
+ 
++/// AURIX 0.4.26: the share of a new level the surfaces' mean light ([`AVERAGE`]) takes at this
++/// dispatch, for the same ease in time at any frame rate: 0.06 a frame at 30 frames a second
++/// (half a second), as it was chosen. A share a frame followed a change in two to three seconds
++/// at the 5 to 11 frames a second of a card past its memory, and the room's light was seen to
++/// change by itself after the camera had turned. In the flags' upper 16 bits (0: the shader's
++/// own 0.06 a frame, with `AURIX_LIGHT_EASE=frames`).
++fn adapt_share() -> u32 {
++    if ease_by_frames() {
++        return 0;
++    }
++    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++    let now = std::time::Instant::now();
++    let seconds = LAST
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .replace(now)
++        .map_or(1.0 / 30.0, |t| now.duration_since(t).as_secs_f32())
++        .clamp(1.0 / 240.0, 0.5);
++    share_bits(eased_share(0.06, seconds))
++}
++
++/// Whether the eases go a share a frame, as before 0.4.26 (`AURIX_LIGHT_EASE=frames`).
++fn ease_by_frames() -> bool {
++    static FRAMES: OnceLock<bool> = OnceLock::new();
++    *FRAMES.get_or_init(|| {
++        let frames = std::env::var("AURIX_LIGHT_EASE").is_ok_and(|v| v.trim() == "frames");
++        tracing::info!(
++            in_time = !frames,
++            "ambient: the light in view is followed in time, half a second at any frame rate (AURIX_LIGHT_EASE)"
++        );
++        frames
++    })
++}
++
++/// The share a frame of `seconds` takes, for `per_frame` a frame at 30 frames a second.
++fn eased_share(per_frame: f32, seconds: f32) -> f32 {
++    1.0 - (1.0 - per_frame).powf(seconds * 30.0)
++}
++
++/// A share as 16 bits, never 0 (which the shader reads as its own).
++fn share_bits(share: f32) -> u32 {
++    ((share * 65535.0).round() as u32).clamp(1, 65535)
++}
++
+ /// How many frames a mark of a room holds: the title draws it on most frames inside, not on
+ /// every one (by a door or a window, at some angles of the camera it skipped frames), and with
+ /// a hold of 3 the fill's sky light and the misses' scale went from inside to outside and back,
+@@ -514,12 +558,18 @@ fn in_room() -> bool {
+ /// frames, one step a presented frame however many passes ask.
+ fn inside_eased() -> f32 {
+     const EASE: f32 = 0.12;
+-    static NOW: Mutex<(u64, f32)> = Mutex::new((u64::MAX, 0.0));
++    static NOW: Mutex<(u64, f32, Option<std::time::Instant>)> = Mutex::new((u64::MAX, 0.0, None));
+     let frame = crate::queue::presented();
+     let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+     if now.0 != frame {
+         now.0 = frame;
+-        now.1 += ((if in_room() { 1.0 } else { 0.0 }) - now.1) * EASE;
++        // AURIX 0.4.26: in time, as the mean light ([`adapt_share`]): 0.12 a frame at 30 a second.
++        let at = std::time::Instant::now();
++        let ease = match now.2.replace(at) {
++            Some(t) if !ease_by_frames() => eased_share(EASE, at.duration_since(t).as_secs_f32().clamp(1.0 / 240.0, 0.5)),
++            _ => EASE,
++        };
++        now.1 += ((if in_room() { 1.0 } else { 0.0 }) - now.1) * ease;
+     }
+     now.1
+ }
+@@ -1102,7 +1152,7 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
+         power.to_bits(),
+         ceiling.to_bits(),
+         u32::from(local_on()),
+-        u32::from(mask.is_some()) | u32::from(in_room()) << 1,
++        u32::from(mask.is_some()) | u32::from(in_room()) << 1 | adapt_share() << 16,
+         most_times().to_bits(),
+     ];
+     // The title's pass wrote the scene's colour as unordered access: its
+@@ -2031,6 +2081,8 @@ void main(uint3 t : SV_GroupThreadID)
+         GroupMemoryBarrierWithGroupSync();
+     }
+     if (i == 0) {
++        // AURIX 0.4.26: the share for this frame's time (`adapt_share`), else 0.06 a frame.
++        float adapt = (flags >> 16) != 0u ? float(flags >> 16) / 65535.0 : ADAPT;
+         float2 now = counts[0] > 0.0 ? float2(sums[0], colours[0]) / counts[0] : 0.0;
+         // The fill and the holds read the level eased over some frames (bytes 8
+         // and 12), as an eye adapts: taken fresh each frame, a lamp or a sunlit
+@@ -2038,7 +2090,7 @@ void main(uint3 t : SV_GroupThreadID)
+         // as it left.
+         float2 was = float2(asfloat(level.Load(8)), asfloat(level.Load(12)));
+         bool have = all(was >= 0.0) && all(was < 65504.0) && was.x > 0.0;
+-        float2 eased = have ? lerp(was, now, ADAPT) : now;
++        float2 eased = have ? lerp(was, now, adapt) : now;
+         level.Store(0, asuint(now.x));
+         level.Store(4, asuint(now.y));
+         level.Store(8, asuint(eased.x));
+@@ -2051,7 +2103,7 @@ void main(uint3 t : SV_GroupThreadID)
+             float3 sky_now = skies[0] / seen[0].x;
+             float3 sky_was = asfloat(level.Load3(16));
+             bool sky_have = all(sky_was >= 0.0) && all(sky_was < 65504.0) && any(sky_was > 0.0);
+-            level.Store3(16, asuint(sky_have ? lerp(sky_was, sky_now, ADAPT) : sky_now));
++            level.Store3(16, asuint(sky_have ? lerp(sky_was, sky_now, adapt) : sky_now));
+         }
+     }
+ }
+@@ -2448,6 +2500,20 @@ fn usable(device: &ID3D12Device) -> bool {
+         && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0
+ }
+ 
++#[cfg(test)]
++mod aurix_ease_tests {
++    use super::{eased_share, share_bits};
++
++    #[test]
++    fn the_ease_in_time_is_the_old_one_at_30_frames_a_second() {
++        assert!((eased_share(0.06, 1.0 / 30.0) - 0.06).abs() < 1e-5);
++        // At 6 frames a second each frame takes about five 30ths' worth.
++        assert!((eased_share(0.06, 1.0 / 6.0) - 0.266).abs() < 1e-3);
++        assert_eq!(share_bits(0.0), 1);
++        assert_eq!(share_bits(1.0), 65535);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use windows::core::s;
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 83dff05..579e2e2 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -14005,6 +14005,7 @@ impl Host {
+         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+         if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now) {
++            crate::pacer::fg_sent(STARTED.load(Ordering::Acquire));
+             p.meter.frame(p.hwnd);
+             return Some(false);
+         }
+diff --git a/crates/larp-gpu/src/pacer.rs b/crates/larp-gpu/src/pacer.rs
+index 34e012e..f5ee1dc 100644
+--- a/crates/larp-gpu/src/pacer.rs
++++ b/crates/larp-gpu/src/pacer.rs
+@@ -16,14 +16,15 @@
+ //! rate stays. At a higher rate the threads' own time is closer to the card's, and two are kept
+ //! queued. A wait never takes longer than half a frame nor [`LONGEST`].
+ //!
+-//! Not while NVIDIA Reflex paces the tick, nor while frame generation runs, which keeps its own
+-//! queue (its presents are not counted here). AURIX 0.4.21: with AMD Anti-Lag 2 too. Anti-Lag 2
++//! Not while NVIDIA Reflex paces the tick. While frame generation runs (AURIX 0.4.26), by the
++//! title's own frames that went to it ([`fg_sent`]), not by the presents, which are its. AURIX 0.4.21: with AMD Anti-Lag 2 too. Anti-Lag 2
+ //! is told at the game tick, but it paces by what the driver sees of the frames, and the pad is
+ //! read inside the title's own tick: at 20 to 27 frames a second with Anti-Lag 2 on (an RX 5700 XT,
+ //! 2026-12-19), mouse, keyboard and pad still lagged. The two wait at the same place; the longer
+ //! wait stands, and a wait is never longer than half a frame.
+ 
+-use std::sync::OnceLock;
++use std::collections::VecDeque;
++use std::sync::{Mutex, OnceLock};
+ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+ use std::time::{Duration, Instant};
+ 
+@@ -76,6 +77,56 @@ pub(crate) fn landed() {
+     LANDED.fetch_add(1, Relaxed);
+ }
+ 
++/// AURIX 0.4.26: with frame generation, the host submissions started as each of the title's
++/// last frames went to it ([`fg_sent`]), oldest first.
++static FG_FRAMES: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
++
++/// Whether the short queue stands while frame generation runs (`AURIX_SHORT_QUEUE_FG`, on
++/// unless `0` / `off`). Frame generation shows the title's frame after the one it makes before
++/// it, a frame later than without; with the title's threads also running ahead of a card at 20
++/// to 30 frames a second, the pad came late on the screen ("the input lag that sometimes
++/// shows" in quality with frame generation, 2026-12-20). The title's own frames are counted:
++/// the generated ones are not the title's and read no pad.
++fn fg_on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = !std::env::var("AURIX_SHORT_QUEUE_FG").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
++        tracing::info!(on, "short queue: also while frame generation runs, by the title's own frames (AURIX_SHORT_QUEUE_FG)");
++        on
++    })
++}
++
++/// One of the title's frames went to frame generation with `started` host submissions started
++/// (`crate::host`): it is finished by the card once they are.
++pub(crate) fn fg_sent(started: u64) {
++    if !on() || !fg_on() {
++        return;
++    }
++    {
++        let mut frames = FG_FRAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++        if frames.len() >= 8 {
++            frames.pop_front();
++        }
++        frames.push_back(started);
++    }
++    let now = epoch().elapsed().as_micros() as u64;
++    let last = LAST_SENT_US.swap(now, Relaxed);
++    if last != 0 && now > last {
++        let step = (now - last).min(1_000_000);
++        INTERVAL_US.store(eased(INTERVAL_US.load(Relaxed), step), Relaxed);
++    }
++}
++
++/// The title's frames sent to frame generation and not finished by the card.
++fn fg_air() -> u64 {
++    let finished = crate::host::finished();
++    let mut frames = FG_FRAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    while frames.front().is_some_and(|&n| n <= finished) {
++        frames.pop_front();
++    }
++    frames.len() as u64
++}
++
+ /// The interval eased toward a new step: an eighth of the way.
+ fn eased(was: u64, step: u64) -> u64 {
+     if was == 0 { step } else { was - was / 8 + step / 8 }
+@@ -94,17 +145,384 @@ fn cap(interval_us: u64) -> Duration {
+ 
+ /// Whether something else paces the queue now (AURIX 0.4.21: not Anti-Lag 2, see the top).
+ fn paced_elsewhere() -> bool {
+-    crate::reflex::driver_paces() || crate::dlssfg::generated_each() != 0 || crate::xefg::presents()
++    crate::reflex::driver_paces() || (crate::dlssfg::generated_each() != 0 && !fg_on()) || crate::xefg::presents()
++}
++
++// AURIX 0.4.26: the smooth pace (`AURIX_SMOOTH`, off unless asked).
++//
++// A card at 20 to 30 frames a second does not take the same time for each: 35 to 60 ms one
++// after the other, shown on a 60 or 75 Hz screen for one refresh more or less, and the pad read
++// at a tick waits behind whatever frame the card has not finished. So the update thread waits
++// at the tick's start, before the pad is read, until the pace's next moment: each frame then
++// starts on an even step, the card is never behind (the pad reaches the screen in about a
++// frame of the card's), and a pace that divides the screen's refresh shows each frame for the
++// same number of refreshes. `auto`: the fastest such pace the card keeps with a little to
++// spare, chosen again as the scene changes (faster only after it has kept the room for some
++// seconds, and not again for a while after a faster one failed; none where the pace would cost
++// more than a fifth of the frames); a number: that many frames a second on the screen. With frame generation the pace
++// counts what is shown, the title's own frames and the generated ones.
++
++/// `AURIX_SMOOTH`: 0 off, [`SMOOTH_AUTO`] auto, or frames a second on the screen.
++fn smooth_asked() -> u32 {
++    static ASKED: OnceLock<u32> = OnceLock::new();
++    *ASKED.get_or_init(|| {
++        let raw = std::env::var("AURIX_SMOOTH").unwrap_or_default();
++        let v = raw.trim();
++        let asked = if v.eq_ignore_ascii_case("auto") {
++            SMOOTH_AUTO
++        } else {
++            v.parse::<u32>().ok().filter(|n| (10..=240).contains(n)).unwrap_or(0)
++        };
++        tracing::info!(
++            asked = if asked == 0 { "off" } else { v },
++            "smooth pace: each frame starts on an even step that fits the screen, before the pad is read (AURIX_SMOOTH)"
++        );
++        asked
++    })
++}
++
++const SMOOTH_AUTO: u32 = u32::MAX;
++/// The slowest pace `auto` takes, frames a second on the screen; slower, it does not pace.
++const SMOOTH_FLOOR: f64 = 14.0;
++/// The share of what the card keeps that `auto` asks for at most.
++const SMOOTH_SPARE: f64 = 0.95;
++/// Seconds in a row a faster or a slower pace must fit before `auto` takes it.
++const SMOOTH_UP_SECONDS: u32 = 4;
++const SMOOTH_DOWN_SECONDS: u32 = 2;
++/// The share of what the card keeps that `auto`'s pace may not go under: a slower pace costs
++/// more frames, and the pad's input with them, than its even steps are worth (at 75 Hz a card
++/// at 18.5 frames a second was paced at 12.5; with frame generation at 60 shown, at 37.5).
++const SMOOTH_KEEP: f64 = 0.8;
++/// A faster pace let go of within this many microseconds failed: what the card keeps, measured
++/// while the pace holds it back, looks better than it is, as its work overlaps the wait.
++const SMOOTH_FAILED_US: u64 = 10_000_000;
++
++/// Seconds a faster pace is not tried again after one failed: twice the last, 15 to 120.
++fn smooth_hold(last: u64) -> u64 {
++    (last * 2).clamp(15, 120)
++}
++
++#[derive(Default)]
++struct Smooth {
++    /// When the next tick may start (microseconds from [`epoch`]); 0: at once.
++    next_us: u64,
++    /// The step between ticks; 0: no pace.
++    step_us: u64,
++    /// The pace on the screen, frames a second, and the divisor of the refresh it is (0: asked).
++    shown: f64,
++    divisor: u32,
++    /// This second's ticks and waits.
++    since_us: u64,
++    ticks: u64,
++    waited_us: u64,
++    /// The time a tick takes without the pace's wait, eased over the seconds.
++    natural_us: u64,
++    /// Seconds in a row `auto` wanted a faster (positive) or a slower (negative) pace.
++    want: i32,
++    /// Whether `auto` has chosen once (the first choice is taken at once).
++    decided: bool,
++    /// The screen's refresh rate and when it was read.
++    hz: u32,
++    hz_at_us: u64,
++    /// When `auto` last took a faster pace; until when it takes none ([`SMOOTH_FAILED_US`]),
++    /// and for how many seconds it held back last.
++    up_at_us: u64,
++    hold_until_us: u64,
++    hold_s: u64,
++}
++
++static SMOOTH: std::sync::Mutex<Option<Smooth>> = std::sync::Mutex::new(None);
++
++/// The refresh rate of the main screen; 60 when it says none.
++fn screen_hz() -> u32 {
++    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
++    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
++    // SAFETY: a sized mode to fill; the main screen.
++    let ok = unsafe { EnumDisplaySettingsW(windows::core::PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
++    if ok.as_bool() && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 }
++}
++
++/// The divisor of `hz` that `auto` takes for a card that shows `natural` frames a second on the
++/// screen: the smallest whose pace is within [`SMOOTH_SPARE`] of it; 0 (no pace) under
++/// [`SMOOTH_FLOOR`] or under [`SMOOTH_KEEP`] of what the card keeps.
++fn smooth_divisor(hz: u32, natural: f64) -> u32 {
++    (1..=16)
++        .find(|&k| f64::from(hz) / f64::from(k) <= natural * SMOOTH_SPARE)
++        .filter(|&k| f64::from(hz) / f64::from(k) >= SMOOTH_FLOOR)
++        .filter(|&k| f64::from(hz) / f64::from(k) >= natural * SMOOTH_KEEP - 1e-9)
++        .unwrap_or(0)
++}
++
++impl Smooth {
++    /// Once a second: what the card keeps, and the pace for it. `shown_each`: frames on the
++    /// screen for each of the title's (frame generation's generated ones and its own).
++    fn second(&mut self, now: u64, asked: u32, shown_each: u32) {
++        let span = now.saturating_sub(self.since_us);
++        let (ticks, waited) = (std::mem::take(&mut self.ticks), std::mem::take(&mut self.waited_us));
++        self.since_us = now;
++        if self.hz == 0 || now >= self.hz_at_us + 5_000_000 {
++            self.hz = screen_hz();
++            self.hz_at_us = now;
++        }
++        // (A pause, the menu or a load: nothing to go by.)
++        if ticks < 3 || span > 3_000_000 {
++            return;
++        }
++        let natural = span.saturating_sub(waited) / ticks;
++        self.natural_us = if self.natural_us == 0 { natural } else { (self.natural_us * 3 + natural) / 4 };
++        let each = f64::from(shown_each.max(1));
++        let (shown, divisor) = if asked == SMOOTH_AUTO {
++            let natural_shown = 1e6 / self.natural_us.max(1) as f64 * each;
++            let k = smooth_divisor(self.hz, natural_shown);
++            // Faster: a smaller divisor, or a pace where there was none.
++            let faster = k != 0 && (self.divisor == 0 || k < self.divisor);
++            let slower = k != self.divisor && !faster;
++            let held = faster && self.decided && now < self.hold_until_us;
++            self.want = if held {
++                0
++            } else if faster {
++                self.want.max(0) + 1
++            } else if slower {
++                self.want.min(0) - 1
++            } else {
++                0
++            };
++            let take = !self.decided || self.want >= SMOOTH_UP_SECONDS as i32 || self.want <= -(SMOOTH_DOWN_SECONDS as i32);
++            if !take {
++                return;
++            }
++            if self.decided {
++                if faster {
++                    self.up_at_us = now;
++                } else if now < self.up_at_us + SMOOTH_FAILED_US {
++                    self.hold_s = smooth_hold(self.hold_s);
++                    self.hold_until_us = now + self.hold_s * 1_000_000;
++                    tracing::info!(seconds = self.hold_s, "smooth pace: the faster pace did not hold; not tried again for a while");
++                } else {
++                    self.hold_s = 0;
++                }
++            }
++            self.decided = true;
++            self.want = 0;
++            (if k == 0 { 0.0 } else { f64::from(self.hz) / f64::from(k) }, k)
++        } else {
++            (f64::from(asked), 0)
++        };
++        let step = if shown > 0.0 { (1e6 / (shown / each)) as u64 } else { 0 };
++        if step != self.step_us || divisor != self.divisor {
++            tracing::info!(
++                "smooth pace: {} on the screen (the title's frames {:.1} a second), the screen at {} Hz, the card keeping about {:.1} ({})",
++                if shown > 0.0 { format!("{shown:.1} frames a second") } else { "none, too slow to pace".to_owned() },
++                if step > 0 { 1e6 / step as f64 } else { 0.0 },
++                self.hz,
++                1e6 / self.natural_us.max(1) as f64 * each,
++                if asked == SMOOTH_AUTO { "auto" } else { "asked" },
++            );
++        }
++        self.shown = shown;
++        self.divisor = divisor;
++        self.step_us = step;
++    }
++}
++
++/// The smooth pace's wait at a tick's start ([`Smooth`]).
++fn smooth_wait() {
++    let asked = smooth_asked();
++    if asked == 0 {
++        return;
++    }
++    let shown_each = crate::dlssfg::generated_each() + 1;
++    let mut guard = SMOOTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    let s = guard.get_or_insert_with(Smooth::default);
++    let now = epoch().elapsed().as_micros() as u64;
++    if s.since_us == 0 {
++        s.since_us = now;
++    } else if now >= s.since_us + 1_000_000 {
++        s.second(now, asked, shown_each);
++    }
++    s.ticks += 1;
++    if s.step_us == 0 {
++        s.next_us = 0;
++        return;
++    }
++    let until = s.next_us;
++    if until > now {
++        let left = until - now;
++        if left > 1_500 {
++            std::thread::sleep(Duration::from_micros(left - 1_000));
++        }
++        while (epoch().elapsed().as_micros() as u64) < until {
++            std::thread::yield_now();
++        }
++    }
++    let after = epoch().elapsed().as_micros() as u64;
++    s.waited_us += after.saturating_sub(now);
++    // Late by more than half a step: the pace starts again from here, with no short steps to
++    // catch up.
++    s.next_us = if until == 0 || after > until + s.step_us / 2 { after + s.step_us } else { until + s.step_us };
++}
++
++// AURIX 0.4.26: the even pace while frames are generated (`AURIX_FG_EVEN`, on unless `0`).
++//
++// With frame generation the title's own frames came 5 to 60 ms apart one after another (the
++// card at its limit, the generator's work between them): the generator then let the title's
++// own picture go when its next frame came early (4 to 22 in five seconds) and showed two
++// pictures together, seen as frames that look generated, and the micro stutters with FSR.
++// So, while frames are generated and no smooth pace is asked, the update thread waits at the
++// tick's start, before the pad is read, until an even step just slower than the card. The
++// step is found from what the card does, not from an estimate of it (one measured while held
++// back looks better than it is): a second in which half the ticks or more came after their
++// moment shows the card's own pace (the median between ticks, which a hitch does not move), and
++// takes the step to 3% over the longer of itself and it; a second with none late takes the step
++// down, 6% at a time toward 3% over the card's last shown pace, then 1% at a time below it, in
++// case the card got faster. The step stays within a few percent of the card's own, and the card
++// is never behind, which keeps the pad's input close to the screen. (The first try took the
++// mean, which the half-second hitch of frame generation starting raised to 65 ms, and came down
++// 1% a second: the title was held at 15 to 22 frames a second for 40 s.)
++
++/// Whether the even pace runs while frames are generated (`AURIX_FG_EVEN`).
++fn even_on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var("AURIX_FG_EVEN").map_or(true, |v| v.trim() != "0");
++        tracing::info!(on, "even pace: with frame generation the title's frames start on an even step just under the card's (AURIX_FG_EVEN)");
++        on
++    })
++}
++
++#[derive(Default)]
++struct Even {
++    /// When the next tick may start (microseconds from [`epoch`]); 0: at once.
++    next_us: u64,
++    /// The step between ticks; 0: none yet.
++    step_us: u64,
++    /// This second's start, ticks and ticks that came after their moment.
++    since_us: u64,
++    ticks: u32,
++    late: u32,
++    /// This second's times between ticks' arrivals, and the last arrival.
++    between: Vec<u32>,
++    arrived_us: u64,
++    /// The card's own pace, as the last second with half its ticks late showed it; 0: not yet.
++    card_us: u64,
++    /// When the step was last said, and the step then.
++    said_us: u64,
++    said_step: u64,
++}
++
++static EVEN: Mutex<Option<Even>> = Mutex::new(None);
++
++/// What a second with half its ticks late multiplies the step by, and one with none (far over
++/// the card's pace, and near it).
++const EVEN_UP: f64 = 1.03;
++const EVEN_DOWN_FAST: f64 = 0.94;
++const EVEN_DOWN: f64 = 0.99;
++/// The shortest and the longest step, microseconds (240 and 10 frames a second).
++const EVEN_STEPS: (u64, u64) = (4_166, 100_000);
++
++/// The step and the card's pace after a second of `ticks`, `late` of them after their moment,
++/// `median_us` apart (the median between arrivals), from `step` and `card` (0: not known).
++fn even_step(step: u64, card: u64, ticks: u32, late: u32, median_us: u64) -> (u64, u64) {
++    let (next, card) = if step == 0 {
++        (median_us as f64 * EVEN_UP, card)
++    } else if late * 2 >= ticks {
++        (step.max(median_us) as f64 * EVEN_UP, median_us)
++    } else if late == 0 {
++        let over = card as f64 * EVEN_UP;
++        let s = step as f64;
++        let next = if card == 0 || s * EVEN_DOWN_FAST > over {
++            s * EVEN_DOWN_FAST
++        } else if s > over {
++            over
++        } else {
++            s * EVEN_DOWN
++        };
++        (next, card)
++    } else {
++        (step as f64, card)
++    };
++    ((next as u64).clamp(EVEN_STEPS.0, EVEN_STEPS.1), card)
++}
++
++/// The median of `values` (0 for none).
++fn median_of(values: &mut [u32]) -> u64 {
++    if values.is_empty() {
++        return 0;
++    }
++    let middle = values.len() / 2;
++    u64::from(*values.select_nth_unstable(middle).1)
++}
++
++/// The even pace's wait at a tick's start ([`Even`]).
++fn even_wait() {
++    let mut guard = EVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    if crate::dlssfg::generated_each() == 0 || smooth_asked() != 0 || !even_on() {
++        *guard = None;
++        return;
++    }
++    let e = guard.get_or_insert_with(Even::default);
++    let now = epoch().elapsed().as_micros() as u64;
++    if e.since_us == 0 {
++        e.since_us = now;
++    } else if now >= e.since_us + 1_000_000 {
++        let span = now - e.since_us;
++        // (A pause, the menu or a load: nothing to go by.)
++        if e.ticks >= 3 && span <= 3_000_000 && !e.between.is_empty() {
++            let median = median_of(&mut e.between);
++            (e.step_us, e.card_us) = even_step(e.step_us, e.card_us, e.ticks, e.late, median);
++            if now >= e.said_us + 10_000_000 && e.step_us.abs_diff(e.said_step) * 20 > e.said_step {
++                tracing::info!(
++                    "even pace: the title's frames every {:.1} ms ({:.1} a second) with frame generation; {} of {} late in the last second",
++                    e.step_us as f64 / 1e3,
++                    1e6 / e.step_us as f64,
++                    e.late,
++                    e.ticks,
++                );
++                e.said_us = now;
++                e.said_step = e.step_us;
++            }
++        }
++        e.since_us = now;
++        e.ticks = 0;
++        e.late = 0;
++        e.between.clear();
++    }
++    e.ticks += 1;
++    if e.arrived_us != 0 && now > e.arrived_us {
++        e.between.push((now - e.arrived_us).min(u64::from(u32::MAX)) as u32);
++    }
++    e.arrived_us = now;
++    if e.step_us == 0 {
++        e.next_us = 0;
++        return;
++    }
++    let until = e.next_us;
++    if until > now {
++        let left = until - now;
++        if left > 1_500 {
++            std::thread::sleep(Duration::from_micros(left - 1_000));
++        }
++        while (epoch().elapsed().as_micros() as u64) < until {
++            std::thread::yield_now();
++        }
++    } else if until != 0 {
++        e.late += 1;
++    }
++    let after = epoch().elapsed().as_micros() as u64;
++    e.next_us = if until == 0 || after > until + e.step_us / 2 { after + e.step_us } else { until + e.step_us };
+ }
+ 
+ /// The title's update thread is about to run a game tick, before it reads the pad.
+ pub fn tick_begin() {
++    smooth_wait();
++    even_wait();
+     if !on() || paced_elsewhere() {
+         return;
+     }
+     let interval = INTERVAL_US.load(Relaxed);
+     let (most, cap) = (most(interval), cap(interval));
+-    let air = || SENT.load(Relaxed).saturating_sub(LANDED.load(Relaxed));
++    let generating = crate::dlssfg::generated_each() != 0;
++    let air = || if generating { fg_air() } else { SENT.load(Relaxed).saturating_sub(LANDED.load(Relaxed)) };
+     if cap.is_zero() || air() <= most {
+         return;
+     }
+@@ -143,6 +561,66 @@ pub(crate) fn line() {
+     );
+ }
+ 
++#[cfg(test)]
++mod smooth_tests {
++    use super::{even_step, smooth_divisor, smooth_hold};
++
++    #[test]
++    fn the_even_pace_follows_the_card_within_a_few_percent() {
++        // The first second: just over its median.
++        assert_eq!(even_step(0, 0, 20, 0, 50_000), (51_500, 0));
++        // Half late: over the longer of the step and the median, which is the card's pace.
++        assert_eq!(even_step(50_000, 0, 20, 10, 55_000), (56_650, 55_000));
++        // None late, the card's pace not known: 6% faster.
++        assert_eq!(even_step(65_000, 0, 16, 0, 65_000), (61_100, 0));
++        // None late, far over the card's pace: 6% faster, then onto 3% over it, then 1%.
++        assert_eq!(even_step(65_000, 44_000, 16, 0, 65_000), (61_100, 44_000));
++        assert_eq!(even_step(46_000, 44_000, 20, 0, 46_000), (45_320, 44_000));
++        assert_eq!(even_step(45_320, 44_000, 20, 0, 45_320), (44_866, 44_000));
++        // A few late: kept.
++        assert_eq!(even_step(50_000, 44_000, 20, 3, 50_000), (50_000, 44_000));
++        // Never slower than 10 a second.
++        assert_eq!(even_step(200_000, 0, 5, 5, 300_000), (100_000, 300_000));
++    }
++
++    #[test]
++    fn the_even_pace_takes_the_median_so_a_hitch_does_not_move_it() {
++        let mut between = vec![44_000, 45_000, 513_000, 43_000, 44_500];
++        assert_eq!(super::median_of(&mut between), 44_500);
++        assert_eq!(super::median_of(&mut []), 0);
++    }
++
++    #[test]
++    fn auto_does_not_pace_far_under_what_the_card_keeps() {
++        // 18.5 of the title's frames with frame generation at 75 Hz: 25 would cost a third.
++        assert_eq!(smooth_divisor(75, 37.0), 0);
++        // Frame generation at 60 shown: 37.5 would cost more than a third.
++        assert_eq!(smooth_divisor(75, 60.0), 0);
++        assert_eq!(smooth_divisor(75, 80.0), 1);
++    }
++
++    #[test]
++    fn a_failed_faster_pace_waits_longer_each_time() {
++        assert_eq!(smooth_hold(0), 15);
++        assert_eq!(smooth_hold(15), 30);
++        assert_eq!(smooth_hold(60), 120);
++        assert_eq!(smooth_hold(120), 120);
++    }
++
++    #[test]
++    fn auto_takes_the_fastest_even_pace_the_card_keeps() {
++        // 75 Hz: 75, 37.5, 25, 18.75.
++        assert_eq!(smooth_divisor(75, 23.0), 4);
++        assert_eq!(smooth_divisor(75, 27.0), 3);
++        assert_eq!(smooth_divisor(75, 44.0), 2);
++        // 60 Hz: 60, 30, 20, 15.
++        assert_eq!(smooth_divisor(60, 33.0), 2);
++        assert_eq!(smooth_divisor(60, 25.0), 3);
++        // Too slow to pace.
++        assert_eq!(smooth_divisor(60, 12.0), 0);
++    }
++}
++
+ #[cfg(test)]
+ mod aurix_tests {
+     use super::{LONGEST, cap, eased, most};
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index c654aa7..1e0758e 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -259,14 +259,20 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
+ /// refused where the use equals the budget). Only lower: one at or above
+ /// the title's leaves the title's.
+ fn lower_budget() {
+-    let asked = ASKED.load(Relaxed) & !0xFFFF;
++    let mut asked = ASKED.load(Relaxed) & !0xFFFF;
++    let mut card = None;
+     if asked == 0 {
+-        return;
++        let Some((auto, budget)) = auto_budget() else { return };
++        asked = auto;
++        card = Some(budget);
+     }
+     let t = title();
+     // SAFETY: the title's pool budget, eight bytes in its mapped image.
+     let own = unsafe { (t.budget as *const u64).read_volatile() };
+     if own == 0 || asked >= own {
++        if card.is_some() {
++            return;
++        }
+         tracing::warn!(
+             asked_mb = asked >> 20,
+             title_mb = own >> 20,
+@@ -291,8 +297,12 @@ fn lower_budget() {
+     OWN.store(own, Relaxed);
+     LOWERED.store(asked, Relaxed);
+     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
++    let why = card.map_or_else(
++        || "--stream-budget".to_owned(),
++        |c| format!("by itself for a card budget of {} MB; AURIX_STREAM_AUTO=0 keeps the title's", c >> 20),
++    );
+     tracing::info!(
+-        "streamed memory: the title's pool budget lowered from {} MB to {} MB (--stream-budget), its category budgets from {} MB to {} MB",
++        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({why}), its category budgets from {} MB to {} MB",
+         own >> 20,
+         asked >> 20,
+         mb(0),
+@@ -300,6 +310,37 @@ fn lower_budget() {
+     );
+ }
+ 
++/// The pool budget for a launch that asked none (`stream_budget = default`), by the card's
++/// budget as the title starts, and that budget; `None`: the title's own stays (a card of 9 GB
++/// or more, or `AURIX_STREAM_AUTO=0`). The title's own (3977 MB on a Series S) is sized for
++/// the console's memory: on an 8 GB card at native resolution it filled the card past its
++/// budget and the system paged it, 6 frames a second where 2000 MB ran at 23 (2026-12-20).
++/// The elastic budget ([`elastic_arm`]) still rises over it up to the title's own while the
++/// title is refused and the card has room, so a card with room keeps its textures.
++fn auto_budget() -> Option<(u64, u64)> {
++    let off = std::env::var("AURIX_STREAM_AUTO").ok().is_some_and(|v| {
++        let v = v.trim();
++        v == "0" || v.eq_ignore_ascii_case("off")
++    });
++    if off {
++        return None;
++    }
++    let card = crate::host::host()?.video_memory_groups()?[0][0];
++    Some((auto_budget_for(card)?, card))
++}
++
++/// [`auto_budget`] for a card budget of `card` bytes.
++fn auto_budget_for(card: u64) -> Option<u64> {
++    const MB: u64 = 1 << 20;
++    match card / MB {
++        0 => None,
++        9216.. => None,
++        6400.. => Some(2000 * MB),
++        4608.. => Some(1400 * MB),
++        _ => Some(900 * MB),
++    }
++}
++
+ /// The arena `[base, base + len)` was reserved (in place of
+ /// `xmem_pager_init`): hand-outs come from it from now on.
+ pub fn open(base: usize, len: usize) {
+@@ -1890,6 +1931,16 @@ pub(crate) fn elastic_frame(frame: u64) {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn the_auto_budget_follows_the_card() {
++        const MB: u64 = 1 << 20;
++        assert_eq!(super::auto_budget_for(0), None);
++        assert_eq!(super::auto_budget_for(11_000 * MB), None);
++        assert_eq!(super::auto_budget_for(7382 * MB), Some(2000 * MB));
++        assert_eq!(super::auto_budget_for(5500 * MB), Some(1400 * MB));
++        assert_eq!(super::auto_budget_for(3600 * MB), Some(900 * MB));
++    }
++
+     #[test]
+     fn a_refusal_streak_grows_without_releases_and_a_release_or_success_ends_it() {
+         let mut st = (5, 0);
+diff --git a/crates/larp-gpu/src/poolheap.rs b/crates/larp-gpu/src/poolheap.rs
+index 40048d6..e69795d 100644
+--- a/crates/larp-gpu/src/poolheap.rs
++++ b/crates/larp-gpu/src/poolheap.rs
+@@ -380,8 +380,9 @@ impl Holder {
+ static LET_GO: AtomicU64 = AtomicU64::new(0);
+ 
+ /// Seconds the count of the earlier placements' live objects must stay the
+-/// same before [`let_go_stale`] goes ahead without them all released.
+-const SETTLE_SECONDS: u32 = 30;
++/// same before [`let_go_stale`] goes ahead without them all released (30 s
++/// held 866 MB past an 8 GB card's budget at native resolution, 2026-12-20).
++const SETTLE_SECONDS: u32 = 5;
+ 
+ /// For [`let_go_stale`]: the placement watched, its earlier live objects'
+ /// count, and for how many seconds in a row that count has not changed.
+@@ -649,12 +650,14 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement:
+     // so the partial overlap shows as a coloured fringe along water edges and outlines
+     // even where the bytes line up. Such a pair is kept apart (`AURIX_ALIAS_FLOAT_SPLIT=0`
+     // lets it share); it costs only the smaller one's size, not the pool's.
+-    if alias_float_split() {
++    let (float_split, color_split) = (alias_float_split(), alias_color_split());
++    if float_split || color_split {
+         let mut split = 0u32;
+         for i in 0..ones.len() {
+             for j in (i + 1)..ones.len() {
++                let (a, b) = (&ones[i].desc, &ones[j].desc);
+                 if shares[i][j]
+-                    && is_float_pair(&ones[i].desc, &ones[j].desc)
++                    && ((float_split && is_float_pair(a, b)) || (color_split && is_color_pair(a, b)))
+                     && partial(common_bytes(&ones[i].spans, &ones[j].spans), ones[i].bytes, ones[j].bytes)
+                 {
+                     shares[i][j] = false;
+@@ -664,7 +667,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement:
+             }
+         }
+         if split > 0 {
+-            tracing::info!(split, "alias pool: float target pairs kept apart on the host");
++            tracing::info!(split, "alias pool: target pairs kept apart on the host");
+         }
+     }
+     let pairs_log = alias_pairs_log();
+@@ -939,6 +942,43 @@ fn is_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+         && has(target, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+ }
+ 
++/// AURIX 0.4.26: whether the 8-bit colour target pair that overlaps most past its common
++/// console bytes is kept apart too (`AURIX_ALIAS_COLOR_SPLIT=1`; off by default, as it may take
++/// more of the card). The pairs log of 0.4.25 named R8G8B8A8 render target and UAV over
++/// B8G8R8A8 render target first; a test for the grey pixels on the cars' outlines.
++fn alias_color_split() -> bool {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        let on = std::env::var("AURIX_ALIAS_COLOR_SPLIT").is_ok_and(|v| v.trim() == "1");
++        tracing::info!(on, "alias pool: 8-bit colour target pairs kept apart (AURIX_ALIAS_COLOR_SPLIT)");
++        on
++    });
++    *ON
++}
++
++/// An R8G8B8A8 2D texture that is render target and UAV and a B8G8R8A8 2D render target, in
++/// either order.
++fn is_color_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
++    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
++    use windows::Win32::Graphics::Dxgi::Common::{
++        DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_TYPELESS,
++        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
++    };
++    let rgba = |f| f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R8G8B8A8_TYPELESS || f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++    let bgra = |f| f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_TYPELESS || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
++    let (storage, target) = if rgba(a.Format) && bgra(b.Format) {
++        (a, b)
++    } else if rgba(b.Format) && bgra(a.Format) {
++        (b, a)
++    } else {
++        return false;
++    };
++    let has = |d: &D3D12_RESOURCE_DESC, f: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS| (d.Flags & f) == f;
++    storage.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
++        && target.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
++        && has(storage, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
++        && has(target, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
++}
++
+ /// The size and alignment of a texture of `desc` made castable to `casts`,
+ /// where there are any and the host has the call that says.
+ fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC, casts: &[u32]) -> Option<(u64, u64)> {
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index ec65fac..fea8838 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -495,7 +495,15 @@ bool same_surface(float3 p, float2 q, float qz, float ahead, float2 size, out in
+     at = min(int2(q * 0.5), int2(history_w, history_h) - 1);
+     float kept = history[at].w;
+     float surface = was - ahead;
++#ifdef AURIX_GHOST_LOOSE
+     return kept > 0 && abs(kept - surface) < 0.1 * surface + 0.35;
++#else
++    // AURIX 0.4.26: what stood in front of the surface last frame counts only within 2% and 8 cm: within the 35 cm
++    // and a tenth of the depth above, someone standing by a wall, or passing by it, was taken for the wall, and the
++    // wall took their dark colour, a shadow that was not there and painted the wall as they moved (a house lit by
++    // its lamps alone). Farther than the surface (the camera came closer) keeps the wide bound.
++    return kept > 0 && kept > surface - (0.02 * surface + 0.08) && kept < surface + 0.1 * surface + 0.35;
++#endif
+ }
+ 
+ // The mean colour of the sky seen last frame (where this frame's depth is 0), carried over when none is seen.
+@@ -908,7 +916,8 @@ impl Pass {
+             pStaticSamplers: std::ptr::null(),
+             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+         };
+-        let code = |entry| crate::host::compile(SOURCE, entry, s!("cs_5_1"));
++        let source = source();
++        let code = |entry| crate::host::compile(&source, entry, s!("cs_5_1"));
+         let codes = [code(s!("fill"))?, code(s!("clear"))?, code(s!("lit"))?, code(s!("sky_mean"))?, code(s!("place"))?, code(s!("trace"))?, code(s!("keep_depth"))?];
+         // SAFETY: the descriptions point at live parameters, ranges and code;
+         // the blob's bytes are used before it is dropped; plain creations
+@@ -1292,13 +1301,25 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+     made
+ }
+ 
++/// The probes' programs: with `AURIX_GHOST_TIGHT=0`, the surface test of 0.4.25 (`same_surface`).
++fn source() -> String {
++    let loose = std::env::var("AURIX_GHOST_TIGHT").is_ok_and(|v| v.trim() == "0");
++    tracing::info!(
++        tight = !loose,
++        "screen probes: last frame's light is taken on a wall only where nothing stood in front of it (AURIX_GHOST_TIGHT)"
++    );
++    if loose { format!("#define AURIX_GHOST_LOOSE 1\n{SOURCE}") } else { SOURCE.to_owned() }
++}
++
+ #[cfg(test)]
+ mod aurix_shader_tests {
+     #[test]
+     fn aurix_shaders_compile_probes() {
+-        for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace", "keep_depth"] {
+-            if let Some(e) = crate::host::compile_errors(super::SOURCE, entry, "cs_5_1") {
+-                panic!("the probes' {entry} does not compile: {e}");
++        for source in [super::SOURCE.to_owned(), format!("#define AURIX_GHOST_LOOSE 1\n{}", super::SOURCE)] {
++            for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace", "keep_depth"] {
++                if let Some(e) = crate::host::compile_errors(&source, entry, "cs_5_1") {
++                    panic!("the probes' {entry} does not compile: {e}");
++                }
+             }
+         }
+     }
+diff --git a/crates/larp-gpu/src/texevents.rs b/crates/larp-gpu/src/texevents.rs
+index 8118552..c83f4b0 100644
+--- a/crates/larp-gpu/src/texevents.rs
++++ b/crates/larp-gpu/src/texevents.rs
+@@ -3447,11 +3447,38 @@ fn video_plane(address: u64, at: usize, plane: u32, set: u32) {
+         }
+         return;
+     }
++    note_video_plane(address, plane, set, &found);
+     if feed(address, found, Fill::Video { plane, set }, &VIDEO_COUNTS, 0) > 0 {
+         add(VIDEO_PLANES, 1);
+     }
+ }
+ 
++/// AURIX 0.4.26: each video plane's textures said once, for the first twelve addresses: their
++/// size, format, levels and console layout, and whether they have a host copy (the TV's
++/// picture came out in blocks with every plane found and uploaded).
++fn note_video_plane(address: u64, plane: u32, set: u32, found: &[crate::resource::AtAddress]) {
++    static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
++    {
++        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++        if seen.len() >= 12 || seen.contains(&address) {
++            return;
++        }
++        seen.push(address);
++    }
++    for t in found {
++        let xor = crate::resource::texture_layout(&t.desc).and_then(|l| l.planes.first().map(|p| p.layout.desc.swizzle.xor()));
++        tracing::info!(
++            plane,
++            set,
++            placed = t.placed,
++            host_copy = t.host.is_some(),
++            xor = ?xor,
++            desc = ?t.desc,
++            "video: a plane's texture (each address once)"
++        );
++    }
++}
++
+ /// Whether `resource`'s host copy gets its contents at the title's events
+ /// (it is fed: [`feed`]), asked at a use (`crate::texture::used`).
+ /// Counted, and with the check its memory is compared, once a frame, with
+diff --git a/crates/larp-gpu/src/threadpol.rs b/crates/larp-gpu/src/threadpol.rs
+index a9ed96a..ec95a5f 100644
+--- a/crates/larp-gpu/src/threadpol.rs
++++ b/crates/larp-gpu/src/threadpol.rs
+@@ -288,6 +288,15 @@ pub(crate) fn window() {
+     static CHANGED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+     let p = policy();
+     if !p.frame {
++        // AURIX 0.4.26: the audio path's counters every six windows (about 30 s) with the
++        // policy off too: decoder passes that came late and blocks the title found empty are
++        // the audio breaking up.
++        static WINDOWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        if WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 5
++            && let Some(health) = HEALTH.get()
++        {
++            tracing::info!("audio over the last 30 s: {}", health());
++        }
+         return;
+     }
+     let state = on();
+diff --git a/crates/larp-hle/src/modules/audio.rs b/crates/larp-hle/src/modules/audio.rs
+index 69dae9f..6c7f46d 100644
+--- a/crates/larp-hle/src/modules/audio.rs
++++ b/crates/larp-hle/src/modules/audio.rs
+@@ -938,28 +938,37 @@ impl Xma {
+                 XMA_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+             }
+         }
+-        busy.clear();
+-        busy.extend(0..self.slots.len() as u32);
+         let mut active = 0;
+         let mut first = true;
+-        // Decoding ahead keeps a voice in the next round: bounded, so one pass
+-        // cannot hold the decoder.
+-        let mut rounds = 0;
+-        while !busy.is_empty() && rounds < 64 {
+-            rounds += 1;
+-            busy.retain(|&index| {
+-                let Some(context) = self.context(index) else {
+-                    return false;
+-                };
+-                let slot = &self.slots[index as usize];
+-                let mut voice = lock(&slot.voice);
+-                let Some(voice) = &mut *voice else {
+-                    return false;
+-                };
+-                active += u32::from(first);
+-                step(context, voice, &slot.ring)
+-            });
+-            first = false;
++        // AURIX 0.4.26: two rounds of passes, the rings first. Decoding ahead (the lead) took
++        // its turn among the rings' blocks, voice by voice, and in a slow pass a ring the title
++        // was about to empty waited behind the other voices' lead: the title found it empty (the
++        // "dry blocks" of the audio line, a thousand and more in 30 s) and the sound broke up.
++        // Now every ring is filled before any voice decodes ahead (`AURIX_XMA_RINGS_FIRST=0`:
++        // one round, as before).
++        let phases: &[bool] = if rings_first() { &[false, true] } else { &[true] };
++        for &ahead in phases {
++            busy.clear();
++            busy.extend(0..self.slots.len() as u32);
++            // Decoding ahead keeps a voice in the next round: bounded, so one pass
++            // cannot hold the decoder.
++            let mut rounds = 0;
++            while !busy.is_empty() && rounds < 64 {
++                rounds += 1;
++                busy.retain(|&index| {
++                    let Some(context) = self.context(index) else {
++                        return false;
++                    };
++                    let slot = &self.slots[index as usize];
++                    let mut voice = lock(&slot.voice);
++                    let Some(voice) = &mut *voice else {
++                        return false;
++                    };
++                    active += u32::from(first);
++                    step(context, voice, &slot.ring, ahead)
++                });
++                first = false;
++            }
+         }
+         let took = start.elapsed();
+         if took.as_millis() >= 4 {
+@@ -969,9 +978,21 @@ impl Xma {
+     }
+ }
+ 
++/// Whether the decoder fills every ring before it decodes ahead (`AURIX_XMA_RINGS_FIRST`, on
++/// unless `0`).
++fn rings_first() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var("AURIX_XMA_RINGS_FIRST").map_or(true, |v| v.trim() != "0");
++        tracing::info!(on, "XMA decoder: every voice's ring is filled before any decodes ahead (AURIX_XMA_RINGS_FIRST)");
++        on
++    })
++}
++
+ /// Decode and publish at most one output block. The mixer can advance its
+ /// read position throughout decoding; shared words are read from a snapshot.
+-fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
++/// Without `ahead`, a voice whose ring is full is left for the round that decodes ahead.
++fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>, ahead: bool) -> bool {
+     let mut decoding = DecoderContext::new(context, ring);
+     let size = decoding.field(0, 22, 5);
+     if size == 0 {
+@@ -981,7 +1002,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+     // which the mixer's read takes straight into the ring.
+     let lead = lead_ms();
+     if decoding.field(1, 31, 1) == 0 {
+-        if lead == 0 {
++        if lead == 0 || !ahead {
+             return false;
+         }
+         let want = decoding.rate() as usize * lead as usize / 1000 * decoding.channels();
+@@ -1028,17 +1049,19 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+ }
+ 
+ /// Decoded samples a voice keeps ahead of its ring (`LARP_AUDIO_BUFFER_MS`,
+-/// default 60, at most 500; `0` or `off`: none). At speed the title's
++/// default 120, at most 500; `0` or `off`: none). At speed the title's
+ /// streaming and the GPU's helpers keep the decoder from its turn for longer
+-/// than a ring lasts, and a ring that runs dry is heard as crackling.
++/// than a ring lasts, and a ring that runs dry is heard as crackling. AURIX
++/// 0.4.26: 120 in place of 60, as players heard the audio break up with 60;
++/// the lead is decoded ahead, so a sound starts no later for it.
+ fn lead_ms() -> u32 {
+     static MS: OnceLock<u32> = OnceLock::new();
+     *MS.get_or_init(|| {
+         let ms = match std::env::var("LARP_AUDIO_BUFFER_MS") {
+-            Err(_) => 60,
++            Err(_) => 120,
+             Ok(v) => match v.trim() {
+                 "off" => 0,
+-                v => v.parse::<u32>().map_or(60, |ms| ms.min(500)),
++                v => v.parse::<u32>().map_or(120, |ms| ms.min(500)),
+             },
+         };
+         tracing::info!(ms, "XMA: decoded lead (LARP_AUDIO_BUFFER_MS)");

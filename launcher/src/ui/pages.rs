@@ -533,6 +533,7 @@ impl App {
         self.choice(ui, "window_mode", "window", "window_note");
         self.choice(ui, "resolution", "resolution", "resolution_note");
         self.choice(ui, "frame_rate", "rate", "rate_note");
+        self.choice(ui, "smooth", "smooth", "smooth_note");
         self.section(ui, "grp_image", false);
         let (title, note) = (self.t("exposure"), self.t("exposure_note"));
         let comma = self.lang.marks().1.to_string();

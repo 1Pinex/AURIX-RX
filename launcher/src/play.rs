@@ -683,6 +683,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if matches!(s.get("anisotropy"), "4" | "8" | "16") {
         set(&mut e, "LARP_ANISOTROPY", s.get("anisotropy").into());
     }
+    // AURIX 0.4.26: the smooth pace; off: not set.
+    if s.get("smooth") == "auto" || s.get("smooth").parse::<u32>().is_ok() {
+        set(&mut e, "AURIX_SMOOTH", s.get("smooth").into());
+    }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "LARP_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
