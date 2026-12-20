@@ -1,0 +1,287 @@
+diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
+index fa47594..82528d5 100644
+--- a/crates/larp-shader/src/emit/by_hash.rs
++++ b/crates/larp-shader/src/emit/by_hash.rs
+@@ -425,6 +425,19 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
+ /// the driver refuses: with the entries.
+ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
+ 
++/// Programs whose samples of the console's 2D array dimension read a cube array: the code works
++/// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
++/// (`lower`, `array_kind`). As a 2D array such a read gets nothing (far lamps missing at night):
++/// the host gives a program an empty view where the bound one has another shape. What each
++/// reads: with the entries. `AURIX_CUBE_ARRAYS=0`
++/// leaves them as 2D arrays.
++const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
++
++fn cube_arrays_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("AURIX_CUBE_ARRAYS").ok().as_deref().map(str::trim) != Some("0"))
++}
++
+ /// The lowering details switched on for one program. The default switches nothing on.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub(super) struct Lowering {
+@@ -444,6 +457,8 @@ pub(super) struct Lowering {
+     pub ordered_views: bool,
+     /// [`EXCHANGED_ADDS`].
+     pub exchanged_adds: bool,
++    /// [`CUBE_ARRAYS`]: the console offset of the sample that reads a cube array.
++    pub cube_array_sample: Option<usize>,
+     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
+     pub uint_buffer: Option<(u8, u32)>,
+ }
+@@ -463,6 +478,7 @@ fn lowering_of(h: u64) -> Lowering {
+         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
+         ordered_views: ORDERED_VIEWS.contains(&h),
+         exchanged_adds: EXCHANGED_ADDS.contains(&h),
++        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+         // The shadow and raster classifiers access packed tile flags through R32_UINT.
+         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
+             .then_some((4, 480)),
+@@ -481,6 +497,7 @@ thread_local! {
+             own_barriers: None,
+             ordered_views: false,
+             exchanged_adds: false,
++            cube_array_sample: None,
+             uint_buffer: None,
+         }) };
+ }
+@@ -614,7 +631,16 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+     let l = lowering_of(h);
+     if l != Lowering::default() {
+         let Lowering {
+-            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, uint_buffer,
++            alike,
++            halves,
++            batch,
++            counted,
++            chosen_samplers,
++            own_barriers,
++            ordered_views,
++            exchanged_adds,
++            cube_array_sample,
++            uint_buffer,
+         } = l;
+         f.u64(4);
+         for on in [alike, halves, batch, counted, chosen_samplers] {
+@@ -634,6 +660,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+             f.u64(u64::from(user_data));
+             f.u32(dword);
+         }
++        // Only when on, so that the digest of every program the list does not name stays as
++        // it was.
++        if let Some(offset) = cube_array_sample {
++            f.u64(13);
++            f.usize(offset);
++        }
+         any = true;
+     }
+     if idle_lds_reads_of(h) {
+@@ -700,6 +732,15 @@ impl Feed {
+ mod phone_tests {
+     use super::*;
+ 
++    #[test]
++    fn cube_array_programs_reach_the_lowering() {
++        assert_eq!(CUBE_ARRAYS.len(), 6);
++        for &(h, offset) in CUBE_ARRAYS {
++            assert_eq!(lowering_of(h).cube_array_sample, cube_arrays_on().then_some(offset));
++        }
++        assert_eq!(lowering_of(0).cube_array_sample, None);
++    }
++
+     /// The phone's words decode as the loads of dword 3 and the products with the factor,
+     /// each in the place and length of what it replaces.
+     #[test]
+diff --git a/crates/larp-shader/src/emit/by_hash/cube_arrays.rs b/crates/larp-shader/src/emit/by_hash/cube_arrays.rs
+new file mode 100644
+index 0000000..8a8e8cf
+--- /dev/null
++++ b/crates/larp-shader/src/emit/by_hash/cube_arrays.rs
+@@ -0,0 +1,14 @@
++// The entries of by_hash::CUBE_ARRAYS. Only matching program keys include this data.
++// PandaChanMan#1221 (GPL-3.0). Container ID and byte offset of the far lamp
++// profile image_sample_lz. The third coordinate is face + 8 * profile.
++&[
++    // PSPointLight, PSCapsuleLight: on surfaces
++    (0x55e5_2a40_b5d7_9b20, 0x1600),
++    (0xa885_ba5d_98ce_46bf, 0x1720),
++    // PSPointLightAtmosphericVolumetric, PSCapsuleLightAtmosphericVolumetric: in mist
++    (0x5d43_8990_2b7a_1230, 0x1844),
++    (0x84d6_9062_8d0f_4d29, 0x195c),
++    // PSPointLightUnderwaterVolumetric, PSCapsuleLightUnderwaterVolumetric
++    (0x3418_d12b_aef0_2f3c, 0x08cc),
++    (0x9ef4_880c_6edb_2123, 0x0adc),
++]
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index 1713084..660aac8 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -2413,6 +2413,32 @@ fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64
+     }
+ }
+ 
++/// The DXIL shape of an image access `name` at console offset `offset` of the console's 2D
++/// array dimension: a 2D array (7), or a cube array (9) where the program in hand samples one
++/// (`by_hash::CUBE_ARRAYS`). The console has one dimension for both, and its code names a cube
++/// array's texel by the face coordinates and the face plus 8 times the slice.
++fn array_kind(name: &str, offset: usize) -> u8 {
++    if name == "image_sample_lz" && super::by_hash::current_lowering().cube_array_sample == Some(offset) {
++        9
++    } else {
++        7
++    }
++}
++
++#[cfg(test)]
++mod cube_array_tests {
++    use super::array_kind;
++    use crate::emit::by_hash::{Lowering, enter_lowering};
++
++    #[test]
++    fn cube_array_requires_the_exact_profile_sample() {
++        let _rule = enter_lowering(Lowering { cube_array_sample: Some(0x1600), ..Lowering::default() });
++        assert_eq!(array_kind("image_sample_lz", 0x1600), 9);
++        assert_eq!(array_kind("image_sample_lz", 0x1608), 7);
++        assert_eq!(array_kind("image_load", 0x1600), 7);
++    }
++}
++
+ #[cfg(test)]
+ mod heap_nonuniform_tests {
+     use super::parse_heap_nonuniform as parse;
+@@ -9356,7 +9382,7 @@ impl<'a> Lower<'a> {
+                         1 => 2,
+                         2 => 4,
+                         4 => 6,
+-                        5 => 7,
++                        5 => array_kind(un, ui.machine.offset).into(),
+                         _ => return Err("an image dimension (cube or MSAA)"),
+                     };
+                     ((kind | u, 0x409), Some(kind))
+@@ -13928,7 +13954,7 @@ impl<'a> Lower<'a> {
+                 (5, 3)
+             }
+             4 => (6, 2),
+-            5 => (7, 3),
++            5 => (array_kind(name, inst.machine.offset).into(), 3),
+             _ => return Err("an image dimension (cube loads or MSAA)"),
+         };
+         // Address VGPRs in order.
+@@ -13967,6 +13993,8 @@ impl<'a> Lower<'a> {
+                 .used_kind(src)
+                 .is_some_and(|u| u.kind == ResourceType::Uav);
+         let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
++        // Sampled by a direction: a cube, or a cube array (`array_kind`).
++        let cube = kind == 5 || kind == 9;
+         if let Some(op) = name.strip_prefix("image_atomic_") {
+             // GLC returns the old value. DXIL implements subtraction by adding
+             // the two's complement of the operand at the same width.
+@@ -14221,7 +14249,7 @@ impl<'a> Lower<'a> {
+             // gradients (x then y) come before the coordinates.
+             let spatial = coords - usize::from(kind == 6 || kind == 7);
+             // A cube's gradients are the two of its face coordinates.
+-            let grads = if kind == 5 { 2 } else { spatial };
++            let grads = if cube { 2 } else { spatial };
+             let deriv_regs = if op == 63 {
+                 if *a16 {
+                     grads.div_ceil(2)
+@@ -14241,7 +14269,7 @@ impl<'a> Lower<'a> {
+                     l.as_float(x)
+                 }
+             };
+-            if kind == 5 && (*unorm || op == 81) {
++            if cube && (*unorm || op == 81) {
+                 return Err("a cube sample with texel coordinates or a level query");
+             }
+             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
+@@ -14262,9 +14290,12 @@ impl<'a> Lower<'a> {
+                     }
+                     *slot = to_float(l, x);
+                 }
+-                if kind == 5 {
+-                    let dir = l.cube_direction(cs[0], cs[1], cs[2]);
++                if cube {
++                    let (dir, slice) = l.cube_direction(cs[0], cs[1], cs[2], kind == 9);
+                     cs[..3].copy_from_slice(&dir);
++                    if let Some(slice) = slice {
++                        cs[3] = slice;
++                    }
+                 }
+                 if *unorm {
+                     // Texel coordinates: divided by the size of level 0.
+@@ -14318,7 +14349,7 @@ impl<'a> Lower<'a> {
+                 }
+                 return Ok(());
+             }
+-            let offsets = if kind == 5 {
++            let offsets = if cube {
+                 0
+             } else {
+                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
+@@ -14406,7 +14437,7 @@ impl<'a> Lower<'a> {
+                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
+                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
+                     let mut g = vec![fu; 6];
+-                    for k in 0..if kind == 5 { 3 } else { spatial } {
++                    for k in 0..if cube { 3 } else { spatial } {
+                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
+                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
+                         if let Some(s) = scale {
+@@ -14445,7 +14476,7 @@ impl<'a> Lower<'a> {
+                         Some(("sampleLevel.f32", 62))
+                     }
+                 }
+-                63 if kind == 5 => {
++                63 if cube => {
+                     // A cube with explicit gradients: the host wants them
+                     // as changes of the direction, the console gives the
+                     // changes of the face coordinates (the face is one
+@@ -14792,9 +14823,9 @@ impl<'a> Lower<'a> {
+     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
+     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
+     /// host's cube sampling turns back into the same texel.
+-    // shortcut: the view is taken as a cube, not a cube array (whose face
+-    // operand adds 8 × the slice).
+-    fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
++    /// With `array` the view is a cube array, whose third coordinate is the face plus 8 times
++    /// the slice: the slice too, as the host's sampler takes it.
++    fn cube_direction(&mut self, s: V, t: V, face: V, array: bool) -> ([V; 3], Option<V>) {
+         let c = self.cur;
+         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
+         let (two, three) = (k(self, 2.0), k(self, 3.0));
+@@ -14808,14 +14839,21 @@ impl<'a> Lower<'a> {
+             self.s.m.bin(c, Bin::Sub, z, v),
+         );
+         let (one, mone) = (k(self, 1.0), k(self, -1.0));
+-        let f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
++        let mut f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
++        let mut slice = None;
++        if array {
++            let (three, seven) = (self.s.m.i32(3), self.s.m.i32(7));
++            let n = self.s.m.bin(c, Bin::LShr, f, three);
++            slice = Some(self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32));
++            f = self.s.m.bin(c, Bin::And, f, seven);
++        }
+         // Per face +x, -x, +y, -y, +z, -z.
+         let table = [
+             [one, mone, u, u, u, nu],
+             [nv, nv, one, mone, nv, nv],
+             [nu, u, v, nv, one, mone],
+         ];
+-        table.map(|row| {
++        let dir = table.map(|row| {
+             let mut r = row[0];
+             for (n, &x) in row.iter().enumerate().skip(1) {
+                 let kn = self.s.m.i32(n as u32);
+@@ -14823,7 +14861,8 @@ impl<'a> Lower<'a> {
+                 r = self.s.m.select(c, is, x, r);
+             }
+             r
+-        })
++        });
++        (dir, slice)
+     }
+ 
+     /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for

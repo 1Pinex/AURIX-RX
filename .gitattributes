@@ -1,2 +1,3 @@
 # Patches over files the base keeps with LF endings on every checkout.
 patches/aurix-z-z-z-z-z-reflexos.patch text eol=lf
+patches/aurix-z-z-z-z-z-z-z-postes.patch text eol=lf
