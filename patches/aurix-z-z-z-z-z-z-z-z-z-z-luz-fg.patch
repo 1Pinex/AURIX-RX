@@ -1,0 +1,589 @@
+diff --git a/crates/larp-gpu/src/ambient.rs b/crates/larp-gpu/src/ambient.rs
+index 4f10bd3..f927e06 100644
+--- a/crates/larp-gpu/src/ambient.rs
++++ b/crates/larp-gpu/src/ambient.rs
+@@ -1096,6 +1096,13 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
+     if hash == COMBINE && interior_asked() == Interior::Show && interior_on() && GIVEN_UP.get().is_none() {
+         show_mask(list, state);
+     }
++    // AURIX 0.4.27: where no upscaler of ours runs (the title's own TAA), the bounce light's
++    // colour is the scene's as the combine wrote it (`crate::screenprobes::lit_scene`).
++    if hash == COMBINE
++        && let Some(scene) = SCENE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade)
++    {
++        crate::screenprobes::lit_scene(list, state, &scene.texture);
++    }
+     if hash != COMBINE || !on() || GIVEN_UP.get().is_some() {
+         return;
+     }
+diff --git a/crates/larp-gpu/src/antilag.rs b/crates/larp-gpu/src/antilag.rs
+index 9a8af48..14df7a6 100644
+--- a/crates/larp-gpu/src/antilag.rs
++++ b/crates/larp-gpu/src/antilag.rs
+@@ -26,6 +26,12 @@
+ //!   generated frames both pace the queue): the driver is told off once as
+ //!   soon as [`crate::dlssfg`] or Streamline's DLSS-G generates, and on
+ //!   again once it stops.
++//! - AURIX 0.4.27: on with frame generation where the layer presents the
++//!   pictures itself, as the SDK has it for frame generation: the end of
++//!   the title's frame is marked ([`end_of_rendering`]) and each picture is
++//!   told real or generated before its present ([`frame_type`]). Off as
++//!   before under AMD's own swap chain or XeSS's, which present without us,
++//!   with `AURIX_FG_ANTILAG=0`, or if the driver refuses those calls.
+ //! - A silent no-op, logged once, when the AMD driver extension is
+ //!   unavailable: a card of another make (`amdxc64.dll` not loaded) or a
+ //!   driver that does not export `AmdExtD3DCreateInterface`/refuses the
+@@ -66,8 +72,16 @@ impl ApiDataV1 {
+     fn mode(mode: u32) -> ApiDataV1 {
+         ApiDataV1 { size: 32, version: 1, mode, control: std::ptr::null(), control_len: 0, max_fps: 0 }
+     }
++
++    /// The SDK's calls for frame generation: the quiet mode and a control string.
++    fn control(text: &'static [u8]) -> ApiDataV1 {
++        ApiDataV1 { size: 32, version: 1, mode: MODE_QUIET, control: text.as_ptr(), control_len: text.len() as u32, max_fps: 0 }
++    }
+ }
+ 
++/// The SDK's quiet mode, for its control strings.
++const MODE_QUIET: u32 = 0;
++
+ /// `IUnknown` + `Update`.
+ #[repr(C)]
+ struct Vtbl {
+@@ -87,7 +101,10 @@ unsafe impl Sync for Api {}
+ impl Api {
+     /// The SDK's `Update`: the mode (and no frame cap), once per frame.
+     fn update(&self, mode: u32) -> HRESULT {
+-        let mut data = ApiDataV1::mode(mode);
++        self.send(ApiDataV1::mode(mode))
++    }
++
++    fn send(&self, mut data: ApiDataV1) -> HRESULT {
+         // SAFETY: live interface returned by AmdExtD3DCreateInterface; first word is its vtable;
+         // `data` lives through the call.
+         unsafe {
+@@ -138,7 +155,50 @@ pub fn set(on: bool) {
+ }
+ 
+ pub(crate) fn should_run(wanted: bool, fg_enabled: bool) -> bool {
+-    wanted && !fg_enabled
++    wanted && (!fg_enabled || with_fg())
++}
++
++/// The driver refused a call of frame generation's: off with it from then on.
++static FG_REFUSED: AtomicBool = AtomicBool::new(false);
++
++/// Whether Anti-Lag 2 stays on while frames are generated: the layer presents every picture
++/// itself (not AMD's swap chain, not XeSS's), the driver took the calls, and not
++/// `AURIX_FG_ANTILAG=0`.
++fn with_fg() -> bool {
++    static ASKED_OFF: OnceLock<bool> = OnceLock::new();
++    let off = *ASKED_OFF.get_or_init(|| {
++        let off = std::env::var("AURIX_FG_ANTILAG").is_ok_and(|v| v.trim() == "0");
++        tracing::info!(on = !off, "Anti-Lag 2: on with frame generation where the layer presents (AURIX_FG_ANTILAG)");
++        off
++    });
++    !off && !FG_REFUSED.load(Relaxed) && !crate::xefg::presents() && !crate::dlssfg::amd_presents()
++}
++
++/// A frame-generation call to the driver, while it runs Anti-Lag 2 with frames generated.
++fn tell(text: &'static [u8]) {
++    if GIVEN.load(Relaxed) != MODE_ON || crate::dlssfg::generated_each() == 0 || !with_fg() {
++        return;
++    }
++    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
++    let Some(api) = api(false) else { return };
++    let hr = api.send(ApiDataV1::control(text));
++    if hr.is_err() {
++        FG_REFUSED.store(true, Relaxed);
++        tracing::warn!(?hr, "Anti-Lag 2: the driver refused a call of frame generation's; off while frames are generated");
++    } else {
++        static SAID: std::sync::Once = std::sync::Once::new();
++        SAID.call_once(|| tracing::info!("Anti-Lag 2: on with frame generation, each picture told real or generated"));
++    }
++}
++
++/// The title's frame is drawn (its present, before any picture is generated from it).
++pub(crate) fn end_of_rendering() {
++    tell(b"MarkEndOfFrameRendering".as_slice());
++}
++
++/// Right before a picture's present: whether it is a generated one.
++pub(crate) fn frame_type(generated: bool) {
++    tell(if generated { b"FrameGenFrameTypeInterpolated".as_slice() } else { b"FrameGenFrameTypeReal".as_slice() });
+ }
+ 
+ fn wanted() -> bool {
+@@ -278,6 +338,7 @@ mod tests {
+         assert!(!should_run(false, false));
+         assert!(!should_run(false, true));
+         assert!(should_run(true, false));
+-        assert!(!should_run(true, true));
++        // AURIX 0.4.27: on with frame generation where the layer presents.
++        assert_eq!(should_run(true, true), super::with_fg());
+     }
+ }
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 80e3d13..87b789b 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -378,6 +378,12 @@ pub fn generator_absent_why(generator: Generator) -> Option<String> {
+ }
+ 
+ /// The generator that generates now.
++/// AURIX 0.4.27: whether AMD's swap chain presents the pictures (FSR's generator through its
++/// proxy), not the layer.
++pub(crate) fn amd_presents() -> bool {
++    crate::fsrfg::proxy() && running() == Some(Generator::Fsr)
++}
++
+ pub fn running() -> Option<Generator> {
+     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
+ }
+@@ -578,6 +584,12 @@ static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
+ static CADENCE_SKIPPED: AtomicU64 = AtomicU64::new(0);
+ static RESETS: AtomicU64 = AtomicU64::new(0);
+ static LATE: AtomicU64 = AtomicU64::new(0);
++
++/// AURIX 0.4.26: the title's own frames let go so far because they came late to the generator
++/// (`crate::pacer`'s even pace counts them as late ticks: the card, not the title, was behind).
++pub(crate) fn title_frames_let_go() -> u64 {
++    LATE.load(Relaxed)
++}
+ static DROPPED: AtomicU64 = AtomicU64::new(0);
+ static COPIED: AtomicU64 = AtomicU64::new(0);
+ static UNSUBMITTED: AtomicU64 = AtomicU64::new(0);
+@@ -1174,6 +1186,7 @@ impl Presenting {
+             self.retire(Box::new(panel));
+         }
+         if ran {
++            crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
+             self.present();
+             self.last_shown = Some(Instant::now());
+         }
+@@ -1579,6 +1592,8 @@ pub(crate) fn present(
+     format: DXGI_FORMAT,
+     plain: bool,
+ ) -> bool {
++    // AURIX 0.4.27: the title's frame is drawn; Anti-Lag 2 hears it while frames are generated.
++    crate::antilag::end_of_rendering();
+     // The frame's colour without the interface: this present's texture joins the
+     // ring of textures the title presents, and the first copy submitted for it
+     // since its last present, if any, is it (`crate::hudless`). Consumed
+diff --git a/crates/larp-gpu/src/ffx.rs b/crates/larp-gpu/src/ffx.rs
+index 4523e1d..e078e5a 100644
+--- a/crates/larp-gpu/src/ffx.rs
++++ b/crates/larp-gpu/src/ffx.rs
+@@ -37,6 +37,8 @@ pub const QUERY_UPSCALE_JITTER_PHASE_COUNT: u64 = 0x0001_0004;
+ pub const QUERY_UPSCALE_JITTER_OFFSET: u64 = 0x0001_0005;
+ pub const QUERY_UPSCALE_GPU_MEMORY: u64 = 0x0001_0008;
+ pub const CREATE_UPSCALE_VERSION: u64 = 0x0001_000B;
++/// `ffxConfigureDescUpscaleKeyValue` (FSR 3.1.4 and later).
++pub const CONFIGURE_UPSCALE_KEYVALUE: u64 = 0x0001_0007;
+ pub const CREATE_FRAMEGENERATION: u64 = 0x0002_0001;
+ pub const CONFIGURE_FRAMEGENERATION: u64 = 0x0002_0002;
+ pub const DISPATCH_FRAMEGENERATION: u64 = 0x0002_0003;
+diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
+index 5f49346..494835b 100644
+--- a/crates/larp-gpu/src/fsr.rs
++++ b/crates/larp-gpu/src/fsr.rs
+@@ -291,9 +291,65 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+         "FSR: the title's upscaler context made"
+     );
+     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
++    tune(api, &mut context);
+     (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+ }
+ 
++/// `ffxConfigureDescUpscaleKeyValue`.
++#[repr(C)]
++struct KeyValue {
++    header: Header,
++    key: u64,
++    value: u64,
++    ptr: *mut c_void,
++}
++
++/// AURIX 0.4.27: the upscaler's own answers to trails, set on each context made (FSR 3.1.4 and
++/// later; an older runtime or FSR 4 refusing a key leaves it at its own). Each key's value is
++/// a scale of what the runtime works out, 1 its own; nothing costs a frame.
++///
++/// - the shading change (`AURIX_FSR_SHADING`, 1.5): a pixel whose light changed (a shadow that
++///   moved, the sun coming out) keeps less of its history, so a moving shadow leaves no trail;
++/// - the reactive mask the title writes for what it marks (`AURIX_FSR_REACTIVE`, 1.5: particles,
++///   glass, its transparencies), taken more strongly, so what moves over them leaves less of a
++///   ghost;
++/// - the velocity factor (`AURIX_FSR_VELOCITY`, 1: the runtime's own) left as it is.
++///
++/// `AURIX_FSR_TUNE=0` sets none of them, as before.
++fn tune(api: &ffx::Api, context: &mut ffx::Context) {
++    const VELOCITY: u64 = 0;
++    const REACTIVE: u64 = 1;
++    const SHADING: u64 = 2;
++    if std::env::var("AURIX_FSR_TUNE").is_ok_and(|v| v.trim() == "0") {
++        return;
++    }
++    let value = |name: &str, default: f32| {
++        std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(default)
++    };
++    let keys = [
++        (SHADING, value("AURIX_FSR_SHADING", 1.5), "shading change"),
++        (REACTIVE, value("AURIX_FSR_REACTIVE", 1.5), "reactive mask"),
++        (VELOCITY, value("AURIX_FSR_VELOCITY", 1.0).min(1.0), "velocity factor"),
++    ];
++    let mut taken = Vec::new();
++    for (key, mut v, name) in keys {
++        let configure = KeyValue {
++            header: Header { kind: ffx::CONFIGURE_UPSCALE_KEYVALUE, next: std::ptr::null_mut() },
++            key,
++            value: 0,
++            ptr: (&raw mut v).cast(),
++        };
++        // SAFETY: the runtime's context, made just now and not yet shared; a description of the
++        // type it names, and its float, alive for the call.
++        let result = unsafe { (api.configure)(context, &configure.header) };
++        taken.push(format!("{name} {v}{}", if result == ffx::OK { "" } else { " (refused)" }));
++    }
++    static SAID: AtomicBool = AtomicBool::new(false);
++    if !SAID.swap(true, Relaxed) {
++        tracing::info!(keys = taken.join(", "), "FSR: its answers to trails set (AURIX_FSR_TUNE, AURIX_FSR_SHADING, AURIX_FSR_REACTIVE)");
++    }
++}
++
+ /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
+ /// memory queries passed to the runtime on its context, with no chain (each
+ /// is a header, plain values and out pointers into the title's memory).
+diff --git a/crates/larp-gpu/src/pacer.rs b/crates/larp-gpu/src/pacer.rs
+index f5ee1dc..0a1a5cb 100644
+--- a/crates/larp-gpu/src/pacer.rs
++++ b/crates/larp-gpu/src/pacer.rs
+@@ -376,7 +376,11 @@ fn smooth_wait() {
+ // takes the step to 3% over the longer of itself and it; a second with none late takes the step
+ // down, 6% at a time toward 3% over the card's last shown pace, then 1% at a time below it, in
+ // case the card got faster. The step stays within a few percent of the card's own, and the card
+-// is never behind, which keeps the pad's input close to the screen. (The first try took the
++// is never behind, which keeps the pad's input close to the screen. A second in which the
++// generator let go of one in fifteen of the title's frames or more, which came late to it, counts
++// as late too, and the card's pace is then the step itself: the ticks came on time, but the card
++// was behind (build 6: 31 ms with none late, and 19 to 26 of the title's frames let go in five
++// seconds, frames shown unevenly for over a minute). (The first try took the
+ // mean, which the half-second hitch of frame generation starting raised to 65 ms, and came down
+ // 1% a second: the title was held at 15 to 22 frames a second for 40 s.)
+ 
+@@ -405,6 +409,8 @@ struct Even {
+     arrived_us: u64,
+     /// The card's own pace, as the last second with half its ticks late showed it; 0: not yet.
+     card_us: u64,
++    /// The generator's count of the title's frames let go, at this second's start.
++    let_go: u64,
+     /// When the step was last said, and the step then.
+     said_us: u64,
+     said_step: u64,
+@@ -421,12 +427,14 @@ const EVEN_DOWN: f64 = 0.99;
+ const EVEN_STEPS: (u64, u64) = (4_166, 100_000);
+ 
+ /// The step and the card's pace after a second of `ticks`, `late` of them after their moment,
+-/// `median_us` apart (the median between arrivals), from `step` and `card` (0: not known).
+-fn even_step(step: u64, card: u64, ticks: u32, late: u32, median_us: u64) -> (u64, u64) {
++/// `median_us` apart (the median between arrivals), `let_go` of them let go by the generator,
++/// from `step` and `card` (0: not known).
++fn even_step(step: u64, card: u64, ticks: u32, late: u32, median_us: u64, let_go: u32) -> (u64, u64) {
++    let behind = let_go * 15 >= ticks;
+     let (next, card) = if step == 0 {
+         (median_us as f64 * EVEN_UP, card)
+-    } else if late * 2 >= ticks {
+-        (step.max(median_us) as f64 * EVEN_UP, median_us)
++    } else if late * 2 >= ticks || behind {
++        (step.max(median_us) as f64 * EVEN_UP, if behind { step.max(median_us) } else { median_us })
+     } else if late == 0 {
+         let over = card as f64 * EVEN_UP;
+         let s = step as f64;
+@@ -467,9 +475,12 @@ fn even_wait() {
+     } else if now >= e.since_us + 1_000_000 {
+         let span = now - e.since_us;
+         // (A pause, the menu or a load: nothing to go by.)
++        let let_go = crate::dlssfg::title_frames_let_go();
++        let gone = let_go.saturating_sub(e.let_go).min(u64::from(u32::MAX)) as u32;
++        e.let_go = let_go;
+         if e.ticks >= 3 && span <= 3_000_000 && !e.between.is_empty() {
+             let median = median_of(&mut e.between);
+-            (e.step_us, e.card_us) = even_step(e.step_us, e.card_us, e.ticks, e.late, median);
++            (e.step_us, e.card_us) = even_step(e.step_us, e.card_us, e.ticks, e.late, median, gone);
+             if now >= e.said_us + 10_000_000 && e.step_us.abs_diff(e.said_step) * 20 > e.said_step {
+                 tracing::info!(
+                     "even pace: the title's frames every {:.1} ms ({:.1} a second) with frame generation; {} of {} late in the last second",
+@@ -568,19 +579,22 @@ mod smooth_tests {
+     #[test]
+     fn the_even_pace_follows_the_card_within_a_few_percent() {
+         // The first second: just over its median.
+-        assert_eq!(even_step(0, 0, 20, 0, 50_000), (51_500, 0));
++        assert_eq!(even_step(0, 0, 20, 0, 50_000, 0), (51_500, 0));
+         // Half late: over the longer of the step and the median, which is the card's pace.
+-        assert_eq!(even_step(50_000, 0, 20, 10, 55_000), (56_650, 55_000));
++        assert_eq!(even_step(50_000, 0, 20, 10, 55_000, 0), (56_650, 55_000));
+         // None late, the card's pace not known: 6% faster.
+-        assert_eq!(even_step(65_000, 0, 16, 0, 65_000), (61_100, 0));
++        assert_eq!(even_step(65_000, 0, 16, 0, 65_000, 0), (61_100, 0));
+         // None late, far over the card's pace: 6% faster, then onto 3% over it, then 1%.
+-        assert_eq!(even_step(65_000, 44_000, 16, 0, 65_000), (61_100, 44_000));
+-        assert_eq!(even_step(46_000, 44_000, 20, 0, 46_000), (45_320, 44_000));
+-        assert_eq!(even_step(45_320, 44_000, 20, 0, 45_320), (44_866, 44_000));
++        assert_eq!(even_step(65_000, 44_000, 16, 0, 65_000, 0), (61_100, 44_000));
++        assert_eq!(even_step(46_000, 44_000, 20, 0, 46_000, 0), (45_320, 44_000));
++        assert_eq!(even_step(45_320, 44_000, 20, 0, 45_320, 0), (44_866, 44_000));
+         // A few late: kept.
+-        assert_eq!(even_step(50_000, 44_000, 20, 3, 50_000), (50_000, 44_000));
++        assert_eq!(even_step(50_000, 44_000, 20, 3, 50_000, 0), (50_000, 44_000));
+         // Never slower than 10 a second.
+-        assert_eq!(even_step(200_000, 0, 5, 5, 300_000), (100_000, 300_000));
++        assert_eq!(even_step(200_000, 0, 5, 5, 300_000, 0), (100_000, 300_000));
++        // On time, but the generator let go of one in fifteen or more: the card is behind.
++        assert_eq!(even_step(33_000, 0, 30, 0, 33_000, 2), (33_990, 33_000));
++        assert_eq!(even_step(33_000, 0, 30, 0, 33_000, 1), (31_020, 0));
+     }
+ 
+     #[test]
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index fea8838..bdf30d7 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -310,6 +310,7 @@ struct Pass {
+     fill: ID3D12PipelineState,
+     clear: ID3D12PipelineState,
+     lit: ID3D12PipelineState,
++    lit_scene: ID3D12PipelineState,
+     sky: ID3D12PipelineState,
+     place: ID3D12PipelineState,
+     trace: ID3D12PipelineState,
+@@ -343,8 +344,9 @@ unsafe impl Send for History {}
+ 
+ static HISTORY: Mutex<Option<History>> = Mutex::new(None);
+ 
+-/// Views a pass takes from our heap: t0 depth, t1 stencil, t5 colour, u1 image, u2 history.
+-const TABLE: u32 = 5;
++/// Views a pass takes from our heap: t0 depth, t1 stencil, t5 colour, u1 image, u2 history,
++/// u7 the scene's colour (AURIX 0.4.27).
++const TABLE: u32 = 6;
+ /// Passes' views in our heap, used as a ring.
+ const SLOTS: u32 = 64;
+ static NEXT: AtomicU64 = AtomicU64::new(0);
+@@ -382,6 +384,7 @@ ByteAddressBuffer camera : register(t2);
+ ByteAddressBuffer k_now : register(t3);
+ ByteAddressBuffer k_before : register(t4);
+ Texture2D<float4> colour : register(t5);
++RWTexture2D<float4> scene : register(u7);
+ 
+ [numthreads(64, 1, 1)]
+ void fill(uint3 id : SV_DispatchThreadID)
+@@ -411,6 +414,22 @@ void lit(uint3 id : SV_DispatchThreadID)
+     history[id.xy] = float4(n > 0 ? sum / n : 0, history[id.xy].w);
+ }
+ 
++// AURIX 0.4.27: the same from the scene's colour as the combine wrote it, where no upscaler of ours
++// runs (the title's own TAA): without it the probes had no light to take and the room went dark.
++[numthreads(8, 8, 1)]
++void lit_scene(uint3 id : SV_DispatchThreadID)
++{
++    if (id.x >= history_w || id.y >= history_h) return;
++    float3 sum = 0;
++    float n = 0;
++    for (uint k = 0; k < 4; k++) {
++        uint2 p = min(id.xy * 2 + uint2(k & 1, k >> 1), uint2(width - 1, height - 1));
++        float3 c = scene[p].rgb;
++        if (all(c == c) && all(abs(c) < 65000)) { sum += max(c, 0); n += 1; }
++    }
++    history[id.xy] = float4(n > 0 ? sum / n : 0, history[id.xy].w);
++}
++
+ // The camera (ActivateProbes' t1+1).
+ float lin_depth(float d) {
+     float a = asfloat(camera.Load(8)), b = asfloat(camera.Load(12));
+@@ -716,6 +735,13 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         float zs = lin_depth(d);
+         ref_z = zs;
+         float thick = max(0.15, (t - last) * 1.5 + 0.02 * zs);
++#ifndef AURIX_GHOST_THICK
++        // AURIX 0.4.27: a surface well in front of the probe's own (the character before a wall, a post) is taken as
++        // thin: a ray that passes behind it went on to what lies there. Taken as thick as the step (up to a metre),
++        // the character stood as a slab between the wall and the light, and the wall behind it took its dark
++        // colour: a shadow of the character that followed it on the walls.
++        if (zs < z * 0.8 - 0.3) thick = min(thick, 0.4);
++#endif
+         if (q.z > zs + 0.01 && q.z < zs + thick) {
+             hit = true;
+             if (have_history != 0) {
+@@ -887,6 +913,7 @@ impl Pass {
+             range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 2, 0),
+             range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 1, 2),
+             range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 2, 3),
++            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 7, 1, 5),
+         ];
+         let params = [
+             crate::host::root_param_constants(0, CONSTANTS),
+@@ -918,7 +945,7 @@ impl Pass {
+         };
+         let source = source();
+         let code = |entry| crate::host::compile(&source, entry, s!("cs_5_1"));
+-        let codes = [code(s!("fill"))?, code(s!("clear"))?, code(s!("lit"))?, code(s!("sky_mean"))?, code(s!("place"))?, code(s!("trace"))?, code(s!("keep_depth"))?];
++        let codes = [code(s!("fill"))?, code(s!("clear"))?, code(s!("lit"))?, code(s!("sky_mean"))?, code(s!("place"))?, code(s!("trace"))?, code(s!("keep_depth"))?, code(s!("lit_scene"))?];
+         // SAFETY: the descriptions point at live parameters, ranges and code;
+         // the blob's bytes are used before it is dropped; plain creations
+         // and queries.
+@@ -935,7 +962,7 @@ impl Pass {
+                     ..Default::default()
+                 })
+             };
+-            let [fill, clear, lit, sky, place, trace, keep_depth] = [
++            let [fill, clear, lit, sky, place, trace, keep_depth, lit_scene] = [
+                 made(&codes[0])?,
+                 made(&codes[1])?,
+                 made(&codes[2])?,
+@@ -943,6 +970,7 @@ impl Pass {
+                 made(&codes[4])?,
+                 made(&codes[5])?,
+                 made(&codes[6])?,
++                made(&codes[7])?,
+             ];
+             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+@@ -955,7 +983,7 @@ impl Pass {
+             let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
+             let spare = buffer(device, 256)?;
+             let sky_mean = buffer(device, 256)?;
+-            Ok(Pass { root, fill, clear, lit, sky, place, trace, keep_depth, views, cpu, gpu, step, spare, sky_mean })
++            Ok(Pass { root, fill, clear, lit, lit_scene, sky, place, trace, keep_depth, views, cpu, gpu, step, spare, sky_mean })
+         }
+     }
+ 
+@@ -976,6 +1004,12 @@ impl Pass {
+                 Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)),
+                 at(4),
+             );
++            device.CreateUnorderedAccessView(
++                None::<&ID3D12Resource>,
++                None::<&ID3D12Resource>,
++                Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)),
++                at(5),
++            );
+         }
+         (cpu, self.gpu + u64::from(slot * self.step))
+     }
+@@ -1217,6 +1251,7 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
+     if !fast() || !trace() || colour.is_null() {
+         return;
+     }
++    UPSCALER_FED.store(crate::queue::presented(), Relaxed);
+     let Some(copy) = crate::resource::host_copy_made(colour) else { return };
+     // SAFETY: a live resource.
+     let d = unsafe { copy.texture.GetDesc() };
+@@ -1265,6 +1300,77 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
+     state.after_foreign(list);
+ }
+ 
++/// The frame the upscaler last gave its colour in ([`lit`]); 0: never.
++static UPSCALER_FED: AtomicU64 = AtomicU64::new(0);
++
++/// AURIX 0.4.27: the scene's colour as the combine wrote it (`crate::ambient`, the title's
++/// texture, in unordered access), kept at half size for the next frame's trace where no upscaler
++/// of ours gave its colour in the last two frames: the title's own TAA. The probes had no light
++/// to take there (every hit and the sky left at zero) and the rooms went dark, the title's
++/// exposure opening over them and the sun flaring as it came into view. `AURIX_PROBES_SCENE=0`
++/// leaves it out, as before.
++pub(crate) fn lit_scene(list: &HostList, state: &mut crate::draw::State, scene: &ID3D12Resource) {
++    static ON: OnceLock<bool> = OnceLock::new();
++    let on = *ON.get_or_init(|| {
++        let on = !std::env::var("AURIX_PROBES_SCENE").is_ok_and(|v| v.trim() == "0");
++        tracing::info!(on, "screen probes: without an upscaler, the bounce light is taken from the scene's colour (AURIX_PROBES_SCENE)");
++        on
++    });
++    if !on || !fast() || !trace() {
++        return;
++    }
++    let now = crate::queue::presented();
++    let fed = UPSCALER_FED.load(Relaxed);
++    if fed != 0 && now.saturating_sub(fed) <= 2 {
++        return;
++    }
++    // SAFETY: a live resource.
++    let d = unsafe { scene.GetDesc() };
++    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || colour_view(d.Format) != Some(DXGI_FORMAT_R16G16B16A16_FLOAT) {
++        return;
++    }
++    let Some(host) = crate::host::host() else { return };
++    let Some(pass) = pass(&host.device) else { return };
++    let Ok(list7) = list.list.cast::<ID3D12GraphicsCommandList7>() else { return };
++    let (width, height) = (d.Width as u32, d.Height);
++    let (w, h) = (width.div_ceil(2), height.div_ceil(2));
++    let mut kept = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
++    if kept.as_ref().is_none_or(|k| k.width != w || k.height != h) {
++        let Some(texture) = history_texture(&host.device, w, h) else { return };
++        *kept = Some(History { texture, width: w, height: h, frame: 0 });
++    }
++    let Some(history) = kept.as_mut() else { return };
++    static SAID: std::sync::Once = std::sync::Once::new();
++    SAID.call_once(|| tracing::info!(width, height, "screen probes: no upscaler's colour; the scene's colour kept for the bounce light"));
++    let (cpu, table) = pass.table(&host.device);
++    let at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (k * pass.step) as usize };
++    let mut constants = [0u32; CONSTANTS as usize];
++    constants[2] = width;
++    constants[3] = height;
++    constants[10] = w;
++    constants[11] = h;
++    crate::cardzones::own(list, "layer: screen probes, the scene's colour kept");
++    let l = &list.list;
++    barrier(&list7, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
++    // SAFETY: an open list; slots of our heap; the title's live texture the list
++    // holds, in unordered access as its combine left it, and ours; our heap,
++    // root signature and pipeline.
++    unsafe {
++        host.device.CreateUnorderedAccessView(scene, None::<&ID3D12Resource>, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(5));
++        host.device.CreateUnorderedAccessView(&history.texture, None::<&ID3D12Resource>, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(4));
++        bind(l, pass, table, &[]);
++        l.SetComputeRoot32BitConstants(P_CONSTANTS, CONSTANTS, constants.as_ptr().cast(), 0);
++        l.SetPipelineState(&pass.lit_scene);
++        l.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
++    }
++    barrier(&list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_ALL_SHADING);
++    list.keep(scene);
++    list.keep(&history.texture);
++    list.keep(&pass.spare);
++    history.frame = now;
++    state.after_foreign(list);
++}
++
+ /// Our half-size colour, RGBA16F, made in the unordered access layout it stays in.
+ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3D12Resource> {
+     let device: ID3D12Device10 = device.cast().ok()?;
+@@ -1308,15 +1414,29 @@ fn source() -> String {
+         tight = !loose,
+         "screen probes: last frame's light is taken on a wall only where nothing stood in front of it (AURIX_GHOST_TIGHT)"
+     );
+-    if loose { format!("#define AURIX_GHOST_LOOSE 1\n{SOURCE}") } else { SOURCE.to_owned() }
++    // AURIX 0.4.27: `AURIX_GHOST_THIN=0`, what stands in front of a probe as thick as before.
++    let thick = std::env::var("AURIX_GHOST_THIN").is_ok_and(|v| v.trim() == "0");
++    tracing::info!(thin = !thick, "screen probes: a ray passes behind what stands well in front of its probe (AURIX_GHOST_THIN)");
++    let mut source = SOURCE.to_owned();
++    if loose {
++        source = format!("#define AURIX_GHOST_LOOSE 1\n{source}");
++    }
++    if thick {
++        source = format!("#define AURIX_GHOST_THICK 1\n{source}");
++    }
++    source
+ }
+ 
+ #[cfg(test)]
+ mod aurix_shader_tests {
+     #[test]
+     fn aurix_shaders_compile_probes() {
+-        for source in [super::SOURCE.to_owned(), format!("#define AURIX_GHOST_LOOSE 1\n{}", super::SOURCE)] {
+-            for entry in ["fill", "clear", "lit", "sky_mean", "place", "trace", "keep_depth"] {
++        for source in [
++            super::SOURCE.to_owned(),
++            format!("#define AURIX_GHOST_LOOSE 1\n{}", super::SOURCE),
++            format!("#define AURIX_GHOST_THICK 1\n{}", super::SOURCE),
++        ] {
++            for entry in ["fill", "clear", "lit", "lit_scene", "sky_mean", "place", "trace", "keep_depth"] {
+                 if let Some(e) = crate::host::compile_errors(&source, entry, "cs_5_1") {
+                     panic!("the probes' {entry} does not compile: {e}");
+                 }
