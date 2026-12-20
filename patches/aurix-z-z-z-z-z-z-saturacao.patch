@@ -1,0 +1,37 @@
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index 7805238..ec65fac 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -450,7 +450,15 @@ uint pack_normal(float3 n, uint rest) {
+ 
+ // AURIX: the light of a colour, and a colour brought down to `most` of it (0: as it is).
+ float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
++// AURIX: a colour whose strongest channel passes 2.5 x its light brought toward grey, its light kept: an orange or
++// red sky at sunset and at night lit the characters a strong red.
++float3 muted(float3 c) {
++    float l = luma(c);
++    float m = max(c.r, max(c.g, c.b));
++    return (l > 0 && m > 2.5 * l) ? l + (c - l) * (1.5 * l / (m - l)) : c;
++}
+ float3 tamed(float3 c, float most) {
++    c = muted(c);
+     float l = luma(c);
+     return (most > 0 && l > most) ? c * (most / l) : c;
+ }
+@@ -723,6 +731,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     }
+     float cap = logs[0].y > 0 ? 8 * exp2(logs[0].x / logs[0].y) : 0;
+     if (hit && lum > cap) light *= cap / lum;
++    if (hit) light = muted(light);
+     hits[gi] = counted ? float4(light, 1) : 0;
+     GroupMemoryBarrierWithGroupSync();
+     for (uint b = 32; b > 0; b >>= 1) {
+@@ -741,7 +750,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         float4 seen_sky = asfloat(sky.Load4(0));
+         float inv_k = asfloat(k_now.Load(4));
+         bool sky_ok = seen_sky.w > 0 && all(seen_sky.rgb == seen_sky.rgb) && inv_k > 0 && inv_k < 1e20;
+-        float3 sky_mean = sky_ok ? seen_sky.rgb * inv_k : 0;
++        float3 sky_mean = sky_ok ? muted(seen_sky.rgb * inv_k) : 0;
+         // AURIX: the sky a ray takes on screen at most 2 x the mean sky's light: the sun or a glare where it left
+         // lit the whole probe, and the light leapt as the camera tilted it into the picture and out.
+         float sky_most = sky_ok ? 2 * luma(sky_mean) : 0;
