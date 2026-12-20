@@ -13,10 +13,57 @@ index a41d8a7..2db9a00 100644
          hash.update(b"LARP_TRIM_GUARDS=1");
      }
 diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
-index a5c5823..76d43c6 100644
+index a5c5823..fa47594 100644
 --- a/crates/larp-shader/src/emit/by_hash.rs
 +++ b/crates/larp-shader/src/emit/by_hash.rs
-@@ -72,17 +72,18 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+@@ -58,11 +58,44 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
+ 
+ const S_NOP: u32 = 0xBF80_0000;
+ 
+-/// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
+-/// order: a program may have several, each a stretch of its own.
++// AURIX: the sun's shadow tiles, adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1,
++// GPL-3.0), sun tiles in 2f03a2df10503cef, as on by default elsewhere since late 2026: square
++// patches of lit ground drawn in shadow. s20 holds the OR reduction read at 0xbe8. Keep its low
++// nibble before the load at 0x1334 replaces s20. Nothing else uses s9 before the pack. s8 comes
++// from s21 & 15 or 2 via readfirstlane, so shifting and adding cannot carry between fields.
++// Neither SCC result is read before the next shift at 0x1390. s46 feeds v23..v26 for image_store
++// at 0x13e4. `LARP_SUN_TILE_PACK=0` leaves the title's code.
++const SUN_TILE_PACK: &[Code] = &[
++    Code {
++        len: 7424,
++        fnv: 0x7c6d_ae8c_1b0c_607b,
++        from: 0x1330,
++        to: 0x1334,
++        words: &[0x8709_8F14], // s_and_b32 s9, s20, 15
++        every_host: true,
++    },
++    Code {
++        len: 7424,
++        fnv: 0x7c6d_ae8c_1b0c_607b,
++        from: 0x1354,
++        to: 0x1358,
++        words: &[0x98AE_0809], // s_lshl4_add_u32 s46, s9, s8
++        every_host: true,
++    },
++];
++
++fn sun_tile_pack() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LARP_SUN_TILE_PACK").ok().as_deref().map(str::trim) != Some("0"))
++}
++
++/// The rules of [`CODE`] (and [`SUN_TILE_PACK`]) for a program's GFX10 code as stored, on this
++/// host, in the table's order: a program may have several, each a stretch of its own.
+ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+     let (len, fnv) = (code.len(), code_key(code));
++    let sun = SUN_TILE_PACK.iter().filter(|_| sun_tile_pack());
+     CODE.iter()
++        .chain(sun)
+         .filter(|r| r.every_host || super::host_uses_wave32())
+         .filter(move |r| r.len == len && r.fnv == fnv)
+ }
+@@ -72,17 +105,18 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
  const PHONE_LEN: usize = 7040;
  const PHONE_FNV: u64 = 0x9d88_3fda_e7bb_eed0;
  

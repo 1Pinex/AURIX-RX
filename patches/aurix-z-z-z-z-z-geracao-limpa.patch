@@ -142,10 +142,35 @@ index 300d328..9a8af48 100644
  //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
  //!   once, and then nothing more (the interface stays, unused).
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index 607bc8b..1e8b309 100644
+index 607bc8b..80e3d13 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -1185,9 +1185,17 @@ impl Presenting {
+@@ -992,6 +992,8 @@ struct Presenting {
+     /// The time between the title's last two presents.
+     step: Duration,
+     failures: u32,
++    /// AURIX: when the last of our pictures went out ([`crate::fgcadence::plan`]).
++    last_shown: Option<Instant>,
+ }
+ 
+ // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
+@@ -1032,6 +1034,7 @@ impl Presenting {
+             anew: true,
+             step: Duration::from_micros(33_333),
+             failures: 0,
++            last_shown: None,
+         })
+     }
+ 
+@@ -1172,6 +1175,7 @@ impl Presenting {
+         }
+         if ran {
+             self.present();
++            self.last_shown = Some(Instant::now());
+         }
+     }
+ 
+@@ -1185,9 +1189,17 @@ impl Presenting {
  
      /// The title's next frame is here: of what still waits, the generated
      /// pictures are let go and the title's own picture is shown now.
@@ -163,7 +188,7 @@ index 607bc8b..1e8b309 100644
          for (_, shown) in waiting {
              match shown {
                  Shown::Generated(_) => {
-@@ -1195,6 +1203,9 @@ impl Presenting {
+@@ -1195,6 +1207,9 @@ impl Presenting {
                  }
                  Shown::Kept => {
                      LATE.fetch_add(1, Relaxed);
@@ -173,7 +198,7 @@ index 607bc8b..1e8b309 100644
                      self.show(host, Shown::Kept);
                  }
              }
-@@ -1570,8 +1581,12 @@ pub(crate) fn present(
+@@ -1570,8 +1585,12 @@ pub(crate) fn present(
      // here whether or not this frame is generated: a copy of an earlier
      // frame's composite is never taken for a later one's.
      let hudless = crate::hudless::presented(&shown.texture);
@@ -188,7 +213,7 @@ index 607bc8b..1e8b309 100644
          return false;
      }
      let target = wanted();
-@@ -1788,10 +1803,17 @@ pub(crate) fn present(
+@@ -1788,10 +1807,17 @@ pub(crate) fn present(
                          failure = context.generate(list, &frame).err();
                      }
                      Of::Mvfg(context) => {
@@ -207,7 +232,7 @@ index 607bc8b..1e8b309 100644
                              outputs: &pictures.generated,
                              size,
                              format,
-@@ -1801,8 +1823,27 @@ pub(crate) fn present(
+@@ -1801,8 +1827,27 @@ pub(crate) fn present(
                              planes: inputs.planes,
                              depth_inverted: inputs.depth_inverted,
                              reset,
@@ -235,7 +260,37 @@ index 607bc8b..1e8b309 100644
                      }
                  }
                  let to_show: Vec<_> = pictures
-@@ -1908,13 +1949,24 @@ fn pace_from_made() -> bool {
+@@ -1872,15 +1917,22 @@ pub(crate) fn present(
+         return true;
+     }
+     // The first generated frame now; the others and the title's own at
+-    // even steps of its frame time.
+-    p.show(host, Shown::Generated(0));
+-    // The steps start when the card has made that picture (`pacer`).
+-    p.anchor = pace_from_made().then_some((p.sent, now));
+-    let step = p.interval / (each + 1);
++    // even steps of its frame time. AURIX: none sooner than half a step after
++    // the picture before it ([`crate::fgcadence::plan`]).
++    let since_last = p.last_shown.map(|t| now.saturating_duration_since(t));
++    let times = crate::fgcadence::plan(since_last, p.interval, each);
++    if times[0].is_zero() {
++        p.show(host, Shown::Generated(0));
++        // The steps start when the card has made that picture (`pacer`).
++        p.anchor = pace_from_made().then_some((p.sent, now));
++    } else {
++        p.anchor = None;
++        p.waiting.push_back((now + times[0], Shown::Generated(0)));
++    }
+     for k in 1..each {
+-        p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
++        p.waiting.push_back((now + times[k as usize], Shown::Generated(k as usize)));
+     }
+-    p.waiting.push_back((now + step * each, Shown::Kept));
++    p.waiting.push_back((now + times[each as usize], Shown::Kept));
+     drop(presenting);
+     WAITING.notify_one();
+     true
+@@ -1908,13 +1960,24 @@ fn pace_from_made() -> bool {
      *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
  }
  
@@ -266,7 +321,7 @@ index 607bc8b..1e8b309 100644
  }
  
  /// Of the pictures that wait, the next to show at `now`, and how many due
-@@ -1979,8 +2031,8 @@ fn shown_pacing() {
+@@ -1979,8 +2042,8 @@ fn shown_pacing() {
      let dropped = DROPPED.load(Relaxed);
      tracing::info!(
          "frame generation: pictures shown {:.1} a second; between them shortest {:.1} ms, median {:.1}, 95th \
@@ -277,7 +332,7 @@ index 607bc8b..1e8b309 100644
          times.len() as f64 / seconds,
          at(0.0),
          at(0.5),
-@@ -2122,12 +2174,14 @@ mod pacing_tests {
+@@ -2122,12 +2185,14 @@ mod pacing_tests {
              for each in 1..=3u32 {
                  let interval = Duration::from_millis(interval);
                  let cap = anchor_wait_cap(interval, each);
@@ -323,7 +378,7 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/fgcadence.rs b/crates/larp-gpu/src/fgcadence.rs
-index d1ccd3a..b005ca0 100644
+index d1ccd3a..055252d 100644
 --- a/crates/larp-gpu/src/fgcadence.rs
 +++ b/crates/larp-gpu/src/fgcadence.rs
 @@ -30,7 +30,13 @@ impl Cadence {
@@ -341,7 +396,36 @@ index d1ccd3a..b005ca0 100644
      }
  }
  
-@@ -126,6 +132,20 @@ mod tests {
+@@ -85,6 +91,28 @@ impl Fit {
+     }
+ }
+ 
++/// AURIX 0.4.24: when each picture of a frame goes out, counted from the title's present: the
++/// first generated one, then the other generated ones, then the title's own (`each` + 1 in all),
++/// at even steps of the title's pace `interval` as before, but none sooner than half a step after
++/// the picture before it; `since_last` is how long ago the last picture went out. The title's own
++/// picture of the frame before, shown just before this frame's present, and the first generated
++/// one at once after it came to the screen together with a gap after them (one picture in ten
++/// under 8 ms at 2x, the base frame rate 24 to 30). A picture held back so is a few milliseconds
++/// later; the rest keep their times where they can.
++pub(crate) fn plan(since_last: Option<Duration>, interval: Duration, each: u32) -> Vec<Duration> {
++    let each = each.max(1);
++    let step = interval / (each + 1);
++    let gap = step / 2;
++    let mut at = since_last.map_or(Duration::ZERO, |s| gap.saturating_sub(s));
++    let mut times = Vec::with_capacity(each as usize + 1);
++    times.push(at);
++    for k in 1..=each {
++        at = (step * k).max(at + gap);
++        times.push(at);
++    }
++    times
++}
++
+ /// A step between presents within the bounds the pace keeps to.
+ pub(crate) fn clamp_step(step: Duration) -> Duration {
+     step.clamp(MIN_INTERVAL, MAX_INTERVAL)
+@@ -126,6 +154,20 @@ mod tests {
          }
      }
  
@@ -362,6 +446,42 @@ index d1ccd3a..b005ca0 100644
      #[test]
      fn fg_pacing_hitches_are_skipped_and_the_pace_comes_back() {
          let mut c = Cadence::default();
+@@ -170,6 +212,35 @@ mod tests {
+         assert_eq!(f.observe(Some(3)), Some(3));
+     }
+ 
++    #[test]
++    fn fg_pacing_plans_even_steps_when_the_last_picture_is_not_near() {
++        assert_eq!(plan(None, ms(40), 1), vec![ms(0), ms(20)]);
++        assert_eq!(plan(Some(ms(20)), ms(40), 1), vec![ms(0), ms(20)]);
++        assert_eq!(plan(Some(ms(10)), ms(40), 1), vec![ms(0), ms(20)]);
++        assert_eq!(plan(Some(ms(30)), ms(40), 3), vec![ms(0), ms(10), ms(20), ms(30)]);
++    }
++
++    #[test]
++    fn fg_pacing_no_picture_follows_the_one_before_by_less_than_half_a_step() {
++        // The title's own picture went out 2 ms ago: the first generated one waits 8 ms more.
++        assert_eq!(plan(Some(ms(2)), ms(40), 1), vec![ms(8), ms(20)]);
++        assert_eq!(plan(Some(ms(0)), ms(40), 1), vec![ms(10), ms(20)]);
++        // At 4x the step is 8 ms: the later ones move only as far as they must.
++        assert_eq!(plan(Some(ms(0)), ms(40), 3), vec![ms(5), ms(10), ms(20), ms(30)]);
++        for each in 1..=3 {
++            for since in 0..30 {
++                let times = plan(Some(ms(since)), ms(40), each);
++                let step = ms(40) / (each + 1);
++                assert_eq!(times.len(), each as usize + 1);
++                assert!(times[0] + ms(since) >= step / 2);
++                for w in times.windows(2) {
++                    assert!(w[1] >= w[0] + step / 2);
++                }
++                assert_eq!(*times.last().unwrap(), step * each);
++            }
++        }
++    }
++
+     #[test]
+     fn fg_pacing_steps_are_kept_in_bounds() {
+         assert_eq!(clamp_step(ms(1)), ms(4));
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
 index 04490d3..83dff05 100644
 --- a/crates/larp-gpu/src/host.rs
