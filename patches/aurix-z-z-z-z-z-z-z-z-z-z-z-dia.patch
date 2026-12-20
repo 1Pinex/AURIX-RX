@@ -1,0 +1,387 @@
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index bdf30d7..a84934f 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -24,8 +24,11 @@
+ //! space: each texel's direction is marched against the scene's depth, and
+ //! a hit takes the colour the upscaler was given last frame at that pixel
+ //! (kept at half size, [`lit`]). A ray that leaves the screen or reaches no
+-//! surface takes, outside a room, the sky where the camera saw it in that
+-//! direction, else the mean of the sky seen; inside a room (stencil bit 3 at
++//! surface takes, outside a room, the sky toward it as kept by direction
++//! around the camera (AURIX 0.4.28: 16 ways around by 4 bands of height, each
++//! eased toward what is seen its way and kept while out of view; before, the
++//! sky where the camera saw it in that direction, else the mean of the sky
++//! seen, which rose and fell as the camera turned); inside a room (stencil bit 3 at
+ //! the probe's pixel, as the title marks it), the sky where the ray crossed it
+ //! on screen (out through a window or a door), else the mean of the probe's hits.
+ //! Before the trace the probes are placed as the activation of rays did:
+@@ -369,7 +372,7 @@ cbuffer C : register(b0) {
+     uint value; uint count; uint width; uint height;
+     uint probes; uint tiles; uint have_history; uint has_stencil;
+     uint steps; float reach; uint history_w; uint history_h;
+-    uint stencil_bits; uint camera_in; uint pad1; uint pad2;
++    uint stencil_bits; uint camera_in; float sky_rate; uint pad2;
+ };
+ RWByteAddressBuffer words : register(u0);
+ RWTexture2D<uint> image : register(u1);
+@@ -530,6 +533,48 @@ bool same_surface(float3 p, float2 q, float qz, float ahead, float2 size, out in
+ // do not leave it in a stale unit; the trace brings it to this frame's (x 1 / k).
+ groupshared float4 sky_sum[256];
+ groupshared float4 room_sum[256];
++
++// AURIX 0.4.28: the sky by direction around the camera (bytes 256 to 1279): 16 ways around by 4 bands of height, the
++// bands by the direction's height (z up), so that each bin is the same share of the sky; a bin's colour in the
++// scene's units, then 1 once seen, 2 if seen whole the frame before. The mean of the sky in view rose as the camera
++// turned toward the sun and fell as it turned away, and with it the light every probe took from the open sky: the
++// street brightened and darkened by itself as the camera went round. A bin keeps what was seen its way while out of
++// view, and the trace takes the sky toward each ray from them (`sky_toward`). The mean of the bins seen (bytes 128
++// to 143) is the sky all round. `AURIX_SKY_AROUND=0` (AURIX_SKY_IN_VIEW): the sky in view, as before.
++#define SKY_BINS_AT 256
++#define SKY_AROUND 16
++#define SKY_BANDS 4
++#define SKY_BINS 64
++// The bins' sums in fixed point: this many to the sky kept.
++#define SKY_FIXED 1024.0
++// The samples a bin is taken in full at (of the 64 x 64 looked at, a bin all on the screen and all sky holds some
++// hundreds), and those it must hold this frame and the one before to tell how the sky changes.
++#define SKY_WHOLE 64.0
++#define SKY_STEADY 160.0
++groupshared uint bin_sums[SKY_BINS * 4];
++groupshared float2 bin_drift[SKY_BINS];
++groupshared float4 bins_now[SKY_BINS];
++groupshared float drift_now;
++
++// The bin of a camera-relative world direction.
++uint sky_bin(float3 d)
++{
++    float a = atan2(d.y, d.x) * (0.5 / 3.14159265) + 0.5;
++    uint x = min(uint(max(a, 0) * SKY_AROUND), SKY_AROUND - 1);
++    uint y = min(uint(saturate(d.z) * SKY_BANDS), SKY_BANDS - 1);
++    return y * SKY_AROUND + x;
++}
++// A thread's run of samples in one bin into the bins' sums (a thread's samples lie side by side, mostly in one bin).
++void add_to_bin(uint b, uint3 sum, uint n)
++{
++    if (n == 0) return;
++    InterlockedAdd(bin_sums[b * 4], sum.x);
++    InterlockedAdd(bin_sums[b * 4 + 1], sum.y);
++    InterlockedAdd(bin_sums[b * 4 + 2], sum.z);
++    InterlockedAdd(bin_sums[b * 4 + 3], n);
++}
++bool bin_ok(float4 b) { return b.w > 0 && all(b.rgb == b.rgb) && all(b.rgb >= 0) && all(b.rgb < 1e30); }
++
+ [numthreads(256, 1, 1)]
+ void sky_mean(uint3 tid : SV_GroupThreadID)
+ {
+@@ -545,18 +590,46 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
+     float4 room_was = asfloat(sky.Load4(112));
+     float room_most = (room_was.w > 0 && all(room_was.rgb == room_was.rgb) && k_was > 0 && k_was < 1e20)
+         ? 4 * luma(room_was.rgb) / k_was : 0;
++#ifndef AURIX_SKY_IN_VIEW
++    // AURIX 0.4.28: each sample of the sky also into the bin of its direction, in fixed point of the sky kept.
++    bin_sums[tid.x] = 0;
++    GroupMemoryBarrierWithGroupSync();
++    float3x3 view_r = basis();
++    float2 view_size = render_size();
++    float unit = most * 0.25;
++    uint run_bin = 0;
++    uint3 run_sum = 0;
++    uint run_n = 0;
++#endif
+     if (have_history != 0) {
+         for (uint k = 0; k < 16; k++) {
+             uint i = tid.x * 16 + k;
+             uint2 h = uint2((i % 64) * history_w / 64 + 2, (i / 64) * history_h / 64 + 2);
+             uint2 at = min(h * 2, uint2(width - 1, height - 1));
+             if (h.x < history_w && h.y < history_h && depth[at] == 0) {
+-                s += float4(tamed(history[h].rgb, most), 1);
++                float3 c = tamed(history[h].rgb, most);
++                s += float4(c, 1);
++#ifndef AURIX_SKY_IN_VIEW
++                if (unit > 0 && all(c == c)) {
++                    uint b = sky_bin(normalize(mul(view_r, float3(ndc_of(float2(at), view_size), 1))));
++                    if (b != run_bin) {
++                        add_to_bin(run_bin, run_sum, run_n);
++                        run_bin = b;
++                        run_sum = 0;
++                        run_n = 0;
++                    }
++                    run_sum += uint3(min(max(c, 0) / unit, 64.0) * SKY_FIXED + 0.5);
++                    run_n += 1;
++                }
++#endif
+             } else if (h.x < history_w && h.y < history_h && has_stencil != 0 && (stencil[at].g & stencil_bits) != 0) {
+                 room += float4(tamed(history[h].rgb, room_most), 1);
+             }
+         }
+     }
++#ifndef AURIX_SKY_IN_VIEW
++    add_to_bin(run_bin, run_sum, run_n);
++#endif
+     // AURIX: the camera of the frame before (its ray basis and render size, words 16 to 63), from what this pass
+     // kept last frame (words 64 to 111); then this frame's kept for the next. The trace finds with it where a point
+     // was on last frame's picture.
+@@ -596,6 +669,77 @@ void sky_mean(uint3 tid : SV_GroupThreadID)
+         float rate = had && luma(now) < luma(room_was.rgb) ? 1.0 / 30 : 0.1;
+         sky.Store4(112, asuint(float4(had ? lerp(room_was.rgb, now, rate) : now, 1)));
+     }
++#ifndef AURIX_SKY_IN_VIEW
++    // AURIX 0.4.28: a bin seen this frame eases toward what was seen its way (`sky_rate` this frame if seen whole,
++    // less if in part). A bin out of view follows the change the bins seen whole this frame and the one before show
++    // (the time of day, the weather: with the camera turned away from a part of the sky at dusk, that part stayed at
++    // daylight), and not the change of the view.
++    bool k_ok = k > 0 && k < 1e20;
++    float4 bin_was = 0;
++    float3 bin_seen = 0;
++    float bin_count = 0;
++    if (tid.x < SKY_BINS) {
++        bin_was = asfloat(sky.Load4(SKY_BINS_AT + tid.x * 16));
++        bin_count = float(bin_sums[tid.x * 4 + 3]);
++        if (bin_count >= 4 && unit > 0 && k_ok) {
++            float3 sums = float3(bin_sums[tid.x * 4], bin_sums[tid.x * 4 + 1], bin_sums[tid.x * 4 + 2]);
++            bin_seen = sums * (unit * k / (bin_count * SKY_FIXED));
++        } else {
++            bin_count = 0;
++        }
++        bool steady = bin_count >= SKY_STEADY && bin_ok(bin_was) && bin_was.w > 1.5;
++        bin_drift[tid.x] = steady ? float2(luma(bin_seen), luma(bin_was.rgb)) : 0;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (tid.x == 0) {
++        float2 d = 0;
++        for (uint j = 0; j < SKY_BINS; j++) d += bin_drift[j];
++        drift_now = (d.x > 0 && d.y > 0) ? clamp(d.x / d.y, 0.8, 1.25) : 1;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (tid.x < SKY_BINS) {
++        float rate = saturate(sky_rate);
++        float4 bin = bin_was;
++        if (bin_count > 0) {
++            float3 eased = bin_ok(bin_was) ? lerp(bin_was.rgb, bin_seen, rate * saturate(bin_count / SKY_WHOLE)) : bin_seen;
++            bin = float4(eased, bin_count >= SKY_STEADY ? 2 : 1);
++        } else if (bin_ok(bin_was)) {
++            bin = float4(bin_was.rgb * lerp(1, drift_now, rate), 1);
++        }
++        bool ok = bin_ok(bin);
++        if (ok) sky.Store4(SKY_BINS_AT + tid.x * 16, asuint(bin));
++        bins_now[tid.x] = ok ? float4(bin.rgb, 1) : 0;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (tid.x == 0) {
++        float4 all_round = 0;
++        for (uint j = 0; j < SKY_BINS; j++) all_round += bins_now[j];
++        if (all_round.w > 0) sky.Store4(128, asuint(float4(all_round.rgb / all_round.w, 1)));
++    }
++#endif
++}
++
++// AURIX 0.4.28: the sky toward a camera-relative world direction from the bins kept (`sky_mean`), between the four
++// nearest in the scene's units, the bins not yet seen left out; false where none of them was seen.
++bool sky_toward(float3 d, out float3 c)
++{
++    float a = atan2(d.y, d.x) * (0.5 / 3.14159265) + 0.5;
++    float u = a * SKY_AROUND - 0.5;
++    float v = clamp(saturate(d.z) * SKY_BANDS - 0.5, 0, SKY_BANDS - 1);
++    int u0 = int(floor(u));
++    int v0 = min(int(floor(v)), SKY_BANDS - 2);
++    float fu = u - u0;
++    float fv = v - v0;
++    float4 sum = 0;
++    for (uint k = 0; k < 4; k++) {
++        uint across = uint(u0 + int(k & 1) + SKY_AROUND) % SKY_AROUND;
++        uint up = uint(v0) + (k >> 1);
++        float w = ((k & 1) != 0 ? fu : 1 - fu) * ((k >> 1) != 0 ? fv : 1 - fv);
++        float4 bin = asfloat(sky.Load4(SKY_BINS_AT + (up * SKY_AROUND + across) * 16));
++        if (w > 0 && bin_ok(bin)) sum += float4(bin.rgb, 1) * w;
++    }
++    c = sum.w > 0.001 ? sum.rgb / sum.w : 0;
++    return sum.w > 0.001;
+ }
+ 
+ // The normal at a pixel from the depth around it (the side with the nearer depth), facing the camera.
+@@ -721,6 +865,9 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     // silvery and the room's colours paled whenever the camera looked toward the light. A sky pixel counts as an
+     // opening the ray left through only once the ray is about as far as what it passed over just before it.
+     float ref_z = z;
++    // AURIX 0.4.28: the depth of what the ray passed behind at its last step (the camera saw that nearer than the ray,
++    // too near for a hit), or -1: the ray was in front of what it passed over, or over the sky.
++    float behind = -1;
+     for (uint i = 1; i <= (active ? steps : 0); i++) {
+         float f = float(i) / steps;
+         float t = reach * f * f + 0.03;
+@@ -730,6 +877,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         if (d <= 0) {
+             if (q.z >= ref_z * 0.95 - 0.1) { sky_at = int2(q.xy); sky_t = t; sky_crossed = true; }
+             last = t;
++            behind = -1;
+             continue;
+         }
+         float zs = lin_depth(d);
+@@ -741,6 +889,17 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         // the character stood as a slab between the wall and the light, and the wall behind it took its dark
+         // colour: a shadow of the character that followed it on the walls.
+         if (zs < z * 0.8 - 0.3) thick = min(thick, 0.4);
++#endif
++#ifndef AURIX_GHOST_SLAB
++        // AURIX 0.4.28: a ray still passing behind what it passed behind a step before (it went behind the
++        // character's outline) meets it only within 40 cm of its front, as thin as above, whatever the step. Taken as
++        // thick as the step, a ray from the ground or a wall a little behind the character (within a quarter of its
++        // distance, which the rule above leaves out) met the character up to a metre behind it: the character stood
++        // as a slab between that ground and the open sky, and in bright daylight a hard dark shape of it, as a
++        // camera's flash casts, lay behind it and went where it went. A ray that comes in front of a surface and goes
++        // into it (a wall, the ground), or that comes from behind the character over a surface well behind it (the
++        // wall there), is met as thick as the step, as before.
++        if (behind > 0 && zs < behind + 0.5) thick = min(thick, 0.4);
+ #endif
+         if (q.z > zs + 0.01 && q.z < zs + thick) {
+             hit = true;
+@@ -751,6 +910,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+             }
+             break;
+         }
++        behind = q.z > zs + 0.01 ? zs : -1;
+         last = t;
+     }
+     // A hit far brighter than the probe's others (a lamp, the sun on a small surface: a speck once gathered) is
+@@ -792,6 +952,15 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+         float4 kept_room = asfloat(sky.Load4(112));
+         bool room_ok = kept_room.w > 0 && all(kept_room.rgb == kept_room.rgb) && inv_k > 0 && inv_k < 1e20;
+         float3 room = room_ok ? kept_room.rgb * inv_k : 0;
++#ifndef AURIX_SKY_IN_VIEW
++        // AURIX 0.4.28: the sky all round (the mean of the bins seen, `sky_mean`), in this frame's units; until a bin
++        // is seen, the sky in view.
++        float4 kept_round = asfloat(sky.Load4(128));
++        bool round_ok = bin_ok(kept_round) && inv_k > 0 && inv_k < 1e20;
++        float3 sky_round = round_ok ? muted(kept_round.rgb * inv_k) : sky_mean;
++#else
++        float3 sky_round = sky_mean;
++#endif
+         if (inside && sky_crossed && have_history != 0) {
+             // Out through a window or a door to the sky seen there: daylight comes in. AURIX: at most 0.6 of the
+             // mean sky's light in a room, so a door or a window does not light whoever stands before it white, nor
+@@ -805,13 +974,22 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+             if (own.w > 0) light = room_ok ? lerp(hit_mean, room, 0.5) : hit_mean;
+             else light = room_ok ? room : sky_mean * 0.1;
+         } else if (dir.z > -0.05) {
++#ifdef AURIX_SKY_IN_VIEW
+             light = sky_mean;
+             float3 far = project(inv, dir, size);
+             if (have_history != 0 && far.z > 0 && all(far.xy >= 0) && all(far.xy <= size - 1) && depth[int2(far.xy)] == 0) {
+                 light = tamed(history[history_at(dir, far.xy, size)].rgb * scale, sky_most);
+             }
++#else
++            // AURIX 0.4.28: the sky toward the ray as kept around the camera (`sky_toward`), whatever the camera looks
++            // at now, at most 2 x the sky all round. Taken from the picture and from the mean of the sky in view, a
++            // ray took the sky where the camera looked: turned toward the sun, every probe outside took the bright
++            // sky about it, turned away the dim one, and the street's light rose and fell as the camera went round.
++            float3 toward;
++            light = sky_toward(dir, toward) ? tamed(muted(toward * inv_k), 2 * luma(sky_round)) : sky_round;
++#endif
+         } else {
+-            light = own.w > 0 ? hit_mean : sky_mean * 0.25;
++            light = own.w > 0 ? hit_mean : sky_round * 0.25;
+         }
+     }
+     lights[gi] = float4(light, 1);
+@@ -982,7 +1160,7 @@ impl Pass {
+             let cpu = views.GetCPUDescriptorHandleForHeapStart().ptr;
+             let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
+             let spare = buffer(device, 256)?;
+-            let sky_mean = buffer(device, 256)?;
++            let sky_mean = buffer(device, SKY_BYTES)?;
+             Ok(Pass { root, fill, clear, lit, lit_scene, sky, place, trace, keep_depth, views, cpu, gpu, step, spare, sky_mean })
+         }
+     }
+@@ -1182,7 +1360,7 @@ fn traced_pass(
+         history_h,
+         INTERIOR_BITS,
+         u32::from(crate::ambient::camera_in_room()),
+-        0,
++        sky_rate().to_bits(),
+         0,
+     ];
+     // SAFETY: our live buffer.
+@@ -1242,6 +1420,30 @@ fn traced_pass(
+ /// Steps of a ray, and how far it reaches in metres (the steps closer together near the probe).
+ const STEPS: u32 = 16;
+ const REACH: f32 = 6.0;
++
++/// AURIX 0.4.28: the bytes of our sky buffer: the means and the cameras (0 to 255), then the sky by direction, 64
++/// bins of 16 bytes (`sky_mean`).
++const SKY_BYTES: u64 = 256 + 64 * 16;
++
++/// AURIX 0.4.28: the share of what was seen that a bin of the sky seen whole takes this frame: 0.1 a frame at 30
++/// frames a second (a third of a second), the same in time at any frame rate.
++fn sky_rate() -> f32 {
++    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++    let now = std::time::Instant::now();
++    let seconds = LAST
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .replace(now)
++        .map_or(1.0 / 30.0, |t| now.duration_since(t).as_secs_f32())
++        .clamp(1.0 / 240.0, 0.5);
++    sky_share(seconds)
++}
++
++/// The share a bin seen whole takes in a frame of `seconds`.
++fn sky_share(seconds: f32) -> f32 {
++    1.0 - 0.9f32.powf(seconds * 30.0)
++}
++
+ /// The stencil bit the title marks a pixel inside a room with.
+ const INTERIOR_BITS: u32 = 0x08;
+ 
+@@ -1417,6 +1619,15 @@ fn source() -> String {
+     // AURIX 0.4.27: `AURIX_GHOST_THIN=0`, what stands in front of a probe as thick as before.
+     let thick = std::env::var("AURIX_GHOST_THIN").is_ok_and(|v| v.trim() == "0");
+     tracing::info!(thin = !thick, "screen probes: a ray passes behind what stands well in front of its probe (AURIX_GHOST_THIN)");
++    // AURIX 0.4.28: `AURIX_GHOST_BEHIND=0`, a ray passing behind the character met it as thick as the step, as before.
++    let slab = std::env::var("AURIX_GHOST_BEHIND").is_ok_and(|v| v.trim() == "0");
++    tracing::info!(thin = !slab, "screen probes: a ray passing behind the character meets it only near its front (AURIX_GHOST_BEHIND)");
++    // AURIX 0.4.28: `AURIX_SKY_AROUND=0`, the sky in view for every ray outside, as before.
++    let in_view = std::env::var("AURIX_SKY_AROUND").is_ok_and(|v| v.trim() == "0");
++    tracing::info!(
++        around = !in_view,
++        "screen probes: the sky's light outside is kept by direction around the camera, not taken from the view (AURIX_SKY_AROUND)"
++    );
+     let mut source = SOURCE.to_owned();
+     if loose {
+         source = format!("#define AURIX_GHOST_LOOSE 1\n{source}");
+@@ -1424,6 +1635,12 @@ fn source() -> String {
+     if thick {
+         source = format!("#define AURIX_GHOST_THICK 1\n{source}");
+     }
++    if slab {
++        source = format!("#define AURIX_GHOST_SLAB 1\n{source}");
++    }
++    if in_view {
++        source = format!("#define AURIX_SKY_IN_VIEW 1\n{source}");
++    }
+     source
+ }
+ 
+@@ -1435,6 +1652,9 @@ mod aurix_shader_tests {
+             super::SOURCE.to_owned(),
+             format!("#define AURIX_GHOST_LOOSE 1\n{}", super::SOURCE),
+             format!("#define AURIX_GHOST_THICK 1\n{}", super::SOURCE),
++            format!("#define AURIX_GHOST_SLAB 1\n{}", super::SOURCE),
++            format!("#define AURIX_SKY_IN_VIEW 1\n{}", super::SOURCE),
++            format!("#define AURIX_GHOST_SLAB 1\n#define AURIX_SKY_IN_VIEW 1\n#define AURIX_GHOST_THICK 1\n{}", super::SOURCE),
+         ] {
+             for entry in ["fill", "clear", "lit", "lit_scene", "sky_mean", "place", "trace", "keep_depth"] {
+                 if let Some(e) = crate::host::compile_errors(&source, entry, "cs_5_1") {
+@@ -1443,4 +1663,12 @@ mod aurix_shader_tests {
+             }
+         }
+     }
++
++    #[test]
++    fn aurix_tests_the_sky_eases_the_same_in_time() {
++        // A tenth a frame at 30 frames a second; two frames at 60 take as much as one at 30.
++        assert!((super::sky_share(1.0 / 30.0) - 0.1).abs() < 1e-5);
++        let half = super::sky_share(1.0 / 60.0);
++        assert!((1.0 - (1.0 - half) * (1.0 - half) - 0.1).abs() < 1e-5);
++    }
+ }
