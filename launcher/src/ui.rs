@@ -1379,8 +1379,10 @@ impl App {
                     self.say(fmt(self.t("m_update_failed"), &[&e]), Kind::Warning);
                 }
                 (Some(Work::Update(_)), Ok(_)) => {
-                    // The new launcher takes over; this one closes.
-                    let _ = std::process::Command::new(self.root.dir.join(paths::LAUNCHER_EXE)).current_dir(&self.root.dir).spawn();
+                    // The new launcher takes over; this one closes (and lets the folder's lock go
+                    // first, so the new one does not take it for a second launcher).
+                    crate::single::release();
+                    let _ = std::process::Command::new(self.root.dir.join(paths::LAUNCHER_EXE)).arg("--take-over").current_dir(&self.root.dir).spawn();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {

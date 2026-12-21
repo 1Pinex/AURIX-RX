@@ -8,7 +8,8 @@
 //! console it was started from); `--update` (no window: whether a newer base is out; AURIX
 //! installs nothing over its folder); `--get-deps` (no window: the DLLs a new folder is offered, fetched and checked).
 //! `--screenshot <file>` (the window off the screen, its picture written to `<file>` as raw
-//! RGBA, then closed: the AURIX kit's previews of the look).
+//! RGBA, then closed: the AURIX kit's previews of the look). `--take-over` (the start of the
+//! launcher that replaces this one: it waits for this one to close rather than bringing it forward).
 #![windows_subsystem = "windows"]
 
 mod deps;
@@ -20,10 +21,14 @@ mod play;
 mod prepare;
 mod services;
 mod settings;
+mod single;
 mod system;
 mod texts;
 mod ui;
 mod update;
+
+/// The window's title (also how a second start finds the open launcher, see `single`).
+pub const TITLE: &str = "AURIX RX · by Pinex";
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +54,11 @@ fn main() -> eframe::Result<()> {
         shot.scroll = after("--scroll").and_then(|w| w.parse().ok()).unwrap_or(0.0);
         shot
     });
+    // AURIX 0.4.30: one launcher for the folder; a second start brings the open one forward.
+    if shot.is_none() && !single::take(&root.dir, if args.iter().any(|a| a == "--take-over") { 15_000 } else { 0 }) {
+        single::show_other(&root.dir);
+        return Ok(());
+    }
     // AURIX 0.4.5: a see-through window (the blur behind it set at its second frame) unless
     // `glass = off`, or `--no-glass` (the start again after a card's driver refused it).
     let no_glass = args.iter().any(|a| a == "--no-glass");
@@ -58,7 +68,7 @@ fn main() -> eframe::Result<()> {
         .with_transparent(transparent)
         .with_inner_size(size)
         .with_min_inner_size([820.0, 520.0])
-        .with_title("AURIX RX · by Pinex")
+        .with_title(TITLE)
         .with_icon(std::sync::Arc::new(ui::window_icon()));
     if shot.is_some() {
         viewport = viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
@@ -78,7 +88,10 @@ fn main() -> eframe::Result<()> {
     if ran.is_err()
         && transparent
         && let Ok(exe) = std::env::current_exe()
-        && std::process::Command::new(exe).args(&args).arg("--no-glass").spawn().is_ok()
+        && {
+            single::release();
+            std::process::Command::new(exe).args(args.iter().filter(|a| *a != "--take-over")).args(["--no-glass", "--take-over"]).spawn().is_ok()
+        }
     {
         return Ok(());
     }
