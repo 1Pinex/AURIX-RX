@@ -40,7 +40,9 @@ impl App {
         let lang_y = rect.bottom() - 10.0 - 34.0;
         let card_top = lang_y - 8.0 - 52.0;
         // AURIX 0.4.19: "Support AURIX" over the version, while the window has room for it.
-        let support_top = card_top - 8.0 - 52.0;
+        // AURIX 0.4.31: the community's row between the version and "Support AURIX".
+        let community_top = card_top - 8.0 - 40.0;
+        let support_top = community_top - 8.0 - 52.0;
         let n_pages = PAGES.len() as f32;
         let group_h = 26.0;
         let fits = |bottom: f32, groups: bool| (bottom - 8.0 - top - if groups { group_h * RAIL_GROUPS.len() as f32 } else { 0.0 }) / n_pages;
@@ -74,6 +76,10 @@ impl App {
         let py = rect.top() + ease(ui, base.with("nav_plate"), picked_y - rect.top(), 0.14);
         let plate = Rect::from_min_size(pos2(rect.left() + 12.0, py), vec2(rect.width() - 24.0, step - 3.0));
         ui.painter().rect_filled(plate, CornerRadius::same(8), c::RAISE);
+        // AURIX 0.4.31: a short red mark on the picked page's left, and a hairline round it.
+        ui.painter().rect_stroke(plate, CornerRadius::same(8), Stroke::new(1.0, c::LINE_FRAME), egui::StrokeKind::Inside);
+        let mark = Rect::from_center_size(pos2(plate.left() + 1.5, plate.center().y), vec2(3.0, (plate.height() * 0.42).min(16.0)));
+        ui.painter().rect_filled(mark, CornerRadius::same(2), c::ACCENT);
         for (n, r) in rows.into_iter().enumerate() {
             let (_, key, glyph, _) = PAGES[n];
             let keys = format!("Ctrl+{}", (n + 1) % 10);
@@ -95,6 +101,7 @@ impl App {
             self.rail_version(ui, Rect::from_min_size(pos2(rect.left() + 12.0, card_top), vec2(rect.width() - 24.0, 52.0)));
         }
         if show_support {
+            self.rail_community(ui, Rect::from_min_size(pos2(rect.left() + 12.0, community_top), vec2(rect.width() - 24.0, 40.0)));
             self.rail_support(ui, Rect::from_min_size(pos2(rect.left() + 12.0, support_top), vec2(rect.width() - 24.0, 52.0)));
         }
     }

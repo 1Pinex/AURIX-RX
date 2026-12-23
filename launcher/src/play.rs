@@ -662,10 +662,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     set(&mut e, "LARP_CONTROLS_INI", controls_ini(layer).display().to_string());
     // AURIX: sensitivity and inversion go in controls.ini at PLAY ([`start`]), not as
     // variables, which would fix them in F10.
+    // AURIX 0.4.31: `auto` keeps the audio heap in RAM too (it was the layer's off), so a busy
+    // scene's paging never makes the sound wait.
     match s.get("audio_lock") {
-        "on" => set(&mut e, "LARP_AUDIO_LOCK", "1".into()),
         "off" => set(&mut e, "LARP_AUDIO_LOCK", "0".into()),
-        _ => {}
+        _ => set(&mut e, "LARP_AUDIO_LOCK", "1".into()),
     }
     let _ = stamp;
     // The pipelines (`play-rx5700xt.cmd`): the menu waits for the ones earlier runs drew, and

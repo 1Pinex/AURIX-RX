@@ -8,6 +8,7 @@
 //! PLAY, what is picked, and the marks of what is new. Updates come from the project's own GitHub
 //! releases (`update.rs`).
 
+mod chrome;
 mod library_pages;
 mod pages;
 mod shell;
@@ -273,6 +274,20 @@ fn dark_title_bar() {
 /// the accent policy `user32` keeps for the taskbar and the Start menu, taken by name). False
 /// when it could not be set: the launcher then draws its background opaque.
 fn glass_behind() -> bool {
+    // 3: ACCENT_ENABLE_BLURBEHIND (the acrylic one, 4, lags when the window is dragged).
+    accent(3, 0, 0)
+}
+
+/// AURIX 0.4.31: what is behind the window shown as it is, without blur, where the window is
+/// see-through (the opening card's corners): 2, ACCENT_ENABLE_TRANSPARENTGRADIENT, with the
+/// gradient (flag 2) wholly see-through.
+fn clear_behind() -> bool {
+    accent(2, 2, 0)
+}
+
+/// Sets the accent policy `state` (with `flags` and the gradient colour `gradient`, 0xAABBGGRR)
+/// on this thread's visible windows. False when it could not be set.
+fn accent(state: u32, flags: u32, gradient: u32) -> bool {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -305,6 +320,7 @@ fn glass_behind() -> bool {
     let set: Set = unsafe { std::mem::transmute(set) };
     struct Found {
         set: Set,
+        policy: (u32, u32, u32),
         done: bool,
     }
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows_sys::core::BOOL {
@@ -313,8 +329,8 @@ fn glass_behind() -> bool {
         // SAFETY: a window of this thread; the policy outlives the call.
         unsafe {
             if IsWindowVisible(hwnd) != 0 {
-                // 3: ACCENT_ENABLE_BLURBEHIND (the acrylic one, 4, lags when the window is dragged).
-                let mut policy = AccentPolicy { state: 3, flags: 0, gradient: 0, animation: 0 };
+                let (state, flags, gradient) = found.policy;
+                let mut policy = AccentPolicy { state, flags, gradient, animation: 0 };
                 // 19: WCA_ACCENT_POLICY.
                 let mut a = Attribute { kind: 19, data: (&raw mut policy).cast(), size: std::mem::size_of::<AccentPolicy>() };
                 if (found.set)(hwnd, &mut a) != 0 {
@@ -324,7 +340,7 @@ fn glass_behind() -> bool {
         }
         1
     }
-    let mut found = Found { set, done: false };
+    let mut found = Found { set, policy: (state, flags, gradient), done: false };
     // SAFETY: the windows of this thread, each given to `each` with `found`.
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), (&raw mut found) as LPARAM) };
     found.done
@@ -391,6 +407,14 @@ struct Dialog {
 }
 
 pub struct App {
+    /// AURIX 0.4.31: the opening card (see `chrome`): when it started, whether it is over, the
+    /// window's own size after it, and the mark it shows.
+    opened_at: Option<f64>,
+    splash_done: bool,
+    /// The window is cut to the card's shape.
+    rounded: bool,
+    full_size: [f32; 2],
+    mark: Option<egui::TextureHandle>,
     root: Root,
     lang: Lang,
     s: Settings,
@@ -548,6 +572,11 @@ impl App {
             hw: None,
             transparent: false,
             glass: false,
+            opened_at: None,
+            splash_done: false,
+            rounded: false,
+            full_size: [1080.0, 740.0],
+            mark: None,
             hw_rx: Some(rx),
             page,
             frames: 0,
@@ -772,7 +801,8 @@ impl App {
         self.frames += 1;
         if self.frames == 2 {
             dark_title_bar();
-            if self.transparent {
+            // AURIX 0.4.31: the blur once the opening card is gone (see `chrome::open_full`).
+            if self.transparent && (self.splash_done || self.shot.is_some()) {
                 self.glass = glass_behind();
             }
             update::tidy(&self.root);
@@ -1639,13 +1669,17 @@ impl App {
 impl eframe::App for App {
     /// The frame's colour where the page's rounded corner leaves the window bare.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.glass { [0.0; 4] } else { c::FRAME.to_normalized_gamma_f32() }
+        // AURIX 0.4.31: the opening card's corners show the desktop.
+        if self.glass || (self.transparent && !self.splash_done) { [0.0; 4] } else { c::FRAME.to_normalized_gamma_f32() }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.first_frames(&ctx);
         self.poll(&ctx);
+        if self.splash(&ctx) {
+            return;
+        }
         self.screenshot(&ctx);
         let enter = self.keys(&ctx);
         if self.page_at == f64::INFINITY {
@@ -1665,7 +1699,7 @@ impl eframe::App for App {
         let (frame, page_fill) = if self.glass { (c::GLASS_FRAME, c::GLASS_PAGE) } else { (c::FRAME, c::PAGE) };
         egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.footer(ui, &ctx));
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.rail(ui));
-        egui::Panel::top("gap").exact_size(8.0).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |_| {});
+        egui::Panel::top("gap").exact_size(chrome::BAR_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |_| {});
         let page = egui::Frame::new().fill(page_fill).corner_radius(CornerRadius { nw: 14, ne: 0, sw: 0, se: 0 });
         egui::CentralPanel::default().frame(page).show(ui, |ui| {
             // Each page keeps where it was scrolled to; the search has its own place.
@@ -1699,6 +1733,7 @@ impl eframe::App for App {
             self.play_as(&ctx, play::Mode::Usual);
         }
         self.show_toast(&ctx);
+        self.title_bar(&ctx);
         self.show_update(&ctx);
         if let Some(then) = self.show_dialog(&ctx) {
             self.run(then, &ctx);
@@ -1744,6 +1779,12 @@ impl App {
     /// The window was made see-through: its background drawn so once the blur is set.
     pub fn with_glass(mut self, transparent: bool) -> App {
         self.transparent = transparent;
+        self
+    }
+
+    /// AURIX 0.4.31: the window's size after the opening card.
+    pub fn with_full_size(mut self, size: [f32; 2]) -> App {
+        self.full_size = size;
         self
     }
 

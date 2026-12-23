@@ -1,0 +1,1209 @@
+diff --git a/crates/larp-shader/src/emit/bitcode.rs b/crates/larp-shader/src/emit/bitcode.rs
+index e976d1dff33a4d3326a9dc490ac2a82e0a79ab1f..b1668e3c69541b45162f5711687d59d43ad3af2e 100644
+--- a/crates/larp-shader/src/emit/bitcode.rs
++++ b/crates/larp-shader/src/emit/bitcode.rs
+@@ -239,7 +239,7 @@ struct Inst {
+     op: Op,
+ }
+ 
+-#[derive(Debug, Clone, Copy)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) enum Term {
+     Br(usize),
+     CondBr(V, usize, usize),
+diff --git a/crates/larp-shader/src/emit/bitcode/opt.rs b/crates/larp-shader/src/emit/bitcode/opt.rs
+index b1d59ec90c7613e2ffa34d3d29d6b942b40aa4d7..5498f64cde1837317d9873223fa86cd67271c774 100644
+--- a/crates/larp-shader/src/emit/bitcode/opt.rs
++++ b/crates/larp-shader/src/emit/bitcode/opt.rs
+@@ -453,6 +453,13 @@ pub(super) fn effect(f: &Func) -> Effect {
+ impl Module {
+     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
+     pub(crate) fn optimise(&mut self, passes: u32) {
++        self.optimise_for(passes, crate::emit::amd_branches());
++    }
++
++    /// [`Module::optimise`], with branches on a negation made branches on
++    /// the condition where `plain_branches` ([`Module::branch_on_plain_conditions`]).
++    fn optimise_for(&mut self, passes: u32, plain_branches: bool) {
++        let plain_branches = plain_branches && passes & FOLD != 0;
+         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+             // Values merged in one round can make two joins the same in
+             // the next (a loop's registers that only go round), and a
+@@ -462,11 +469,19 @@ impl Module {
+                 if passes & FOLD != 0 {
+                     changed |= self.prune();
+                 }
++                if plain_branches {
++                    changed |= self.branch_on_plain_conditions();
++                }
+                 if !changed {
+                     break;
+                 }
+             }
+         }
++        // The last round's merge can leave a negation a branch reads (its
++        // operand replaced by a negation found equal to it).
++        if plain_branches && self.branch_on_plain_conditions() {
++            self.prune();
++        }
+         if passes & DEAD != 0 {
+             self.drop_dead();
+         }
+@@ -1214,6 +1229,54 @@ impl Module {
+         true
+     }
+ 
++    /// What `v` (an i1) is the negation of, if it is one: `select c, false,
++    /// true` or `xor` with true on either side.
++    fn bool_not(&self, v: V) -> Option<V> {
++        let V::Inst(i) = v else { return None };
++        let is = |x: V, bit: u64| self.int_k(x) == Some((1, bit));
++        match self.insts[i as usize].op {
++            Op::Select(c, t, f) if is(t, 0) && is(f, 1) => Some(c),
++            Op::Bin(Bin::Xor, a, b) if is(b, 1) => Some(a),
++            Op::Bin(Bin::Xor, a, b) if is(a, 1) => Some(b),
++            _ => None,
++        }
++    }
++
++    /// A branch on a negation (nested ones too) branches on what it
++    /// negates, with its two destinations exchanged: AMD's Windows driver
++    /// compiler (`amdxc64`) can take the wrong side of a branch on a
++    /// negation. The edges stay the same, so do the joins' incoming blocks;
++    /// the negation stays for whatever else reads it. A branch with one
++    /// destination for both sides is left alone. Returns whether a branch
++    /// changed.
++    fn branch_on_plain_conditions(&mut self) -> bool {
++        let mut changed = false;
++        for b in 0..self.blocks.len() {
++            let Some(Term::CondBr(c0, t0, f0)) = self.blocks[b].term else {
++                continue;
++            };
++            if t0 == f0 {
++                continue;
++            }
++            let (mut c, mut t, mut f) = (c0, t0, f0);
++            // A block nothing reaches can hold a negation of itself, or a
++            // cycle of them: the walk is bounded.
++            for _ in 0..64 {
++                let Some(inner) = self.bool_not(c) else { break };
++                if inner == c {
++                    break;
++                }
++                c = inner;
++                std::mem::swap(&mut t, &mut f);
++            }
++            if (c, t, f) != (c0, t0, f0) {
++                self.blocks[b].term = Some(Term::CondBr(c, t, f));
++                changed = true;
++            }
++        }
++        changed
++    }
++
+     /// Whether instruction `i` must stay whatever reads it.
+     fn has_effect(&self, effects: &[Effect], i: u32) -> bool {
+         match &self.insts[i as usize].op {
+@@ -1870,4 +1933,204 @@ mod tests {
+             elapsed_big.as_secs_f64() * 1e3
+         );
+     }
++
++    /// A branch on a negation of a lane's test: `entry` computes the test
++    /// `c` (lane index != 0), `negate` makes the condition from it there, and
++    /// `entry` branches on it to `yes` or `no`, which store 1 or 2 and meet
++    /// at `join`, whose phi (10 from `yes`, 20 from `no`) is stored. Returns
++    /// the module, `c`, the condition and the blocks `[entry, yes, no, join]`.
++    fn negated_branch(negate: impl FnOnce(&mut Module, usize, V) -> V) -> (Module, V, V, [usize; 4]) {
++        let mut m = Module::default();
++        let (i32t, void) = (m.int(32), m.void());
++        let main = m.func_ty(void, vec![]);
++        m.function("main", main, None, true);
++        let lane = m.func_ty(i32t, vec![i32t]);
++        let lane = m.function("dx.op.waveGetLaneIndex", lane, Some(Attr::NoUnwind), false);
++        let sink = m.func_ty(void, vec![i32t]);
++        let sink = m.function("dx.op.sink", sink, Some(Attr::NoUnwind), false);
++        let blocks @ [entry, yes, no, join] = [(); 4].map(|_| m.new_block());
++        let (op_lane, zero) = (m.i32(111), m.i32(0));
++        let index = m.call(entry, lane, vec![op_lane]);
++        let c = m.cmp(entry, pred::NE, index, zero);
++        let cond = negate(&mut m, entry, c);
++        m.terminate(entry, Term::CondBr(cond, yes, no));
++        for (b, k) in [(yes, 1), (no, 2)] {
++            let k = m.i32(k);
++            m.call(b, sink, vec![k]);
++            m.terminate(b, Term::Br(join));
++        }
++        let (ten, twenty) = (m.i32(10), m.i32(20));
++        let p = m.phi(join, i32t);
++        m.set_phi(p, vec![(ten, yes), (twenty, no)]);
++        m.call(join, sink, vec![p]);
++        m.terminate(join, Term::Ret);
++        (m, c, cond, blocks)
++    }
++
++    fn inverted_select(m: &mut Module, b: usize, c: V) -> V {
++        let (no, yes) = (m.bool(false), m.bool(true));
++        m.select(b, c, no, yes)
++    }
++
++    fn xor_true_after(m: &mut Module, b: usize, c: V) -> V {
++        let yes = m.bool(true);
++        m.bin(b, Bin::Xor, c, yes)
++    }
++
++    fn xor_true_before(m: &mut Module, b: usize, c: V) -> V {
++        let yes = m.bool(true);
++        m.bin(b, Bin::Xor, yes, c)
++    }
++
++    #[test]
++    fn a_branch_on_a_negation_branches_on_the_condition_with_its_sides_exchanged() {
++        let forms: [fn(&mut Module, usize, V) -> V; 3] = [inverted_select, xor_true_after, xor_true_before];
++        for negate in forms {
++            let (mut m, c, cond, [entry, yes, no, join]) = negated_branch(negate);
++            assert!(m.branch_on_plain_conditions());
++            assert_eq!(m.term(entry), Some(Term::CondBr(c, no, yes)));
++            // Again: nothing left to do.
++            assert!(!m.branch_on_plain_conditions());
++
++            // Through the whole clean-up: the negation is gone, the join keeps its incoming
++            // blocks, and the module writes.
++            let (mut m, c, _, _) = negated_branch(negate);
++            m.optimise_for(ALL, true);
++            assert_eq!(m.term(entry), Some(Term::CondBr(c, no, yes)));
++            let V::Inst(n) = cond else { unreachable!() };
++            assert!(!m.blocks[entry].body.contains(&n), "the negation nothing else reads is dropped");
++            let Op::Phi(incoming) = &m.insts[m.blocks[join].phis[0] as usize].op else { unreachable!() };
++            assert_eq!(incoming.iter().map(|&(_, from)| from).collect::<Vec<_>>(), [yes, no]);
++            let _ = m.write();
++
++            // Off: the branch stays on the negation.
++            let (mut m, _, cond, _) = negated_branch(negate);
++            m.optimise_for(ALL, false);
++            assert_eq!(m.term(entry), Some(Term::CondBr(cond, yes, no)));
++        }
++    }
++
++    #[test]
++    fn nested_negations_exchange_the_sides_once_per_negation() {
++        // not(not c): the sides as they were, on c.
++        let (mut m, c, _, [entry, yes, no, _]) = negated_branch(|m, b, c| {
++            let x = xor_true_after(m, b, c);
++            inverted_select(m, b, x)
++        });
++        assert!(m.branch_on_plain_conditions());
++        assert_eq!(m.term(entry), Some(Term::CondBr(c, yes, no)));
++        // not(not(not c)): exchanged.
++        let (mut m, c, _, [entry, yes, no, _]) = negated_branch(|m, b, c| {
++            let x = inverted_select(m, b, c);
++            let y = xor_true_before(m, b, x);
++            inverted_select(m, b, y)
++        });
++        assert!(m.branch_on_plain_conditions());
++        assert_eq!(m.term(entry), Some(Term::CondBr(c, no, yes)));
++        // A xor with false, or a select of true and false, is no negation.
++        let not_negations: [fn(&mut Module, usize, V) -> V; 2] = [
++            |m, b, c| {
++                let k = m.bool(false);
++                m.bin(b, Bin::Xor, c, k)
++            },
++            |m, b, c| {
++                let (t, f) = (m.bool(true), m.bool(false));
++                m.select(b, c, t, f)
++            },
++        ];
++        for form in not_negations {
++            let (mut m, _, cond, [entry, yes, no, _]) = negated_branch(form);
++            assert!(!m.branch_on_plain_conditions());
++            assert_eq!(m.term(entry), Some(Term::CondBr(cond, yes, no)));
++        }
++    }
++
++    #[test]
++    fn a_branch_with_one_destination_for_both_sides_is_left_alone() {
++        let (mut m, _, cond, [entry, yes, ..]) = negated_branch(inverted_select);
++        m.terminate(entry, Term::CondBr(cond, yes, yes));
++        assert!(!m.branch_on_plain_conditions());
++        assert_eq!(m.term(entry), Some(Term::CondBr(cond, yes, yes)));
++    }
++
++    #[test]
++    fn other_reads_of_the_negation_keep_it() {
++        let (mut m, c, cond, [entry, yes, no, join]) = negated_branch(inverted_select);
++        // The negation also picks a value the join stores (where neither side is known).
++        let sink = m.funcs.iter().position(|f| f.name == "dx.op.sink").unwrap() as u32;
++        let (one, two) = (m.i32(1), m.i32(2));
++        let picked = m.select(join, cond, one, two);
++        m.call(join, V::Func(sink), vec![picked]);
++        m.optimise_for(ALL, true);
++        assert_eq!(m.term(entry), Some(Term::CondBr(c, no, yes)));
++        let V::Inst(n) = cond else { unreachable!() };
++        assert!(m.blocks[entry].body.contains(&n), "the negation stays for its other reader");
++        let _ = m.write();
++    }
++
++    #[test]
++    fn phis_in_both_destinations_keep_their_incoming_blocks() {
++        let (mut m, c, _, [entry, yes, no, _]) = negated_branch(inverted_select);
++        let i32t = m.int(32);
++        let (k1, k2) = (m.i32(5), m.i32(6));
++        let p_yes = m.phi(yes, i32t);
++        m.set_phi(p_yes, vec![(k1, entry)]);
++        let p_no = m.phi(no, i32t);
++        m.set_phi(p_no, vec![(k2, entry)]);
++        assert!(m.branch_on_plain_conditions());
++        assert_eq!(m.term(entry), Some(Term::CondBr(c, no, yes)));
++        let incoming = |m: &Module, p: V| {
++            let V::Inst(p) = p else { unreachable!() };
++            let Op::Phi(inc) = &m.insts[p as usize].op else { unreachable!() };
++            inc.clone()
++        };
++        assert_eq!(incoming(&m, p_yes), [(k1, entry)]);
++        assert_eq!(incoming(&m, p_no), [(k2, entry)]);
++        // The edges are the same set: each destination still has the entry as its one way in.
++        let tree = m.dominator_tree();
++        assert_eq!(tree.preds[yes], [entry]);
++        assert_eq!(tree.preds[no], [entry]);
++    }
++
++    #[test]
++    fn a_constant_condition_is_left_to_the_pruning() {
++        let (mut m, _, _, [entry, yes, no, _]) = negated_branch(|m, _, _| m.bool(true));
++        let k = m.bool(true);
++        assert!(!m.branch_on_plain_conditions());
++        assert_eq!(m.term(entry), Some(Term::CondBr(k, yes, no)));
++        // A negation of a constant: folded, then the branch goes one way.
++        let (mut m, _, _, [entry, _, no, _]) = negated_branch(|m, b, _| {
++            let k = m.bool(true);
++            inverted_select(m, b, k)
++        });
++        m.optimise_for(ALL, true);
++        assert_eq!(m.term(entry), Some(Term::Br(no)));
++        let _ = m.write();
++    }
++
++    #[test]
++    fn a_cyclic_negation_in_a_block_nothing_reaches_ends() {
++        let (mut m, _, _, [_, yes, no, _]) = negated_branch(inverted_select);
++        let lost = m.new_block();
++        // x = xor x, true: a negation of itself.
++        let yes_k = m.bool(true);
++        let x = m.bin(lost, Bin::Xor, yes_k, yes_k);
++        let V::Inst(xi) = x else { unreachable!() };
++        m.insts[xi as usize].op = Op::Bin(Bin::Xor, x, yes_k);
++        m.terminate(lost, Term::CondBr(x, yes, no));
++        // And a cycle of two: y = select z, false, true; z = xor y, true.
++        let lost2 = m.new_block();
++        let no_k = m.bool(false);
++        let y = m.select(lost2, yes_k, no_k, yes_k);
++        let z = m.bin(lost2, Bin::Xor, y, yes_k);
++        let V::Inst(yi) = y else { unreachable!() };
++        m.insts[yi as usize].op = Op::Select(z, no_k, yes_k);
++        m.terminate(lost2, Term::CondBr(y, yes, no));
++        // The reached branch changes; the walks in the lost blocks end.
++        assert!(m.branch_on_plain_conditions());
++        assert_eq!(m.term(lost), Some(Term::CondBr(x, yes, no)));
++        let _ = m.branch_on_plain_conditions();
++        m.optimise_for(ALL, true);
++        let _ = m.write();
++    }
+ }
+diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
+index a5c5823f823451d92b09979de0d74ccd22802d5b..82528d57c2f47a034b1519e0a27947a46660d9f7 100644
+--- a/crates/larp-shader/src/emit/by_hash.rs
++++ b/crates/larp-shader/src/emit/by_hash.rs
+@@ -58,11 +58,44 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
+ 
+ const S_NOP: u32 = 0xBF80_0000;
+ 
+-/// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
+-/// order: a program may have several, each a stretch of its own.
++// AURIX: the sun's shadow tiles, adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1,
++// GPL-3.0), sun tiles in 2f03a2df10503cef, as on by default elsewhere since late 2026: square
++// patches of lit ground drawn in shadow. s20 holds the OR reduction read at 0xbe8. Keep its low
++// nibble before the load at 0x1334 replaces s20. Nothing else uses s9 before the pack. s8 comes
++// from s21 & 15 or 2 via readfirstlane, so shifting and adding cannot carry between fields.
++// Neither SCC result is read before the next shift at 0x1390. s46 feeds v23..v26 for image_store
++// at 0x13e4. `LARP_SUN_TILE_PACK=0` leaves the title's code.
++const SUN_TILE_PACK: &[Code] = &[
++    Code {
++        len: 7424,
++        fnv: 0x7c6d_ae8c_1b0c_607b,
++        from: 0x1330,
++        to: 0x1334,
++        words: &[0x8709_8F14], // s_and_b32 s9, s20, 15
++        every_host: true,
++    },
++    Code {
++        len: 7424,
++        fnv: 0x7c6d_ae8c_1b0c_607b,
++        from: 0x1354,
++        to: 0x1358,
++        words: &[0x98AE_0809], // s_lshl4_add_u32 s46, s9, s8
++        every_host: true,
++    },
++];
++
++fn sun_tile_pack() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LARP_SUN_TILE_PACK").ok().as_deref().map(str::trim) != Some("0"))
++}
++
++/// The rules of [`CODE`] (and [`SUN_TILE_PACK`]) for a program's GFX10 code as stored, on this
++/// host, in the table's order: a program may have several, each a stretch of its own.
+ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+     let (len, fnv) = (code.len(), code_key(code));
++    let sun = SUN_TILE_PACK.iter().filter(|_| sun_tile_pack());
+     CODE.iter()
++        .chain(sun)
+         .filter(|r| r.every_host || super::host_uses_wave32())
+         .filter(move |r| r.len == len && r.fnv == fnv)
+ }
+@@ -72,17 +105,18 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+ const PHONE_LEN: usize = 7040;
+ const PHONE_FNV: u64 = 0x9d88_3fda_e7bb_eed0;
+ 
+-/// The phone screen's brightness (`LARP_PHONE_SCREEN`: 1, 2 or 4, default 2; `0` or `off`:
++/// The phone screen's brightness (`LARP_PHONE_SCREEN`: 1, 2 or 4, default 1; `0` or `off`:
+ /// the title's code). The program scales the screen's colour by the reciprocal of the
+ /// scene's brightness (dword 1 of its 16-byte buffer, slot 41). Outdoors the colour it
+ /// scales already carries about 1/exposure; indoors and in cutscenes it does not, and the
+-/// screen is black. With the factor, a screen colour of at most 2 is also
++/// screen is black. At 1 the screen keeps its own colours; at 2 or 4 bright, saturated app
++/// colours reach the tone curve's shoulder and lose saturation. With the factor, a screen colour of at most 2 is also
+ /// divided by the frame's exposure, the 1x1 texture the program already reads (t0+138, the
+ /// one the composite reads), and every screen colour is scaled by the factor.
+ pub fn phone_screen() -> Option<f32> {
+     static GAIN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+     *GAIN.get_or_init(|| {
+-        let v = std::env::var("LARP_PHONE_SCREEN").unwrap_or_else(|_| "2".to_owned());
++        let v = std::env::var("LARP_PHONE_SCREEN").unwrap_or_else(|_| "1".to_owned());
+         let v = v.trim();
+         if v.eq_ignore_ascii_case("off") {
+             return None;
+@@ -391,6 +425,19 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
+ /// the driver refuses: with the entries.
+ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
+ 
++/// Programs whose samples of the console's 2D array dimension read a cube array: the code works
++/// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
++/// (`lower`, `array_kind`). As a 2D array such a read gets nothing (far lamps missing at night):
++/// the host gives a program an empty view where the bound one has another shape. What each
++/// reads: with the entries. `AURIX_CUBE_ARRAYS=0`
++/// leaves them as 2D arrays.
++const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
++
++fn cube_arrays_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("AURIX_CUBE_ARRAYS").ok().as_deref().map(str::trim) != Some("0"))
++}
++
+ /// The lowering details switched on for one program. The default switches nothing on.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub(super) struct Lowering {
+@@ -410,6 +457,8 @@ pub(super) struct Lowering {
+     pub ordered_views: bool,
+     /// [`EXCHANGED_ADDS`].
+     pub exchanged_adds: bool,
++    /// [`CUBE_ARRAYS`]: the console offset of the sample that reads a cube array.
++    pub cube_array_sample: Option<usize>,
+     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
+     pub uint_buffer: Option<(u8, u32)>,
+ }
+@@ -429,6 +478,7 @@ fn lowering_of(h: u64) -> Lowering {
+         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
+         ordered_views: ORDERED_VIEWS.contains(&h),
+         exchanged_adds: EXCHANGED_ADDS.contains(&h),
++        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+         // The shadow and raster classifiers access packed tile flags through R32_UINT.
+         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
+             .then_some((4, 480)),
+@@ -447,6 +497,7 @@ thread_local! {
+             own_barriers: None,
+             ordered_views: false,
+             exchanged_adds: false,
++            cube_array_sample: None,
+             uint_buffer: None,
+         }) };
+ }
+@@ -580,7 +631,16 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+     let l = lowering_of(h);
+     if l != Lowering::default() {
+         let Lowering {
+-            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, uint_buffer,
++            alike,
++            halves,
++            batch,
++            counted,
++            chosen_samplers,
++            own_barriers,
++            ordered_views,
++            exchanged_adds,
++            cube_array_sample,
++            uint_buffer,
+         } = l;
+         f.u64(4);
+         for on in [alike, halves, batch, counted, chosen_samplers] {
+@@ -600,6 +660,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+             f.u64(u64::from(user_data));
+             f.u32(dword);
+         }
++        // Only when on, so that the digest of every program the list does not name stays as
++        // it was.
++        if let Some(offset) = cube_array_sample {
++            f.u64(13);
++            f.usize(offset);
++        }
+         any = true;
+     }
+     if idle_lds_reads_of(h) {
+@@ -666,6 +732,15 @@ impl Feed {
+ mod phone_tests {
+     use super::*;
+ 
++    #[test]
++    fn cube_array_programs_reach_the_lowering() {
++        assert_eq!(CUBE_ARRAYS.len(), 6);
++        for &(h, offset) in CUBE_ARRAYS {
++            assert_eq!(lowering_of(h).cube_array_sample, cube_arrays_on().then_some(offset));
++        }
++        assert_eq!(lowering_of(0).cube_array_sample, None);
++    }
++
+     /// The phone's words decode as the loads of dword 3 and the products with the factor,
+     /// each in the place and length of what it replaces.
+     #[test]
+diff --git a/crates/larp-shader/src/emit/by_hash/cube_arrays.rs b/crates/larp-shader/src/emit/by_hash/cube_arrays.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a8e8cf99e680546080e85c9f1d7032edb8216a7
+--- /dev/null
++++ b/crates/larp-shader/src/emit/by_hash/cube_arrays.rs
+@@ -0,0 +1,14 @@
++// The entries of by_hash::CUBE_ARRAYS. Only matching program keys include this data.
++// PandaChanMan#1221 (GPL-3.0). Container ID and byte offset of the far lamp
++// profile image_sample_lz. The third coordinate is face + 8 * profile.
++&[
++    // PSPointLight, PSCapsuleLight: on surfaces
++    (0x55e5_2a40_b5d7_9b20, 0x1600),
++    (0xa885_ba5d_98ce_46bf, 0x1720),
++    // PSPointLightAtmosphericVolumetric, PSCapsuleLightAtmosphericVolumetric: in mist
++    (0x5d43_8990_2b7a_1230, 0x1844),
++    (0x84d6_9062_8d0f_4d29, 0x195c),
++    // PSPointLightUnderwaterVolumetric, PSCapsuleLightUnderwaterVolumetric
++    (0x3418_d12b_aef0_2f3c, 0x08cc),
++    (0x9ef4_880c_6edb_2123, 0x0adc),
++]
+diff --git a/crates/larp-shader/src/emit/key.rs b/crates/larp-shader/src/emit/key.rs
+index 6446c0a837b170916d55f246c73f9d27ea0ded8a..b718d2588e232ca5f60e699e35cb61b698f98652 100644
+--- a/crates/larp-shader/src/emit/key.rs
++++ b/crates/larp-shader/src/emit/key.rs
+@@ -60,6 +60,8 @@ pub const REVISIONS: &[(&str, u32)] = &[
+     ("same_loads", 1),
+     // Joins shared with code outside a branch's region split (`LARP_STRUCTURED_EXITS`).
+     ("structured_exits", 1),
++    // Branches on a negation made branches on the condition, on AMD (`LARP_AMD_BRANCHES=1`).
++    ("amd_branches", 1),
+ ];
+ 
+ /// Whether this host takes the path of the revision named `name`; one not
+@@ -80,6 +82,7 @@ fn takes(name: &str) -> bool {
+         "trim_guards" => super::unseen_old::trim_guards(),
+         "same_loads" => super::unseen_old::same_loads(),
+         "structured_exits" => super::structured_exits(),
++        "amd_branches" => super::amd_branches(),
+         _ => true,
+     }
+ }
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index a84710bc4db1c7e2376514541b4b82818af464c3..d97e0d1ab9677503aebd0ec74f8d8ac8e9aa5e8c 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -2413,6 +2413,32 @@ fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64
+     }
+ }
+ 
++/// The DXIL shape of an image access `name` at console offset `offset` of the console's 2D
++/// array dimension: a 2D array (7), or a cube array (9) where the program in hand samples one
++/// (`by_hash::CUBE_ARRAYS`). The console has one dimension for both, and its code names a cube
++/// array's texel by the face coordinates and the face plus 8 times the slice.
++fn array_kind(name: &str, offset: usize) -> u8 {
++    if name == "image_sample_lz" && super::by_hash::current_lowering().cube_array_sample == Some(offset) {
++        9
++    } else {
++        7
++    }
++}
++
++#[cfg(test)]
++mod cube_array_tests {
++    use super::array_kind;
++    use crate::emit::by_hash::{Lowering, enter_lowering};
++
++    #[test]
++    fn cube_array_requires_the_exact_profile_sample() {
++        let _rule = enter_lowering(Lowering { cube_array_sample: Some(0x1600), ..Lowering::default() });
++        assert_eq!(array_kind("image_sample_lz", 0x1600), 9);
++        assert_eq!(array_kind("image_sample_lz", 0x1608), 7);
++        assert_eq!(array_kind("image_load", 0x1600), 7);
++    }
++}
++
+ #[cfg(test)]
+ mod heap_nonuniform_tests {
+     use super::parse_heap_nonuniform as parse;
+@@ -5626,6 +5652,109 @@ impl<'a> Lower<'a> {
+         self.s.m.select(c, nan, least, median)
+     }
+ 
++    /// Whether a rounding to a whole number ([`RCP_QUANTIZERS`]) reads the reciprocal `inst`
++    /// writes after at most [`RCP_QUANT_DEPTH`] float multiplies or adds ([`RCP_CARRIERS`]);
++    /// moves, selects and phis count none. Only there is a quotient one ULP off a whole step
++    /// off (the title's `ceil(w * rcp(w / 2))`); elsewhere it stays one ULP, which is not worth
++    /// [`Self::rcp_rounded`]'s cost in every shader.
++    fn rcp_quantized(&self, inst: &Inst) -> bool {
++        let p = self.x.p;
++        let r = &self.readers;
++        let mut best: HashMap<Value, u32> = HashMap::new();
++        let mut work: Vec<(Value, u32)> = inst
++            .writes
++            .iter()
++            .filter(|w| matches!(w.0, Reg::V(_)))
++            .map(|w| (w.1, 0))
++            .collect();
++        while let Some((val, depth)) = work.pop() {
++            if best.get(&val).is_some_and(|&d| d <= depth) {
++                continue;
++            }
++            best.insert(val, depth);
++            for &phi in r.phis.get(&val).into_iter().flatten() {
++                work.push((phi, depth));
++            }
++            for &(b, i) in r.insts.get(&val).into_iter().flatten() {
++                let u = &p.blocks[b].insts[i];
++                let operands = crate::ir::operand_reads(p, u);
++                let regs: Vec<Reg> = u
++                    .reads
++                    .iter()
++                    .filter(|rd| rd.1 == val && operands.contains(&rd.0))
++                    .map(|rd| rd.0)
++                    .collect();
++                if regs.is_empty() {
++                    continue;
++                }
++                // AURIX: a video program's reciprocal before a rounding up only (`video_rcp`).
++                if RCP_QUANTIZERS.contains(&u.name()) && (u.name() == "v_ceil_f32" || !super::video_here()) {
++                    return true;
++                }
++                let next = if is_type_neutral_passthrough(u, &regs) {
++                    depth
++                } else if RCP_CARRIERS.contains(&u.name()) && depth < RCP_QUANT_DEPTH {
++                    depth + 1
++                } else {
++                    continue;
++                };
++                for &(wr, w) in &u.writes {
++                    if matches!(wr, Reg::V(_) | Reg::S(_)) {
++                        work.push((w, next));
++                    }
++                }
++            }
++        }
++        false
++    }
++
++    /// `r`, the host's quotient `1 / a` (within a few ULP), moved to the reciprocal rounded
++    /// to nearest (ported from `larpcity/larp` #3251).
++    fn rcp_rounded(&mut self, a: V, r: V) -> V {
++        let c = self.cur;
++        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
++        let ab = self.as_int(a);
++        let r0 = self.as_int(r);
++        let (frac, hidden) = (k(self, 0x7F_FFFF), k(self, 0x80_0000));
++        let (zero, one, k23, k255) = (k(self, 0), k(self, 1), k(self, 23), k(self, 255));
++        let ma = self.s.m.bin(c, Bin::And, ab, frac);
++        let ma = self.s.m.bin(c, Bin::Or, ma, hidden);
++        let e = self.s.m.bin(c, Bin::LShr, ab, k23);
++        let e = self.s.m.bin(c, Bin::And, e, k255);
++        let e1 = self.s.m.bin(c, Bin::Sub, e, one);
++        let top = k(self, RCP_EXP_MAX - 1);
++        let normal = self.s.m.cmp(c, pred::IULE, e1, top);
++        let mr = self.s.m.bin(c, Bin::And, r0, frac);
++        let mr = self.s.m.bin(c, Bin::Or, mr, hidden);
++        let d = self.s.m.bin(c, Bin::Mul, ma, mr);
++        let (abs, exp) = (k(self, 0x7FFF_FFFF), k(self, 0x7F80_0000));
++        let inv = self.s.m.bin(c, Bin::And, r0, abs);
++        let inv = self.as_float(inv);
++        let scale = self.s.m.bin(c, Bin::And, ab, exp);
++        let scale = self.as_float(scale);
++        let inv = self.s.m.bin(c, Bin::Mul, inv, scale);
++        let ulp = self.s.m.f32(0x3400_0000);
++        let inv = self.s.m.bin(c, Bin::Mul, inv, ulp);
++        let df = self.s.m.cast(c, Cast::SiToFp, d, self.s.t.f32);
++        let off = self.s.m.bin(c, Bin::Mul, df, inv);
++        let off = self.unary(26, off);
++        let off = self.s.m.cast(c, Cast::FpToSi, off, self.s.t.i32);
++        let rb = self.s.m.bin(c, Bin::Sub, r0, off);
++        let mr = self.s.m.bin(c, Bin::And, rb, frac);
++        let mr = self.s.m.bin(c, Bin::Or, mr, hidden);
++        let d = self.s.m.bin(c, Bin::Mul, ma, mr);
++        let d2 = self.s.m.bin(c, Bin::Shl, d, one);
++        let nma = self.s.m.bin(c, Bin::Sub, zero, ma);
++        let high = self.s.m.cmp(c, pred::SGT, d2, ma);
++        let down = self.s.m.select(c, high, one, zero);
++        let rb = self.s.m.bin(c, Bin::Sub, rb, down);
++        let low = self.s.m.cmp(c, pred::SLT, d2, nma);
++        let up = self.s.m.select(c, low, one, zero);
++        let rb = self.s.m.bin(c, Bin::Add, rb, up);
++        let rb = self.s.m.select(c, normal, rb, r0);
++        self.as_float(rb)
++    }
++
+     /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
+     /// would round to it (a tiny negative `a`), the result is `below_one`,
+     /// the largest value under 1.0 in the operation's width. Hosts differ
+@@ -5701,9 +5830,28 @@ impl<'a> Lower<'a> {
+         if self.same_fsrc(inst, 0, 1) {
+             return self.s.m.bin(c, Bin::Mul, a, a);
+         }
+-        if super::legacy_mul_plain() {
++        if super::legacy_mul_plain() && !super::nan_zero_here() {
++            // The plain product, as up to 0.4.19.
+             return self.s.m.bin(c, Bin::Mul, a, b);
+         }
++        if super::legacy_mul_plain() {
++            for (x, k) in [(a, b), (b, a)] {
++                match self.s.m.f32_value(k) {
++                    Some(f) if f == 0.0 => return self.s.m.f32(0),
++                    // AURIX: a finite constant factor gives no NaN that the other did not bring.
++                    Some(f) if f.is_finite() && super::nan_zero_here() => return self.s.m.bin(c, Bin::Mul, x, k),
++                    _ => {}
++                }
++            }
++            let m = self.s.m.bin(c, Bin::Mul, a, b);
++            if !super::nan_zero_here() {
++                return m;
++            }
++            // AURIX: a NaN product (0 * inf, or a NaN factor) is 0, as the console's 0 * inf.
++            let nan = self.s.m.cmp(c, pred::UNO, m, m);
++            let zero = self.s.m.f32(0);
++            return self.s.m.select(c, nan, zero, m);
++        }
+         for (x, k) in [(a, b), (b, a)] {
+             match self.s.m.f32_value(k) {
+                 Some(f) if f == 0.0 => return self.s.m.f32(0),
+@@ -9235,7 +9383,7 @@ impl<'a> Lower<'a> {
+                         1 => 2,
+                         2 => 4,
+                         4 => 6,
+-                        5 => 7,
++                        5 => array_kind(un, ui.machine.offset).into(),
+                         _ => return Err("an image dimension (cube or MSAA)"),
+                     };
+                     ((kind | u, 0x409), Some(kind))
+@@ -11514,9 +11662,17 @@ impl<'a> Lower<'a> {
+             }
+             "v_rcp_f32" | "v_rcp_iflag_f32" => {
+                 // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
++                // AURIX: a host quotient a few ULP off is moved to the rounded reciprocal where a
++                // whole-number rounding reads it soon after (the 4x4 squares in water, puddle and
++                // glass reflections).
+                 let a = f(self, 0)?;
+                 let one = self.s.m.f32(1.0f32.to_bits());
+                 let r = self.s.m.bin(c, Bin::SDiv, one, a);
++                let r = if inst.name() == "v_rcp_f32" && self.rcp_quantized(inst) {
++                    self.rcp_rounded(a, r)
++                } else {
++                    r
++                };
+                 float(self, r)
+             }
+             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
+@@ -13799,7 +13955,7 @@ impl<'a> Lower<'a> {
+                 (5, 3)
+             }
+             4 => (6, 2),
+-            5 => (7, 3),
++            5 => (array_kind(name, inst.machine.offset).into(), 3),
+             _ => return Err("an image dimension (cube loads or MSAA)"),
+         };
+         // Address VGPRs in order.
+@@ -13838,6 +13994,8 @@ impl<'a> Lower<'a> {
+                 .used_kind(src)
+                 .is_some_and(|u| u.kind == ResourceType::Uav);
+         let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
++        // Sampled by a direction: a cube, or a cube array (`array_kind`).
++        let cube = kind == 5 || kind == 9;
+         if let Some(op) = name.strip_prefix("image_atomic_") {
+             // GLC returns the old value. DXIL implements subtraction by adding
+             // the two's complement of the operand at the same width.
+@@ -14092,7 +14250,7 @@ impl<'a> Lower<'a> {
+             // gradients (x then y) come before the coordinates.
+             let spatial = coords - usize::from(kind == 6 || kind == 7);
+             // A cube's gradients are the two of its face coordinates.
+-            let grads = if kind == 5 { 2 } else { spatial };
++            let grads = if cube { 2 } else { spatial };
+             let deriv_regs = if op == 63 {
+                 if *a16 {
+                     grads.div_ceil(2)
+@@ -14112,7 +14270,7 @@ impl<'a> Lower<'a> {
+                     l.as_float(x)
+                 }
+             };
+-            if kind == 5 && (*unorm || op == 81) {
++            if cube && (*unorm || op == 81) {
+                 return Err("a cube sample with texel coordinates or a level query");
+             }
+             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
+@@ -14133,9 +14291,12 @@ impl<'a> Lower<'a> {
+                     }
+                     *slot = to_float(l, x);
+                 }
+-                if kind == 5 {
+-                    let dir = l.cube_direction(cs[0], cs[1], cs[2]);
++                if cube {
++                    let (dir, slice) = l.cube_direction(cs[0], cs[1], cs[2], kind == 9);
+                     cs[..3].copy_from_slice(&dir);
++                    if let Some(slice) = slice {
++                        cs[3] = slice;
++                    }
+                 }
+                 if *unorm {
+                     // Texel coordinates: divided by the size of level 0.
+@@ -14189,7 +14350,7 @@ impl<'a> Lower<'a> {
+                 }
+                 return Ok(());
+             }
+-            let offsets = if kind == 5 {
++            let offsets = if cube {
+                 0
+             } else {
+                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
+@@ -14277,7 +14438,7 @@ impl<'a> Lower<'a> {
+                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
+                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
+                     let mut g = vec![fu; 6];
+-                    for k in 0..if kind == 5 { 3 } else { spatial } {
++                    for k in 0..if cube { 3 } else { spatial } {
+                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
+                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
+                         if let Some(s) = scale {
+@@ -14316,7 +14477,7 @@ impl<'a> Lower<'a> {
+                         Some(("sampleLevel.f32", 62))
+                     }
+                 }
+-                63 if kind == 5 => {
++                63 if cube => {
+                     // A cube with explicit gradients: the host wants them
+                     // as changes of the direction, the console gives the
+                     // changes of the face coordinates (the face is one
+@@ -14663,9 +14824,9 @@ impl<'a> Lower<'a> {
+     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
+     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
+     /// host's cube sampling turns back into the same texel.
+-    // shortcut: the view is taken as a cube, not a cube array (whose face
+-    // operand adds 8 × the slice).
+-    fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
++    /// With `array` the view is a cube array, whose third coordinate is the face plus 8 times
++    /// the slice: the slice too, as the host's sampler takes it.
++    fn cube_direction(&mut self, s: V, t: V, face: V, array: bool) -> ([V; 3], Option<V>) {
+         let c = self.cur;
+         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
+         let (two, three) = (k(self, 2.0), k(self, 3.0));
+@@ -14679,14 +14840,21 @@ impl<'a> Lower<'a> {
+             self.s.m.bin(c, Bin::Sub, z, v),
+         );
+         let (one, mone) = (k(self, 1.0), k(self, -1.0));
+-        let f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
++        let mut f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
++        let mut slice = None;
++        if array {
++            let (three, seven) = (self.s.m.i32(3), self.s.m.i32(7));
++            let n = self.s.m.bin(c, Bin::LShr, f, three);
++            slice = Some(self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32));
++            f = self.s.m.bin(c, Bin::And, f, seven);
++        }
+         // Per face +x, -x, +y, -y, +z, -z.
+         let table = [
+             [one, mone, u, u, u, nu],
+             [nv, nv, one, mone, nv, nv],
+             [nu, u, v, nv, one, mone],
+         ];
+-        table.map(|row| {
++        let dir = table.map(|row| {
+             let mut r = row[0];
+             for (n, &x) in row.iter().enumerate().skip(1) {
+                 let kn = self.s.m.i32(n as u32);
+@@ -14694,7 +14862,8 @@ impl<'a> Lower<'a> {
+                 r = self.s.m.select(c, is, x, r);
+             }
+             r
+-        })
++        });
++        (dir, slice)
+     }
+ 
+     /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
+@@ -16185,6 +16354,110 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+     }
+ }
+ 
++/// The largest exponent field [`Lower::rcp_rounded`] corrects (`larpcity/larp` #3251).
++const RCP_EXP_MAX: u32 = 251;
++
++/// Roundings to a whole number: a reciprocal they read soon after is corrected
++/// ([`Lower::rcp_quantized`]). AURIX: the rounding up only, where the title's squares come
++/// from (`ceil(w * rcp(w / 2))`); every other rounding and conversion is left with the card's
++/// own reciprocal, as the console computes it: the steps of picture and video code (a TV's
++/// programme came out broken, still so with the floors and fractions corrected) are written
++/// around the reciprocal the card gives. With floor, trunc and round corrected again and the
++/// fraction not (0.4.22), shadows took texture errors and cars white edges, and daylight in a
++/// room still blew out at the windows. The fraction is corrected too: with it (up to 0.4.17)
++/// the light indoors held, and without it (0.4.8, 0.4.18 to 0.4.22) the windows blew out.
++const RCP_QUANTIZERS: &[&str] = &["v_ceil_f32", "v_fract_f32"];
++
++/// The most [`RCP_CARRIERS`] a reciprocal may pass through to a rounding and be corrected.
++const RCP_QUANT_DEPTH: u32 = 1;
++
++/// Float operations a reciprocal's error carries through on its way to a rounding.
++const RCP_CARRIERS: &[&str] = &[
++    "v_mul_f32",
++    "v_mul_legacy_f32",
++    "v_mac_f32",
++    "v_mac_legacy_f32",
++    "v_fmac_f32",
++    "v_fmac_legacy_f32",
++    "v_mad_f32",
++    "v_madak_f32",
++    "v_madmk_f32",
++    "v_mad_legacy_f32",
++    "v_fma_f32",
++    "v_fmaak_f32",
++    "v_fmamk_f32",
++    "v_fma_legacy_f32",
++    "v_add_f32",
++    "v_sub_f32",
++    "v_subrev_f32",
++    "v_min_f32",
++    "v_max_f32",
++];
++
++#[cfg(test)]
++fn rcp_rounded_bits(a: u32, r: u32) -> u32 {
++    let e = a >> 23 & 0xFF;
++    if !(1..=RCP_EXP_MAX).contains(&e) {
++        return r;
++    }
++    let ma = a & 0x7F_FFFF | 0x80_0000;
++    let d = ma.wrapping_mul(r & 0x7F_FFFF | 0x80_0000) as i32;
++    let inv = f32::from_bits(r & 0x7FFF_FFFF)
++        * f32::from_bits(a & 0x7F80_0000)
++        * f32::from_bits(0x3400_0000);
++    let off = (d as f32 * inv).round_ties_even() as i32;
++    let rb = r.wrapping_sub(off as u32);
++    let d2 = (ma.wrapping_mul(rb & 0x7F_FFFF | 0x80_0000) << 1) as i32;
++    let t = ma as i32;
++    rb.wrapping_sub(u32::from(d2 > t)).wrapping_add(u32::from(d2 < -t))
++}
++
++#[cfg(test)]
++mod rcp_tests {
++    use super::rcp_rounded_bits;
++
++    fn rounded(a: f32) -> u32 {
++        ((1.0 / f64::from(a)) as f32).to_bits()
++    }
++
++    #[test]
++    fn a_quotient_a_few_ulps_off_is_moved_to_the_rounded_reciprocal() {
++        let mut values = vec![984.0f32, 992.0, 1000.0, 1.0, 2.0, 0.5, 3.0, 0.1, -7.3];
++        values.extend([1.0f32.next_up(), 2.0f32.next_down(), 2.0f32.next_up()]);
++        values.extend([f32::MIN_POSITIVE, f32::MIN_POSITIVE * 1.5, 2.0f32.powi(124) * 1.7]);
++        let mut x = 0x1234_5678u32;
++        for _ in 0..20_000 {
++            x ^= x << 13;
++            x ^= x >> 17;
++            x ^= x << 5;
++            let e = 1 + x % 251;
++            values.push(f32::from_bits(x & 0x807F_FFFF | e << 23));
++        }
++        for a in values {
++            let want = rounded(a);
++            let exact = 1.0 / f64::from(a);
++            let ulp = f64::from_bits(exact.abs().to_bits() >> 52 << 52) / f64::from(1 << 23);
++            for off in -6i32..=6 {
++                let r = want.wrapping_add_signed(off);
++                let err = (f64::from(f32::from_bits(r)) - exact).abs();
++                if r & 0x7F80_0000 != 0 && err <= 2.5 * ulp {
++                    assert_eq!(rcp_rounded_bits(a.to_bits(), r), want, "1/{a:e}, {off} off");
++                }
++            }
++        }
++        assert_eq!(rcp_rounded_bits(984.0f32.to_bits(), 0x3A85_3409), 0x3A85_3408);
++        assert_eq!(rcp_rounded_bits(2.0f32.to_bits(), 0x3EFF_FFFB), 0x3F00_0000);
++    }
++
++    #[test]
++    fn zero_denormals_infinities_and_nans_keep_the_quotient() {
++        for a in [0.0f32, -0.0, 1e-40, f32::INFINITY, f32::NAN, 2.0f32.powi(125), f32::MAX] {
++            let r = (1.0f32 / a).to_bits();
++            assert_eq!(rcp_rounded_bits(a.to_bits(), r), r);
++        }
++    }
++}
++
+ /// Whether `u` copies, selects, or applies type-neutral bitwise/lane-shuffle
+ /// ops to `regs` without implying either float or integer interpretation on its
+ /// own.
+diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
+index 11aadc4b341248192050d303bf67478fc0003a56..882c23951503420f27f6eb812d2c4b8e4d849e76 100644
+--- a/crates/larp-shader/src/emit/mod.rs
++++ b/crates/larp-shader/src/emit/mod.rs
+@@ -39,7 +39,8 @@
+ //!   position in [`HostShader::samplers`] (the console sampler words) and
+ //!   [`HostShader::static_samplers`] (the same decoded into a D3D12 static
+ //!   sampler description). Comparison sampling: an
+-//!   immediate sampler it uses has a comparison filter there (bit 0x80);
++//!   immediate sampler it uses has a comparison filter there (reduction
++//!   type comparison, 0x80, in place of the sampler's own reduction);
+ //!   a heap sampler it uses must be a comparison sampler on the host.
+ //! * **Root CBVs and root SRVs** (raw buffers) as root descriptors
+ //!   `b<i>` / `t<i>` in [`ROOT_CBV_SPACE`], `i` the title's root parameter
+@@ -261,6 +262,16 @@ pub fn load_x4() -> bool {
+     *ON.get_or_init(|| !std::env::var("LARP_LOAD_X4").is_ok_and(|v| v.trim() == "0"))
+ }
+ 
++/// Branches on a negated condition (`select c, false, true` or `xor c, true`) branch on the
++/// condition itself with their two destinations exchanged (`bitcode::opt`), on an AMD host:
++/// AMD's Windows driver compiler (`amdxc64`) can take the wrong side of a branch on a negation.
++/// AURIX: on unless `LARP_AMD_BRANCHES=0`; the host's vendor is read at each call (`set_host_amd`).
++/// The shader cache keys on it.
++pub fn amd_branches() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    lower::host_is_amd() && *ON.get_or_init(|| !std::env::var("LARP_AMD_BRANCHES").is_ok_and(|v| v.trim() == "0"))
++}
++
+ /// Every `v_mul_legacy_f32` as a plain multiply: faster, but `0 * inf` gives NaN where the
+ /// console gives 0. On by default; `LARP_LEGACY_MUL_PLAIN=0` keeps the console's product.
+ /// The shader cache keys on it.
+@@ -269,6 +280,110 @@ pub fn legacy_mul_plain() -> bool {
+     *ON.get_or_init(|| std::env::var("LARP_LEGACY_MUL_PLAIN").map_or(true, |v| v.trim() != "0"))
+ }
+ 
++/// AURIX: the plain product of [`legacy_mul_plain`] taken to 0 where it is NaN, the console's 0
++/// for `0 * inf` (and 0 for a NaN factor, where the console keeps the NaN): one compare and one
++/// select a product, against the console's two compares, an or and a select. A NaN left in a
++/// product reaches the picture as a black pixel that comes and goes (white hair blinking black).
++/// Off unless `LARP_LEGACY_MUL_NAN=1` (with the plain product): on by default in 0.4.20 and 0.4.21,
++/// the light indoors in daylight came back blown out (the title's own lighting and exposure
++/// programs, translated with it, take a NaN product otherwise than a 0). The shader cache keys on it.
++pub fn legacy_mul_nan_zero() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| legacy_mul_plain() && std::env::var("LARP_LEGACY_MUL_NAN").is_ok_and(|v| v.trim() == "1"))
++}
++
++/// AURIX: [`legacy_mul_nan_zero`]'s 0 for a NaN product, in the hair's own programs only
++/// (title names with `hair`, none of the shadows': [`named_hair`]; `AURIX_HAIR_NAN=0` leaves
++/// them the plain product): there a NaN reached the picture as a black pixel that came and
++/// went on white hair, while the lighting and exposure programs that took the 0 otherwise
++/// (0.4.20, 0.4.21) keep the plain product. One compare and one select a product, in those
++/// programs only. The shader cache keys on it.
++pub fn hair_nan_zero() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| legacy_mul_plain() && std::env::var("AURIX_HAIR_NAN").map_or(true, |v| v.trim() != "0"))
++}
++
++/// AURIX: the video programs (title names with `bink` or `yuv`: the TV's video planes made into
++/// colour, `PS_Bink*`, `ps_yuv2rgb`, the footage passes' `TexSetYUVA`) correct a reciprocal
++/// before a rounding up only, as every program did in 0.4.18 to 0.4.21 (`lower`
++/// `RCP_QUANTIZERS`): with the fraction corrected too (0.4.17 and earlier, 0.4.23 on) a TV's
++/// programme came out broken into blocks, and without it (0.4.18) it was clean. The other
++/// programs keep the fraction's correction, which holds the daylight indoors
++/// (`AURIX_VIDEO_RCP=0` gives it to these too). The shader cache keys on it.
++pub fn video_rcp() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("AURIX_VIDEO_RCP").map_or(true, |v| v.trim() != "0"))
++}
++
++thread_local! {
++    /// Whether the program being translated on this thread is one of [`hair_nan_zero`]'s.
++    static HAIR_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// Whether it is one of [`video_rcp`]'s.
++    static VIDEO_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Programs translated with [`video_rcp`] since the start.
++static VIDEO_PROGRAMS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// How many programs were translated with [`video_rcp`] since the start.
++pub fn video_programs() -> u32 {
++    VIDEO_PROGRAMS.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// Whether the program being translated on this thread is one of [`video_rcp`]'s.
++pub(crate) fn video_here() -> bool {
++    video_rcp() && VIDEO_HERE.get()
++}
++
++/// Programs translated with [`hair_nan_zero`] since the start.
++static HAIR_PROGRAMS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// How many programs were translated with [`hair_nan_zero`] since the start.
++pub fn hair_programs() -> u32 {
++    HAIR_PROGRAMS.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// Whether a NaN product is taken to 0 in the program being translated on this thread.
++pub(crate) fn nan_zero_here() -> bool {
++    legacy_mul_nan_zero() || (hair_nan_zero() && HAIR_HERE.get())
++}
++
++/// The title's name of the program in `raw` (`PS_<name>_<hash>_Wrapped`), if its container
++/// holds one.
++fn title_name(raw: &[u8]) -> Option<&[u8]> {
++    const END: &[u8] = b"_Wrapped";
++    let end = raw.windows(END.len()).position(|w| w == END)?;
++    let start = raw[..end].iter().rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_')).map_or(0, |i| i + 1);
++    Some(&raw[start..end])
++}
++
++/// Whether `name` holds `part`, case aside.
++fn name_has(name: &[u8], part: &[u8]) -> bool {
++    name.windows(part.len()).any(|w| w.eq_ignore_ascii_case(part))
++}
++
++/// A hair program of the title's: `hair` in its name, and neither a shadow's
++/// (`PS_ShadowRender_CSM_ST_SOFT12_HAIR`, `CS_GenerateShadowMasks_HairOnly`) nor the shadow
++/// masks of everything else (`..._NoHair`).
++fn named_hair(name: &[u8]) -> bool {
++    name_has(name, b"hair") && !name_has(name, b"shadow") && !name_has(name, b"nohair")
++}
++
++/// A video program of the title's ([`video_rcp`]).
++fn named_video(name: &[u8]) -> bool {
++    name_has(name, b"bink") || name_has(name, b"yuv")
++}
++
++/// Restores [`HAIR_HERE`] and [`VIDEO_HERE`] when dropped.
++struct NamedBack(bool, bool);
++
++impl Drop for NamedBack {
++    fn drop(&mut self) {
++        HAIR_HERE.set(self.0);
++        VIDEO_HERE.set(self.1);
++    }
++}
++
+ /// Joins a branch's region shares with code outside it split, so the driver's compiler gets
+ /// structured regions (`bitcode::joins`). `LARP_STRUCTURED_EXITS`: unset the programs of
+ /// [`STRUCTURED_EXITS_DEFAULT`]; `0` off; `1` every program; a list of program hashes (16 hex
+@@ -850,6 +965,16 @@ pub fn lane_reads(container: &[u8]) -> [usize; 3] {
+ 
+ /// [`translate_built`] of one structurisation.
+ fn translate_structured(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
++    let name = title_name(c.raw);
++    let hair = hair_nan_zero() && name.is_some_and(named_hair);
++    let video = video_rcp() && name.is_some_and(named_video);
++    if hair {
++        HAIR_PROGRAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    }
++    if video {
++        VIDEO_PROGRAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    }
++    let _back = NamedBack(HAIR_HERE.replace(hair), VIDEO_HERE.replace(video));
+     // Structurisation first: tracing per-lane descriptors needs it (its
+     // failure is reported after the earlier stages').
+     let st = structure::structure(p);
+@@ -1388,13 +1513,7 @@ fn emit_program(
+             .samplers
+             .iter()
+             .enumerate()
+-            .map(|(n, &w)| {
+-                let mut s = StaticSampler::from_words(w);
+-                if l.cmp_samplers >> n & 1 != 0 {
+-                    s.filter |= 0x80;
+-                }
+-                s
+-            })
++            .map(|(n, &w)| StaticSampler::from_words_for(w, l.cmp_samplers >> n & 1 != 0))
+             .collect(),
+         samplers: l.samplers,
+         root_cbvs: l.root_cbvs,
+@@ -1636,3 +1755,23 @@ mod no_live_quads_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod aurix_named_tests {
++    use super::{named_hair, named_video, title_name};
++
++    #[test]
++    fn the_hair_and_video_rules_take_their_programs_by_name() {
++        assert!(named_hair(b"TL_PS_PBR_MATERIAL_HAIR_WETNESS"));
++        assert!(named_hair(b"PS_HairStrandGBuffer"));
++        assert!(!named_hair(b"PS_ShadowRender_CSM_ST_SOFT12_HAIR"));
++        assert!(!named_hair(b"CS_GenerateShadowMasks_HairOnly"));
++        assert!(!named_hair(b"CS_GenerateShadowMasks_Checkerboard_NoHair"));
++        assert!(named_video(b"PS_BinkHDRNoAlpha"));
++        assert!(named_video(b"ps_yuv2rgb"));
++        assert!(named_video(b"PS_PostFXFootage_Normal_TexSetYUVA"));
++        assert!(!named_video(b"PS_PostFXFootage_Normal_TexSingleRGBA"));
++        assert_eq!(title_name(b"\x00\x01PS_Bink_e55e3f2a_Wrapped\x00"), Some(&b"PS_Bink_e55e3f2a"[..]));
++        assert_eq!(title_name(b"no name here"), None);
++    }
++}
+diff --git a/crates/larp-shader/src/emit/sampler.rs b/crates/larp-shader/src/emit/sampler.rs
+index 4fb2b5428935a353a526f7e32cfae6fe77e0ac42..f1196008bc426f281c106dc4318f34f2c71af8e9 100644
+--- a/crates/larp-shader/src/emit/sampler.rs
++++ b/crates/larp-shader/src/emit/sampler.rs
+@@ -71,4 +71,49 @@ impl StaticSampler {
+             max_lod,
+         }
+     }
++
++    /// Decodes the four sampler words for a sampling instruction that
++    /// compares or not. The reduction type is `D3D12_FILTER`'s bits 7-8 (0
++    /// standard, 1 comparison, 2 minimum, 3 maximum): a comparison replaces
++    /// it, as setting 0x80 alone would turn a minimum (0x100) into a
++    /// maximum (0x180).
++    pub fn from_words_for(w: [u32; 4], compares: bool) -> Self {
++        let mut s = Self::from_words(w);
++        if compares {
++            s.filter = s.filter & !0x180 | 0x80;
++        }
++        s
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Word 2's magnification, minification and mip filters.
++    fn filters(mag: u32, min: u32, mip: u32) -> u32 {
++        mag << 20 | min << 22 | mip << 26
++    }
++
++    #[test]
++    fn a_comparison_replaces_the_reduction() {
++        // D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT (0x14), _MIN_MAG_MIP_LINEAR
++        // (0x15), D3D12_FILTER_ANISOTROPIC (0x55).
++        let kinds = [(filters(1, 1, 1), 0x14), (filters(1, 1, 2), 0x15), (filters(2, 2, 2), 0x55)];
++        // Word 0's reduction (bits 29-30): 0 filtering, 1 minimum, 2
++        // maximum; D3D12: standard 0, minimum 0x100, maximum 0x180.
++        for (reduction, plain) in [(0u32, 0x000), (1, 0x100), (2, 0x180)] {
++            for (w2, low) in kinds {
++                let words = [reduction << 29, 0, w2, 0];
++                assert_eq!(StaticSampler::from_words(words).filter, low | plain);
++                assert_eq!(StaticSampler::from_words_for(words, false).filter, low | plain);
++                // Comparison: D3D12_FILTER_COMPARISON_* (0x80 | low), whatever
++                // the reduction was.
++                assert_eq!(StaticSampler::from_words_for(words, true).filter, low | 0x80, "reduction {reduction}");
++            }
++        }
++        // The point filter compares as D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT.
++        assert_eq!(StaticSampler::from_words_for([1 << 29, 0, 0, 0], true).filter, 0x80);
++        assert_eq!(StaticSampler::from_words_for([1 << 29, 0, 0, 0], false).filter, 0x100);
++    }
+ }

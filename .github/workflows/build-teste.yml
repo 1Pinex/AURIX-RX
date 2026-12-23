@@ -1,5 +1,5 @@
 # Monta uma versão de teste do AURIX (launcher + aurix.exe + shaders) a partir do código-base
-# (main de 15/12/2026, com o rdna1-speed) com os patches deste repositório. O resultado sai como
+# (o motor da 0.4.30, e9e35c8) com os patches deste repositório. O resultado sai como
 # artefato da execução (Actions > a execução > Artifacts), não como release.
 name: Build de teste
 
@@ -51,8 +51,8 @@ jobs:
         run: |
           cargo test --locked -p larp-formats --lib bcpack
           cargo test --locked -p larp-game --lib prompts
-          cargo test --locked -p larp-hle --lib -- the_last_device_used inflate_cache the_workers_past_the_steady the_store_queue_is_smaller screen_effects a_choice_of_every_option
-          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic refusal_streak smaller_texture_heaps aurix_tests the_kept_cap blocks_given_back_are_kept fg_pacing fg_mvfg aurix_shaders_compile prepare_only_takes_a_yes the_launchers_line motion_scale_is_in_depth_grid_pixels
+          cargo test --locked -p larp-hle --lib -- the_last_device_used inflate_cache the_workers_past_the_steady the_store_queue_is_smaller screen_effects a_choice_of_every_option decoders_run_above_normal
+          cargo test --locked -p larp-gpu --lib -- staging copy_stream range_filter elastic refusal_streak smaller_texture_heaps aurix_tests the_kept_cap blocks_given_back_are_kept fg_pacing fg_mvfg aurix_shaders_compile prepare_only_takes_a_yes the_launchers_line motion_scale_is_in_depth_grid_pixels the_passes_entries_compile it_is_never_asked_for
           cargo test --locked -p larp-hle --lib -- every_start_option the_export_never_has what_is_exported_is_imported a_file_that_is_not_an_export paths_are_made_absolute a_long_path_keeps the_classic_panel_shows
           cargo test --locked -p larp-core --lib -- aurix_name_tests
 
@@ -107,4 +107,12 @@ jobs:
         with:
           name: AURIX-teste
           path: teste
+          retention-days: 14
+
+      # Os símbolos do aurix.exe, para ler o ponto de um fechamento no log (não vão no pacote).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AURIX-teste-simbolos
+          path: base/target/release/larp.pdb
+          if-no-files-found: ignore
           retention-days: 14

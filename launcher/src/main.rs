@@ -64,13 +64,17 @@ fn main() -> eframe::Result<()> {
     let no_glass = args.iter().any(|a| a == "--no-glass");
     let transparent = shot.is_none() && !no_glass && settings::Settings::load(&root.ini()).get("glass") != "off";
     let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)?.split_once('x')).and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse().ok()?])).unwrap_or([1080.0, 740.0]);
+    // AURIX 0.4.31: the window opens as a small card (see `ui::chrome`), then takes `size`.
+    let first = if shot.is_none() { [300.0, 260.0] } else { size };
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_transparent(transparent)
-        .with_inner_size(size)
-        .with_min_inner_size([820.0, 520.0])
+        .with_inner_size(first)
         .with_title(TITLE)
+        // AURIX 0.4.31: the window's own title bar (see `ui::chrome`).
+        .with_decorations(false)
         .with_icon(std::sync::Arc::new(ui::window_icon()));
     if shot.is_some() {
+        viewport = viewport.with_min_inner_size([820.0, 520.0]);
         viewport = viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
     }
     let options = eframe::NativeOptions { viewport, centered: shot.is_none(), ..Default::default() };
@@ -80,7 +84,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             ui::fonts(&cc.egui_ctx, &[]);
             ui::style(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot).with_glass(transparent)))
+            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot).with_glass(transparent).with_full_size(size)))
         }),
     );
     // A window that could not be made see-through: started again opaque (a window's event

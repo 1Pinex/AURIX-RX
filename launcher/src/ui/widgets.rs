@@ -156,6 +156,9 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool) -> bool {
         changed = true;
     }
     let sw = Rect::from_center_size(rect.center(), vec2(42.0, 24.0));
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     switch_track(ui, resp.id, sw, *value, enabled, resp.hovered());
     if resp.has_focus() {
         ui.painter().rect_stroke(sw.expand(3.0), CornerRadius::same(15), Stroke::new(2.0, c::ACCENT), StrokeKind::Outside);
@@ -235,8 +238,20 @@ pub fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height:
         (true, true) => (if down { c::ACCENT_DOWN } else { mix(c::ACCENT, c::ACCENT_HOVER, h) }, c::ACCENT_FG),
         (true, false) => (if down { c::RAISE } else { mix(c::RAISE_HI, Color32::from_rgb(56, 56, 64), h) }, c::TEXT),
     };
+    // AURIX 0.4.31: a hand over a button that does something; a soft red halo round the main one
+    // and a hairline round the others, lighter on hover.
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let p = ui.painter();
-    p.rect_filled(if down { rect.shrink(1.0) } else { rect }, CornerRadius::same(8), fill);
+    let body = if down { rect.shrink(1.0) } else { rect };
+    if primary && enabled && h > 0.0 {
+        p.rect_filled(rect.expand(2.0), CornerRadius::same(10), c::ACCENT.gamma_multiply(0.16 * h));
+    }
+    p.rect_filled(body, CornerRadius::same(8), fill);
+    if !primary {
+        p.rect_stroke(body, CornerRadius::same(8), Stroke::new(1.0, if enabled { mix(c::LINE, Color32::from_rgb(70, 70, 80), h) } else { c::LINE_FRAME }), StrokeKind::Inside);
+    }
     p.galley(rect.center() - galley.size() / 2.0, galley, ink);
     if resp.has_focus() {
         p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(2.0, c::ACCENT), StrokeKind::Outside);
@@ -318,6 +333,9 @@ pub fn segmented(ui: &mut egui::Ui, salt: &str, items: &[Seg]) -> Option<usize> 
         let r = Rect::from_min_size(pos2(outer.left() + at(n), outer.top() + 3.0), vec2(widths[n], 30.0));
         let resp = ui.interact(r, id.with(n), if i.enabled && on { Sense::click() } else { Sense::hover() });
         let t = fade(ui, resp.id, resp.hovered() && i.enabled && on && !i.picked);
+        if resp.hovered() && i.enabled && on && !i.picked {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         let ink = if i.picked && on {
             c::ACCENT_FG
         } else if !i.enabled || !on {

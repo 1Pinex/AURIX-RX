@@ -692,9 +692,13 @@ impl App {
         ];
         items.push(Seg { enabled: fsr, tip: self.t("pre_light_tip").to_owned(), ..Seg::new(self.t("pre_light"), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v)) });
         let mut picked = None;
-        // The picked preset's own line under its name; the general one when none is picked.
-        let note = items.iter().find(|i| i.picked).map_or_else(|| self.t("presets_note").to_owned(), |i| i.tip.clone());
-        card(ui, self.t("presets_row"), &note, true, |ui| picked = segmented(ui, "presets", &items));
+        // AURIX 0.4.31: none of them as it is (a choice changed after one, or an upscaler of its
+        // own): a "Custom" tag beside the title and its line under it; the row itself keeps its
+        // choices and its place (a choice that came and went moved the picked mark about).
+        let custom = !items.iter().any(|i| i.picked);
+        let note = if custom { self.t("pre_custom_tip").to_owned() } else { items.iter().find(|i| i.picked).map_or_else(String::new, |i| i.tip.clone()) };
+        let extra = Extra { new: custom.then(|| self.t("pre_custom")), reset: None };
+        row(ui, self.t("presets_row"), &note, true, &extra, |ui| picked = segmented(ui, "presets", &items));
         let Some(n) = picked else { return };
         let want: Vec<(&str, &str)> = match n {
             0 => vec![("upscaler", play::GAME_NATIVE)],
@@ -887,7 +891,7 @@ impl App {
     }
 
     pub(super) fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import", "b_support"];
+        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_export", "b_import", "b_support", "b_discord"];
         let bw = keys.iter().map(|k| text_w(ui, self.t(k), strong()) + 32.0).fold(124.0, f32::max);
         let layer = self.root.layer.clone();
         let mut act = "";
@@ -922,7 +926,7 @@ impl App {
             toggle(ui, &mut glass);
         });
         self.s.set("glass", if glass { "on" } else { "off" });
-        let rows = [("t_reset", "t_reset_note", "b_reset", "reset"), ("t_page", "t_page_note", "b_open", "page"), ("t_support", "t_support_note", "b_support", "support")];
+        let rows = [("t_reset", "t_reset_note", "b_reset", "reset"), ("t_page", "t_page_note", "b_open", "page"), ("t_support", "t_support_note", "b_support", "support"), ("t_discord", "t_discord_note", "b_discord", "discord")];
         for (title, note, label, what) in rows {
             card(ui, self.t(title), self.t(note), true, |ui| {
                 if button(ui, self.t(label), false, bw, 34.0).clicked() {
@@ -985,6 +989,8 @@ impl App {
             "update" => self.on_update(),
             // AURIX 0.4.19: the page where a player can support the project, in the browser.
             "support" => paths::open(paths::SUPPORT_URL),
+            // AURIX 0.4.31: the community's server.
+            "discord" => paths::open(paths::DISCORD_URL),
             _ => {}
         }
     }
