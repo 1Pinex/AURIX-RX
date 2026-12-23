@@ -8,7 +8,8 @@ version. See LICENSE.
 
 AURIX RX is a modified work. It contains code, changed by Pinex in 2026, from
 the following GPL projects, whose copyright stays with their authors:
-- LumeGX-RDNA1 (github.com/gabztoo/LumeGX-RDNA1)
+- LumeGX-RDNA1 (github.com/gabztoo/LumeGX-RDNA1),
+  Copyright (C) 2026 the LumeGX contributors
 - Vodka (github.com/skuza-oss)
 - Vodka NoMesh (github.com/cgz12345/vodka-legacy)
 - VIctory Bogdy (github.com/ByBogdy/victory-bogdy)
@@ -22,3 +23,17 @@ the following GPL projects, whose copyright stays with their authors:
 - Larp-Navi (kazin1898)
 - Clancy (ka1qux)
 - port-gellhorn (luannzin)
+
+Acknowledgment
+AURIX started as a personal project that used LumeGX-RDNA1 as its base, and
+it still builds on that work today. Thanks to the LumeGX team, and to the
+projects LumeGX itself builds on (larp-amd, larp and VIctory), for their
+dedication and the work they keep putting in.
+
+Additional Terms - GNU GPL v3, Sections 7(b) and 7(c)
+For material copyrighted by Pinex:
+- Redistributions must keep the AURIX copyright notice "Copyright (C) 2026
+  Pinex" and the project URL (github.com/1Pinex/AURIX-RX) in their legal
+  notices.
+- Modified versions must clearly state that they are based on AURIX RX, and
+  must not present themselves as the original AURIX.
