@@ -5,6 +5,25 @@
 
 <p align="center"><img src="docs/launcher-play.png" width="820" alt="AURIX RX launcher, Play page"></p>
 
+## A note about AURIX
+
+AURIX was born as a personal project, built to run better on my own PC.
+I published it on GitHub, but I never promoted it. The community found it
+there, started using it, and AURIX grew from there. Thank you to everyone
+who uses and supports it.
+
+AURIX has its own development. The optimizations and changes made here
+are copyright of Pinex, and AURIX will keep moving forward on its own
+path, with more and more technology of its own in each version.
+
+AURIX also uses open source components under the GPL 3.0, and we thank
+LumeGX-RDNA1 for its work. All authors are credited in the NOTICE file,
+as the license requires.
+
+Our focus stays the same: performance, smoothness and low input lag.
+
+Pinex
+
 AURIX RX brings smooth frame pacing, careful use of video memory and modern upscaling to AMD Radeon
 RX cards, including the ones without mesh shaders or ray tracing. It is developed and measured on a
 **Radeon RX 5700 XT (8 GB)**, and it tunes itself to the card it finds in your PC.
@@ -101,4 +120,4 @@ lower. Only the 8 GB row has been measured so far (RX 5700 XT).
 - `scripts/montar_release.ps1`: builds the release packages.
 
 ## License
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). Third-party credits and notices are in [NOTICE](NOTICE).
