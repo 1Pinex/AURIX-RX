@@ -30,13 +30,12 @@ impl App {
     pub(super) fn rail(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let x = rect.left() + 22.0;
-        // The wordmark: the only slanted thing.
-        let name = paint_text(ui, pos2(x - 1.0, rect.top() + 12.0), Align2::LEFT_TOP, "AURIX", display(31.0), c::TEXT);
-        let rx = paint_text(ui, pos2(name.right() + 6.0, rect.top() + 12.0), Align2::LEFT_TOP, "RX", display(31.0), c::ACCENT);
-        paint_text(ui, pos2(x + 1.0, rx.bottom() - 2.0), Align2::LEFT_TOP, "by Pinex", font(12.0, "semibold"), c::SUBTLE);
+        // The symbol, the name beside it and the stroke under both: the only slanted things.
+        let (name, logo) = self.logo(ui, x - 5.0, rect.top() + 39.0, 28.0, false);
+        paint_text(ui, pos2(name.right(), logo.bottom() - 9.0), Align2::RIGHT_TOP, "by Pinex", font(12.0, "semibold"), c::SUBTLE);
         // The pages, the settings and the rest under a small title each; on a short window
         // closer together, then without the titles, then over the version.
-        let top = rx.bottom() + 30.0;
+        let top = logo.bottom() + 20.0;
         let lang_y = rect.bottom() - 10.0 - 34.0;
         let card_top = lang_y - 8.0 - 52.0;
         // AURIX 0.4.19: "Support AURIX" over the version, while the window has room for it.
@@ -233,6 +232,19 @@ impl App {
         }
     }
 
+    /// Whether all is ready to play, and its light.
+    pub(super) fn state(&self) -> (Color32, &'static str) {
+        if self.prep.is_some() {
+            (c::ACCENT, self.t("prep_title"))
+        } else if self.game_was_running {
+            (c::ACCENT, self.t("hero_running"))
+        } else if self.ok() {
+            (c::GOOD, self.t("ready"))
+        } else {
+            (c::WARN, self.t("missing"))
+        }
+    }
+
     /// The Play page's top: this PC's card, its memory and screen, and whether all is ready.
     fn hero(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
@@ -263,24 +275,18 @@ impl App {
             ),
             None => ("AURIX RX".to_owned(), self.t("reco_wait").to_owned()),
         };
-        paint_cut(ui, pos2(x, r.top() + 24.0), &name, head_font(29.0), c::WHITE, room);
-        paint_cut(ui, pos2(x, r.top() + 66.0), &specs, body(), Color32::from_rgb(190, 178, 182), room);
-        let (light, state) = if self.prep.is_some() {
-            (c::ACCENT, self.t("prep_title"))
-        } else if self.game_was_running {
-            (c::ACCENT, self.t("hero_running"))
-        } else if self.ok() {
-            (c::GOOD, self.t("ready"))
-        } else {
-            (c::WARN, self.t("missing"))
-        };
+        let name = paint_cut(ui, pos2(x, r.top() + 24.0), &name, head_font(29.0), c::WHITE, room);
+        let specs = paint_cut(ui, pos2(x, r.top() + 66.0), &specs, body(), Color32::from_rgb(190, 178, 182), room);
+        let (light, state) = self.state();
         let at = pos2(x + 5.0, r.bottom() - 30.0);
         status_dot(ui, at, light);
         let s = paint_text(ui, at + vec2(15.0, 0.0), Align2::LEFT_CENTER, state, strong(), c::TEXT);
+        let mut end = name.right().max(specs.right()).max(s.right());
         if let Some(l) = perf::Last::from_text(self.s.get("perf_last")).filter(|_| !self.game_was_running && self.prep.is_none()) {
             let line = fmt(self.t("hero_last"), &[&self.ago(l.stamp as i64)]);
-            paint_text(ui, pos2(s.right() + 18.0, at.y), Align2::LEFT_CENTER, &line, body(), Color32::from_rgb(160, 148, 152));
+            end = end.max(paint_text(ui, pos2(s.right() + 18.0, at.y), Align2::LEFT_CENTER, &line, body(), Color32::from_rgb(160, 148, 152)).right());
         }
+        self.pad_hint(ui, r, end);
         ui.add_space(18.0);
     }
 
@@ -504,8 +510,10 @@ impl App {
         }
         let a = (age / 0.16).min((STAYS_S - age) / 0.3).clamp(0.0, 1.0);
         let (text, undoes, label) = (toast.text.clone(), !toast.undo.is_empty(), self.t("fit_undo"));
+        // (Over the line of buttons in the version for a pad.)
+        let at = if self.pad_version() { vec2(0.0, -72.0) } else { vec2(RAIL_W / 2.0, -(FOOTER_H + 18.0)) };
         let mut undo = false;
-        egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(RAIL_W / 2.0, -(FOOTER_H + 18.0) + 10.0 * (1.0 - a))).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, at + vec2(0.0, 10.0 * (1.0 - a))).show(ctx, |ui| {
             ui.set_opacity(a);
             let frame = egui::Frame::new().fill(c::RAISE_HI).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(16, 8)).shadow(egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) });
             frame.show(ui, |ui| {

@@ -244,7 +244,7 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
         .to_owned();
     }
     let pct = |n: u32| format!("{n}%");
-    vec![
+    let mut all = vec![
         ("resolution", res),
         ("upscaler", upscaler),
         ("frame_rate", rate.to_owned()),
@@ -257,7 +257,14 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
         // AURIX 0.4.26: off, for the least lag; with frame generation the layer paces the
         // title's frames evenly by itself.
         ("smooth", "off".to_owned()),
-    ]
+    ];
+    // AURIX 0.4.32: under 5 GB what is left takes the last of the card, by the launcher's own
+    // account ([`crate::perf::vram_fit`]): no made frames (0.45 GB and more), and the Series S's
+    // smaller buffers. Not measured on such a card.
+    if tier == Memory::Four {
+        all.extend([("console", "series-s".to_owned()), ("frame_generation", "off".to_owned())]);
+    }
+    all
 }
 
 /// The card's memory as AURIX sizes the game for it. An unknown size (0) is taken as 8 GB: the
@@ -479,7 +486,7 @@ mod tests {
     #[test]
     fn small_cards_and_16_gb_of_ram_get_a_lighter_world() {
         let r = recommendation(&hw("AMD Radeon RX 5500 XT", 3.98, 1920, 1080, 60), false);
-        assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "default", "4", "40%", "25%", "25%", "off"]);
+        assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "default", "4", "40%", "25%", "25%", "off", "series-s", "off"]);
         // The RX 5500 XT of 8 GB: its memory's textures, an entry card's world and upscaling.
         let r = recommendation(&hw("AMD Radeon RX 5500 XT", 7.98, 1920, 1080, 60), false);
         assert_eq!(values(&r), ["1920x1080", "fsr balanced", "60", "1 level down", "default", "4", "50%", "40%", "40%", "off"]);

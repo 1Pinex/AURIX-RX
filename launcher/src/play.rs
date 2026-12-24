@@ -85,7 +85,11 @@ fn frame_generation(file: &mut Values, choice: &str, layer: Option<&Layer>) {
         // upscaler's DLSS choice falls back to FSR.
         "dlss 2x" if !dlss_runs(layer) && has_fsr(layer) => ("fsr", "2x"),
         "dlss 2x" => ("dlss", "2x"),
+        // AURIX 0.4.32: AMD's 2x; asked for more, the layer has MVFG make them (AMD's runtime
+        // makes one picture to each frame).
         "fsr 2x" => ("fsr", "2x"),
+        "fsr 3x" => ("fsr", "3x"),
+        "fsr 4x" => ("fsr", "4x"),
         // AURIX 0.4.6: MVFG, the layer's own generator, which any card runs.
         "mvfg 2x" => ("mvfg", "2x"),
         "mvfg 3x" => ("mvfg", "3x"),
@@ -346,10 +350,8 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
             (Some("off"), _) if xess_fg.is_some() || !s.get("frame_generation").starts_with("xess") => {
                 put(s, "frame_generation", "off".to_owned())
             }
-            // FSR makes one frame: 3x and 4x of FSR's are 2x.
-            (Some("2x" | "3x" | "4x"), Some("fsr")) => put(s, "frame_generation", "fsr 2x".to_owned()),
             (Some("2x"), Some("dlss")) => put(s, "frame_generation", "dlss 2x".to_owned()),
-            (Some(n @ ("2x" | "3x" | "4x")), Some("mvfg")) => put(s, "frame_generation", format!("mvfg {n}")),
+            (Some(n @ ("2x" | "3x" | "4x")), Some(g @ ("fsr" | "mvfg"))) => put(s, "frame_generation", format!("{g} {n}")),
             _ => {}
         },
     }
@@ -453,6 +455,11 @@ pub fn sync_from_game(s: &mut Settings, layer: Option<&Layer>) -> Vec<&'static s
 /// `values` set in the ini file at `path`, every other line kept: the last line of a key
 /// replaced (case ignored), a key with none appended. UTF-8 with no byte-order mark.
 pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
+    set_ini_lines(path, values)
+}
+
+/// [`set_ini_values`] with keys of any origin.
+pub fn set_ini_lines(path: &Path, values: &[(&str, String)]) -> std::io::Result<()> {
     let mut lines: Vec<String> = std::fs::read_to_string(path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
     for (k, v) in values {
         let line = format!("{k} = {v}");
@@ -471,6 +478,12 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     let mut text = lines.join("\r\n");
     text.push_str("\r\n");
     std::fs::write(path, text)
+}
+
+/// The mouse's sensitivity as `controls.ini` keeps it.
+pub fn sensitivity(s: &Settings) -> String {
+    let sens = s.get("mouse_sens").parse::<f64>().unwrap_or(1.0);
+    if (sens - sens.round()).abs() < 1e-9 { format!("{}", sens as i64) } else { format!("{sens}") }
 }
 
 /// The world's and the streaming's lines of the game's files as `s` chooses them, written now
@@ -836,9 +849,7 @@ pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<std::pro
     }
     apply_keyboard(s, layer)?;
     {
-        let sens = s.get("mouse_sens").parse::<f64>().unwrap_or(1.0);
-        let sens = if (sens - sens.round()).abs() < 1e-9 { format!("{}", sens as i64) } else { format!("{sens}") };
-        set_ini_values(&controls_ini(layer), &vec![("sensitivity", sens), ("invert_y", if s.on("invert_y") { "1" } else { "0" }.to_owned())])?;
+        set_ini_values(&controls_ini(layer), &vec![("sensitivity", sensitivity(s)), ("invert_y", if s.on("invert_y") { "1" } else { "0" }.to_owned())])?;
     }
     let id = crate::paths::title_id(s.get("game_dir"));
     if let Some(id) = &id {
@@ -880,6 +891,21 @@ pub fn start(s: &Settings, layer: &Layer, mode: Mode) -> anyhow::Result<std::pro
         cmd.env(k, v);
     }
     Ok(cmd.spawn()?)
+}
+
+/// A game's folder and AURIX's beside it, in a scratch folder of this name.
+#[cfg(test)]
+pub fn for_tests(name: &str) -> (Settings, Layer) {
+    let d = std::env::temp_dir().join(format!("aurix-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (game, bin) = (d.join("game"), d.join("bin"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(game.join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
+    let mut s = Settings::default();
+    s.set("game_dir", game.display().to_string());
+    s.set("window_mode", "borderless");
+    (s, Layer { exe: bin.join("aurix.exe"), bin, replace: None, home: d })
 }
 
 #[cfg(test)]
@@ -975,16 +1001,18 @@ mod tests {
     }
 
     #[test]
-    fn mvfg_is_the_layers_own_generator_at_each_rate() {
+    fn fsr_and_mvfg_are_asked_for_at_each_rate() {
         let d = scratch("mvfg");
         let mut s = Settings::default();
         s.set("upscaler", "fsr quality");
-        for n in ["2x", "3x", "4x"] {
-            s.set("frame_generation", &format!("mvfg {n}"));
-            let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
-            let get = |k: &str| file.iter().find(|(name, _)| *name == k).map(|(_, v)| v.clone());
-            assert_eq!(get("frame_generator").as_deref(), Some("mvfg"));
-            assert_eq!(get("frame_generation").as_deref(), Some(n));
+        for maker in ["fsr", "mvfg"] {
+            for n in ["2x", "3x", "4x"] {
+                s.set("frame_generation", &format!("{maker} {n}"));
+                let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
+                let get = |k: &str| file.iter().find(|(name, _)| *name == k).map(|(_, v)| v.clone());
+                assert_eq!(get("frame_generator").as_deref(), Some(maker));
+                assert_eq!(get("frame_generation").as_deref(), Some(n));
+            }
         }
         let _ = std::fs::remove_dir_all(&d);
     }

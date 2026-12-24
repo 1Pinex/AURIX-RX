@@ -196,7 +196,14 @@ pub fn picker_open(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[Str
     let shown = egui::ComboBox::from_id_salt(id).width(width).height(420.0).selected_text(RichText::new(shown).font(strong()).color(c::TEXT)).show_ui(ui, |ui| {
         ui.spacing_mut().button_padding = vec2(10.0, 7.0);
         for (i, l) in labels.iter().enumerate() {
-            ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
+            let r = ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
+            // (By a pad or the arrows, a long list follows.)
+            if r.gained_focus() {
+                r.scroll_to_me(None);
+            }
+            if i == index {
+                super::pad_nav::starts_here(ui, r.id);
+            }
         }
     });
     let open = shown.inner.is_some();
@@ -253,6 +260,9 @@ pub fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height:
         p.rect_stroke(body, CornerRadius::same(8), Stroke::new(1.0, if enabled { mix(c::LINE, Color32::from_rgb(70, 70, 80), h) } else { c::LINE_FRAME }), StrokeKind::Inside);
     }
     p.galley(rect.center() - galley.size() / 2.0, galley, ink);
+    if primary {
+        super::pad_nav::starts_here(ui, resp.id);
+    }
     if resp.has_focus() {
         p.rect_stroke(rect.expand(2.0), CornerRadius::same(10), Stroke::new(2.0, c::ACCENT), StrokeKind::Outside);
     }

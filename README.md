@@ -39,15 +39,54 @@ No game files are included. You need your own copy of the game.
 - **Faster textures:** decompression with AVX2 on the processor, with an automatic fallback.
 - **Lighter uploads to the card** and **faster frame preparation**.
 - **Upscalers:** AMD FSR, Intel XeSS and NVIDIA DLSS, each on the cards that support it.
-- **Frame generation:** AMD FSR, MVFG (2×, 3× and 4× on any card) and Intel XeSS.
+- **Frame generation:** AMD FSR at 2×, 3× and 4× (AURIX makes the extra frames at 3× and 4×), MVFG
+  (2×, 3× and 4× on any card) and Intel XeSS.
 - **Shader preparation in the launcher:** a progress bar, before the game opens.
 - **Video memory meter:** see what each setting costs before you play, and trim to fit in one click.
 - **Performance panel (F9)** and a full **settings menu (F10)** while you play.
 - **One-click updates:** the launcher shows the new version, installs it and opens again.
+- **Controller version:** press the PS or Xbox button twice and change your settings from the couch,
+  over the game, without the keyboard. [See how it works](#play-from-the-couch-the-controller-version).
 - **Ten languages:** English, Português, Español, Français, Deutsch, Italiano, Русский, 简体中文,
   日本語 and 한국어.
 
 <p align="center"><img src="docs/launcher-upscaling.png" width="820" alt="AURIX RX launcher, Upscaling page"></p>
+
+## Play from the couch: the controller version
+Playing from the couch or from bed used to mean getting up to reach the keyboard and press F10. The
+controller version puts the same choices in your hands, over the game, while you play.
+
+<p align="center"><img src="docs/launcher-controller.png" width="820" alt="AURIX RX, controller version, Home tab"></p>
+
+<p align="center"><img src="docs/controller-how-to.png" width="820" alt="How to use the controller version in four steps"></p>
+
+| Button | What it does |
+|---|---|
+| **PS** or **Xbox**, twice | Opens the panel over the game, and goes back to the game |
+| **SHARE** or **View**, twice | The same |
+| **L1 / R1** or **LB / RB** | Changes tabs: Home, Display, Upscaling, Quality, Controls |
+| **D-pad** or **left stick** | Moves, and changes the value with left and right |
+| **Triangle** or **Y** | Full screen or window |
+
+- **The game takes the change as you choose it.** What only the next start can take says so.
+- While the panel is open, the controller moves only the panel, and the Windows taskbar stays away.
+- The background is see-through, with a level you choose, so the game stays in view.
+- It knows DualShock 4, DualSense and Xbox controllers, by cable or Bluetooth, and shows the battery.
+- F10 is still there. The controller version can be turned off in **Advanced**.
+
+<p align="center"><img src="docs/controller-controls.png" width="820" alt="Controller version, Controls tab"></p>
+
+## Frame generation: which one to use
+<p align="center"><img src="docs/controller-frame-generation.png" width="820" alt="Controller version, frame generation at 4×"></p>
+
+| Your screen | Suggestion |
+|---|---|
+| 60 or 75 Hz | **2×** |
+| 120 Hz or faster | **3×** or **4×** |
+
+The higher the real frame rate, the better the result: if it is low, raise it first with FSR on
+Quality or Balanced. The F9 panel shows the generator in use and its real rate, and says when the
+screen's refresh rate holds it back. 2×, 3× and 4× were tested on a Radeon RX 5700 XT.
 
 ## Requirements
 - Windows 10 or 11, 64-bit, with a recent graphics driver
@@ -105,6 +144,7 @@ lower. Only the 8 GB row has been measured so far (RX 5700 XT).
 |---|---|
 | **F9** | Performance panel: FPS only, full (VRAM, RAM, GPU, upscaler), hidden |
 | **F10** | Settings menu: graphics, upscaler, performance, controls |
+| **PS** or **Xbox** button, twice | Controller version, over the game |
 
 ## Troubleshooting
 - **Blurry ground or flickering streets:** the video memory is full. Set textures to 2 levels lower
@@ -120,4 +160,5 @@ lower. Only the 8 GB row has been measured so far (RX 5700 XT).
 - `scripts/montar_release.ps1`: builds the release packages.
 
 ## License
-GPL-3.0-or-later. See [LICENSE](LICENSE). Third-party credits and notices are in [NOTICE](NOTICE).
+AURIX RX: Copyright (C) 2026 Pinex. The controller version was designed and written from scratch for
+AURIX. GPL-3.0-or-later. See [LICENSE](LICENSE). Third-party credits and notices are in [NOTICE](NOTICE).

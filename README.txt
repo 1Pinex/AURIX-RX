@@ -9,6 +9,7 @@ HOW TO PLAY
 KEYS
 F9  - performance panel: FPS only, full, hidden
 F10 - AURIX settings menu (while playing)
+PS or Xbox button, twice - controller version, over the game
 
 UPDATES
 The launcher shows a new version when there is one: click "Update and restart".

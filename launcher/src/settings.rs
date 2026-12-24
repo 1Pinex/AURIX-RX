@@ -51,6 +51,12 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("invert_y", "off"),
     ("prompts", "auto"),
     ("ds_triggers", "off"),
+    // AURIX 0.4.32: the launcher's version for a pad, opened by its middle button pressed twice (off: no pad is looked at),
+    // on the whole screen or in the window, its sounds and how loud they are, of a hundred.
+    ("pad_mode", "on"),
+    ("pad_full", "on"),
+    ("pad_sound", "on"),
+    ("pad_volume", "70"),
     ("first_person", "off"),
     // AURIX 0.4.9: AMD Anti-Lag 2 (F10 > Picture, the same key there): on, off by itself while
     // frame generation runs; a card of another make ignores it.
@@ -58,6 +64,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("perf_panel", "on"),
     // AURIX 0.4.5: the window's see-through background (`off`: opaque).
     ("glass", "on"),
+    // 0.4.32: how much of what is behind shows, of a hundred (the choices F10 has for its own).
+    ("glass_see", "20"),
     ("audio_lock", "auto"),
     ("metrics", "off"),
     ("pipelines_all", "on"),
@@ -115,6 +123,12 @@ impl Settings {
         if let Some(slot) = self.values.iter_mut().find(|(k, _)| *k == key) {
             slot.1 = value.into();
         }
+    }
+
+    /// The keys whose value is another in `other`.
+    #[cfg(test)]
+    pub fn differences(&self, other: &Settings) -> Vec<&'static str> {
+        DEFAULTS.iter().map(|d| d.0).filter(|k| self.get(k) != other.get(k)).collect()
     }
 
     pub fn on(&self, key: &str) -> bool {

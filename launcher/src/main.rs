@@ -14,7 +14,9 @@
 
 mod deps;
 mod library;
+mod live;
 mod news;
+mod pad;
 mod paths;
 mod perf;
 mod play;
@@ -22,6 +24,7 @@ mod prepare;
 mod services;
 mod settings;
 mod single;
+mod sound;
 mod system;
 mod texts;
 mod ui;
@@ -59,10 +62,10 @@ fn main() -> eframe::Result<()> {
         single::show_other(&root.dir);
         return Ok(());
     }
-    // AURIX 0.4.5: a see-through window (the blur behind it set at its second frame) unless
-    // `glass = off`, or `--no-glass` (the start again after a card's driver refused it).
+    // AURIX 0.4.5: a see-through window, unless `--no-glass` (the start again after a card's driver refused it). What `glass`
+    // says is what is drawn in it, from one frame to the next (0.4.32: see `App::keep_glass`).
     let no_glass = args.iter().any(|a| a == "--no-glass");
-    let transparent = shot.is_none() && !no_glass && settings::Settings::load(&root.ini()).get("glass") != "off";
+    let transparent = shot.is_none() && !no_glass;
     let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)?.split_once('x')).and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse().ok()?])).unwrap_or([1080.0, 740.0]);
     // AURIX 0.4.31: the window opens as a small card (see `ui::chrome`), then takes `size`.
     let first = if shot.is_none() { [300.0, 260.0] } else { size };
@@ -77,6 +80,11 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_min_inner_size([820.0, 520.0]);
         viewport = viewport.with_position([-20000.0, -20000.0]).with_active(false).with_taskbar(false);
     }
+    // AURIX 0.4.32: started by the game, for the pad: its version, over the game.
+    let asked_by_pad = args.iter().any(|a| a == "--pad");
+    if asked_by_pad {
+        pad::over_the_game();
+    }
     let options = eframe::NativeOptions { viewport, centered: shot.is_none(), ..Default::default() };
     let ran = eframe::run_native(
         "AURIX",
@@ -84,9 +92,11 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             ui::fonts(&cc.egui_ctx, &[]);
             ui::style(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new(root, lang, page).with_shot(shot).with_glass(transparent).with_full_size(size)))
+            Ok(Box::new(ui::App::new(root, lang, page).with_pad(asked_by_pad).with_shot(shot).with_glass(transparent).with_full_size(size)))
         }),
     );
+    // Closed over the game: its window is held above the taskbar no more.
+    pad::leave_the_game(false);
     // A window that could not be made see-through: started again opaque (a window's event
     // loop is made once a process).
     if ran.is_err()

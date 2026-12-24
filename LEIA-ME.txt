@@ -9,6 +9,7 @@ COMO JOGAR
 TECLAS
 F9  - painel de desempenho: só FPS, completo, escondido
 F10 - menu de ajustes do AURIX (com o jogo aberto)
+Botão PS ou Xbox, 2 vezes - versão controle, por cima do jogo
 
 ATUALIZAR
 O launcher avisa quando sai versão nova: clique em "Atualizar e reiniciar".

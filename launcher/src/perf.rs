@@ -550,13 +550,17 @@ pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
 }
 
 /// The changes, in order, that bring settings over the card's memory back inside it: frame
-/// generation off, lighter textures, Series S, a shorter distance, then FSR's quality mode.
+/// generation off, lighter textures, Series S, a shorter distance, then FSR's quality mode; and
+/// where that is not enough, the performance mode and the lightest world AURIX suggests.
 /// Each as (key, new value, old value); none when it already fits.
 pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Vec<(&'static str, String, String)> {
+    fn over(v: &str, most: u32) -> bool {
+        v.trim_end_matches('%').parse::<u32>().is_ok_and(|n| n > most)
+    }
     let mut t = s.clone();
     let mut out = Vec::new();
     type Step = (&'static str, fn(&str) -> Option<&'static str>);
-    let steps: [Step; 7] = [
+    let steps: [Step; 11] = [
         ("frame_generation", |v| (v != "off").then_some("off")),
         ("texture_detail", |v| match v {
             "full" => Some("1 level down"),
@@ -572,6 +576,16 @@ pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Vec<(&'sta
         }),
         ("stream_budget", |v| (v == "default").then_some("2000")),
         ("upscaler", |v| matches!(v, "game native" | "game taa" | "fsr native").then_some("fsr quality")),
+        // AURIX 0.4.32: what a card under 5 GB still has to give.
+        ("upscaler", |v| match v {
+            "fsr quality" | "fsr balanced" => Some("fsr performance"),
+            "dlss quality" | "dlss balanced" => Some("dlss performance"),
+            "xess quality" | "xess balanced" => Some("xess performance"),
+            _ => None,
+        }),
+        ("draw_scale", |v| over(v, 40).then_some("40%")),
+        ("crowd_density", |v| over(v, 25).then_some("25%")),
+        ("traffic_density", |v| over(v, 25).then_some("25%")),
     ];
     for (key, next) in steps {
         if vram_fit(&t, vram_gb, screen).verdict != Verdict::Over {
@@ -755,6 +769,11 @@ mod tests {
             t.set(k, v.as_str());
         }
         assert_ne!(vram_fit(&t, 6.0, (1920, 1080)).verdict, Verdict::Over);
+        // A card of 4 GB gives all there is to give, and each only once.
+        let trims = trim_to_fit(&s, 4.0, (1920, 1080));
+        for (k, v) in [("frame_generation", "off"), ("texture_detail", "2 levels down"), ("console", "series-s"), ("draw_scale", "40%"), ("crowd_density", "25%"), ("traffic_density", "25%")] {
+            assert_eq!(trims.iter().filter(|t| t.0 == k).map(|t| t.1.as_str()).collect::<Vec<_>>(), [v], "{k}");
+        }
         // Already fitting: nothing to trim.
         assert!(trim_to_fit(&Settings::default(), 8.0, (1920, 1080)).is_empty());
     }

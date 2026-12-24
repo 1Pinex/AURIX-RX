@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 
+use super::pad_art::{P, raster};
 use super::widgets::{fade, mix, paint_text};
 use super::{App, c, display, font, icon};
 
@@ -13,9 +14,66 @@ pub const BAR_H: f32 = 34.0;
 /// The opening card's corners' radius.
 const CARD_R: f32 = 18.0;
 /// How long the opening card shows.
-const SPLASH_SECS: f32 = 1.6;
+pub(super) const SPLASH_SECS: f32 = 1.6;
 /// The invisible border that resizes the window.
 const EDGE: f32 = 5.0;
+
+/// AURIX's symbol: the faces of a folded arrow, each convex, clockwise, and its colour: white over red.
+type Face = (&'static [[f32; 2]], [u8; 3]);
+pub const SYMBOL: [Face; 4] = [
+    (&[[395.0, 52.0], [400.0, 212.0], [294.0, 390.0], [42.0, 597.0]], [255, 255, 255]),
+    (&[[395.0, 52.0], [714.0, 537.0], [515.0, 388.0], [400.0, 212.0]], [198, 202, 211]),
+    (&[[404.0, 371.0], [386.0, 494.0], [240.0, 560.0]], [255, 43, 61]),
+    (&[[404.0, 371.0], [716.0, 568.0], [386.0, 494.0]], [207, 20, 38]),
+];
+/// Where it is in its own measure: left, top, width, height.
+pub const SYMBOL_BOX: [f32; 4] = [42.0, 52.0, 674.0, 545.0];
+
+/// The stroke under the symbol and the name, in two pieces, in the same measure as the symbol; and where it is.
+const STROKE: [&[P]; 2] = [
+    &[
+        [44.0, 685.0], [130.0, 658.0], [218.0, 634.0], [360.0, 604.0], [502.0, 584.0], [655.0, 583.0], [715.0, 577.0], [808.0, 560.0], [928.0, 547.0], [869.0, 561.0],
+        [985.0, 554.0], [1098.0, 546.0], [983.0, 556.0], [830.0, 571.0], [699.0, 591.0], [524.0, 618.0], [360.0, 649.0], [115.0, 693.0], [262.0, 655.0],
+    ],
+    &[
+        [748.0, 534.0], [830.0, 517.0], [913.0, 501.0], [1092.0, 474.0], [1305.0, 452.0], [1503.0, 437.0], [1722.0, 424.0], [1927.0, 415.0], [2126.0, 414.0], [1979.0, 423.0],
+        [1792.0, 440.0], [1650.0, 457.0], [1546.0, 472.0], [1365.0, 498.0], [1188.0, 525.0], [1333.0, 495.0], [1480.0, 471.5], [1256.0, 496.0], [1125.0, 513.0], [1054.0, 529.0],
+        [1092.0, 518.0], [904.0, 545.0], [969.0, 528.0],
+    ],
+];
+pub const STROKE_BOX: [f32; 4] = [42.0, 412.0, 2086.0, 283.0];
+
+/// The symbol, `tall` pixels high: each pixel is looked at in 8 by 8 places.
+fn symbol_image(tall: usize) -> egui::ColorImage {
+    const N: usize = 8;
+    let [left, top, width, height] = SYMBOL_BOX;
+    let unit = height / tall as f32;
+    let wide = (width / unit).ceil() as usize;
+    let inside = |face: &[[f32; 2]], x: f32, y: f32| {
+        (0..face.len()).all(|i| {
+            let ([ax, ay], [bx, by]) = (face[i], face[(i + 1) % face.len()]);
+            (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0.0
+        })
+    };
+    let mut pixels = Vec::with_capacity(wide * tall);
+    for py in 0..tall {
+        for px in 0..wide {
+            let mut sum = [0u32; 4];
+            for s in 0..N * N {
+                let x = left + (px as f32 + ((s % N) as f32 + 0.5) / N as f32) * unit;
+                let y = top + (py as f32 + ((s / N) as f32 + 0.5) / N as f32) * unit;
+                if let Some((_, ink)) = SYMBOL.iter().find(|(face, _)| inside(face, x, y)) {
+                    for (all, one) in sum.iter_mut().zip(ink.iter().chain(&[255])) {
+                        *all += u32::from(*one);
+                    }
+                }
+            }
+            let [r, g, b, a] = sum.map(|v| (v / (N * N) as u32) as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage::new([wide, tall], pixels)
+}
 
 impl App {
     /// The buttons at the window's top right and the strip that moves it (double click: maximize).
@@ -136,9 +194,7 @@ impl App {
         for (rad, k) in [(58.0, 0.05), (40.0, 0.07)] {
             p.circle_filled(mid, rad, c::ACCENT.gamma_multiply(k * a * (0.7 + 0.3 * breath)));
         }
-        let side = 64.0 * (0.95 + 0.05 * breath);
-        let tex = self.mark_texture(ctx);
-        p.image(tex, Rect::from_center_size(mid, vec2(side, side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
+        self.symbol(&p, mid, 60.0, a);
         // The name (AURIX white, RX red) and "by Pinex", then the line.
         let name = p.layout_no_wrap("AURIX".into(), display(26.0), c::TEXT.gamma_multiply(a));
         let rx = p.layout_no_wrap("RX".into(), display(26.0), c::ACCENT.gamma_multiply(a));
@@ -179,22 +235,69 @@ impl App {
             let at = pos2(((m.x - w) / 2.0).max(0.0), ((m.y - h) / 2.0).max(0.0));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
         }
-        if self.transparent {
-            self.glass = super::glass_behind();
-        }
+        self.keep_glass(ctx);
         self.page_at = f64::INFINITY;
         ctx.request_repaint();
     }
 
-    /// The app's mark (the window's icon), once as a texture.
-    fn mark_texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
-        self.mark
-            .get_or_insert_with(|| {
-                let icon = super::window_icon();
-                let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-                ctx.load_texture("aurix_mark", img, egui::TextureOptions::LINEAR)
-            })
-            .id()
+    /// AURIX 0.4.32: the symbol's picture, `height` tall on the window, and its size there: made once for
+    /// each size, so its edges are as sharp as the text's.
+    pub(super) fn symbol_texture(&mut self, ctx: &egui::Context, height: f32) -> (egui::TextureId, egui::Vec2) {
+        let ppp = ctx.pixels_per_point();
+        let tall = ((height * ppp).round() as usize).clamp(8, 512);
+        let at = self.symbol.iter().position(|(t, _)| *t == tall).unwrap_or_else(|| {
+            // (The window's size changes the sizes asked for: the oldest go.)
+            if self.symbol.len() >= 8 {
+                drop(self.symbol.remove(0));
+            }
+            self.symbol.push((tall, ctx.load_texture("aurix_symbol", symbol_image(tall), egui::TextureOptions::LINEAR)));
+            self.symbol.len() - 1
+        });
+        let texture = &self.symbol[at].1;
+        (texture.id(), texture.resolution_vec2() / ppp)
+    }
+
+    /// The symbol around `mid`, `height` tall; where it is.
+    pub(super) fn symbol(&mut self, p: &egui::Painter, mid: egui::Pos2, height: f32, shown: f32) -> Rect {
+        let ppp = p.ctx().pixels_per_point();
+        let (texture, size) = self.symbol_texture(p.ctx(), height);
+        let min = mid - size / 2.0;
+        let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), size);
+        p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown));
+        rect
+    }
+
+    /// The stroke in `r`: as much of it as `shown` says, from its left on; `ink` over its own colours.
+    pub(super) fn stroke(&mut self, p: &egui::Painter, r: Rect, shown: f32, ink: Color32) {
+        let ppp = p.ctx().pixels_per_point();
+        let size = [r.width(), r.height()].map(|v| ((v * ppp).round() as usize).clamp(4, 2400));
+        let at = self.strokes.iter().position(|(s, _)| *s == size).unwrap_or_else(|| {
+            if self.strokes.len() >= 6 {
+                drop(self.strokes.remove(0));
+            }
+            let reds = [[Color32::from_rgb(214, 14, 34), Color32::from_rgb(140, 6, 20)], [Color32::from_rgb(255, 40, 58), Color32::from_rgb(208, 14, 34)]];
+            let fills: Vec<_> = STROKE.iter().zip(reds).map(|(all, reds)| (all.to_vec(), reds)).collect();
+            let unit = [STROKE_BOX[2] / size[0] as f32, STROKE_BOX[3] / size[1] as f32];
+            let image = raster(&fills, [STROKE_BOX[0], STROKE_BOX[1]], unit, size);
+            self.strokes.push((size, p.ctx().load_texture("aurix_stroke", image, egui::TextureOptions::LINEAR)));
+            self.strokes.len() - 1
+        });
+        let k = shown.clamp(0.0, 1.0);
+        let part = Rect::from_min_size(r.min, vec2(r.width() * k, r.height()));
+        p.image(self.strokes[at].1.id(), part, Rect::from_min_max(pos2(0.0, 0.0), pos2(k, 1.0)), ink);
+    }
+
+    /// The name with the symbol before it and the stroke under both, `size` its letters: from `left` on, `y` the symbol's
+    /// middle (`bare`: its place alone). Where the name and the whole of it are.
+    pub(super) fn logo(&mut self, ui: &egui::Ui, left: f32, y: f32, size: f32, bare: bool) -> (Rect, Rect) {
+        let k = size / 28.0;
+        let mark = self.symbol(ui.painter(), pos2(left + 23.0 * k, y), 37.0 * k, if bare { 0.0 } else { 1.0 });
+        let name = paint_text(ui, pos2(mark.right() + 8.0 * k, y - 6.5 * k), Align2::LEFT_CENTER, "AURIX", display(size), c::TEXT);
+        let rx = paint_text(ui, pos2(name.right() + 5.0 * k, y - 6.5 * k), Align2::LEFT_CENTER, "RX", display(size), c::ACCENT);
+        let line = Rect::from_min_max(pos2(mark.left() - 3.0 * k, y + 8.5 * k), pos2(rx.right() + 3.0 * k, y + 29.0 * k));
+        let p = ui.painter().clone();
+        self.stroke(&p, line, 1.0, Color32::WHITE);
+        (name.union(rx), mark.union(line))
     }
 
     /// AURIX 0.4.31: the community's server, a row of its own between the version and "Support
@@ -269,7 +372,27 @@ fn round_window(r: Option<i32>) -> bool {
     ask.found
 }
 
-fn smooth(t: f32) -> f32 {
+pub(super) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_symbol_has_all_its_faces_and_nothing_around_them() {
+        let image = symbol_image(109);
+        let (w, h) = (image.width(), image.height());
+        assert_eq!((w, h), (135, 109));
+        // A point inside each face, in the symbol's own measure.
+        for ([x, y], [r, g, b]) in [([280.0, 330.0], SYMBOL[0].1), ([520.0, 330.0], SYMBOL[1].1), ([345.0, 480.0], SYMBOL[2].1), ([500.0, 480.0], SYMBOL[3].1)] {
+            let (px, py) = (((x - 42.0) / 5.0) as usize, ((y - 52.0) / 5.0) as usize);
+            assert_eq!(image.pixels()[py * w + px], Color32::from_rgb(r, g, b), "{x} {y}");
+        }
+        for (px, py) in [(0, 0), (w - 1, 0), (w - 1, h - 1), (w / 2, h - 1)] {
+            assert_eq!(image.pixels()[py * w + px].a(), 0, "{px} {py}");
+        }
+    }
 }

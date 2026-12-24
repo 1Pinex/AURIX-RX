@@ -10,6 +10,10 @@
 
 mod chrome;
 mod library_pages;
+mod pad_art;
+mod pad_hint;
+mod pad_mode;
+mod pad_nav;
 mod pages;
 mod shell;
 mod widgets;
@@ -66,10 +70,6 @@ mod ui_colors {
     pub const WARN: Color32 = Color32::from_rgb(251, 191, 36);
     pub const WARN_SOFT: Color32 = Color32::from_rgb(45, 41, 22);
     pub const BAD: Color32 = Color32::from_rgb(248, 113, 113);
-    /// The see-through look (AURIX 0.4.5), over the blur of what is behind the window: a grey
-    /// frame and a page a step darker, as AMD's own panel (premultiplied).
-    pub const GLASS_FRAME: Color32 = Color32::from_rgba_premultiplied(25, 25, 28, 200);
-    pub const GLASS_PAGE: Color32 = Color32::from_rgba_premultiplied(15, 15, 18, 216);
 }
 use ui_colors as c;
 
@@ -139,7 +139,7 @@ const PAGE_KEYS: [(&str, &[&str]); 5] = [
     ("upscaling", &["upscaler", "dlss_model", "fsr_version", "sharpening", "frame_generation"]),
     ("quality", &["texture_detail", "anisotropy", "stream_budget", "draw_scale", "crowd_density", "traffic_density"]),
     ("controls", &["input", "prompts", "first_person", "anti_lag", "keyboard", "mouse_sens", "invert_y", "ds_triggers"]),
-    ("advanced", &["pipelines_all", "pipeline_wait", "mesh_batch", "perf_panel", "audio_lock", "extra"]),
+    ("advanced", &["pipelines_all", "pipeline_wait", "mesh_batch", "pad_mode", "pad_full", "pad_sound", "pad_volume", "perf_panel", "audio_lock", "extra"]),
 ];
 
 /// The rail's width and the footer's height.
@@ -278,6 +278,31 @@ fn glass_behind() -> bool {
     accent(3, 0, 0)
 }
 
+/// AURIX 0.4.32: this thread's window, as large as its screen, made a line taller than it. One of exactly the screen's size
+/// can be shown by the card's driver on its own, past Windows: what is behind it is then black.
+fn past_the_screen() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowRect, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
+    unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: a window of this thread; rectangles of ours to fill.
+        unsafe {
+            let mut at = RECT::default();
+            let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if IsWindowVisible(hwnd) != 0 && GetWindowRect(hwnd, &mut at) != 0 && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut screen) != 0 {
+                let s = screen.rcMonitor;
+                if (at.left, at.top, at.right, at.bottom) == (s.left, s.top, s.right, s.bottom) {
+                    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, s.right - s.left, s.bottom - s.top + 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+        1
+    }
+    // SAFETY: the windows of this thread, each given to `each`.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), 0) };
+}
+
 /// AURIX 0.4.31: what is behind the window shown as it is, without blur, where the window is
 /// see-through (the opening card's corners): 2, ACCENT_ENABLE_TRANSPARENTGRADIENT, with the
 /// gradient (flag 2) wholly see-through.
@@ -414,7 +439,8 @@ pub struct App {
     /// The window is cut to the card's shape.
     rounded: bool,
     full_size: [f32; 2],
-    mark: Option<egui::TextureHandle>,
+    symbol: Vec<(usize, egui::TextureHandle)>,
+    strokes: Vec<([usize; 2], egui::TextureHandle)>,
     root: Root,
     lang: Lang,
     s: Settings,
@@ -425,6 +451,8 @@ pub struct App {
     /// the frame and the page are drawn see-through.
     transparent: bool,
     glass: bool,
+    /// How the window was as that was last set (in front, maximized, put away, the whole screen), and when to try again.
+    glass_at: (Option<[bool; 4]>, f64),
     hw_rx: Option<Receiver<Hardware>>,
     page: usize,
     frames: u32,
@@ -443,6 +471,9 @@ pub struct App {
     /// Whether the game ran at the last look ([`App::poll`]), and when that was: when it ends
     /// while the launcher is open, what its F10 menu changed is taken back.
     game_was_running: bool,
+    /// What is changed here while it runs, on its way to it; whether the window was in front.
+    to_game: crate::live::Live,
+    was_front: bool,
     game_checked: Option<std::time::Instant>,
     /// AURIX 0.4.4: STOP pressed, the game closing on a thread of its own: the processes that
     /// could not be ended.
@@ -488,6 +519,10 @@ pub struct App {
     letters: Vec<Lang>,
     lang_open: bool,
     toast: Option<Toast>,
+    /// AURIX 0.4.32: the launcher by a pad.
+    pad: pad_nav::PadNav,
+    /// AURIX 0.4.32: its version for a pad.
+    mode: pad_mode::PadMode,
     /// `--act menu` and `--act lang`: PLAY's menu or the languages opened for a picture.
     menu_ask: bool,
     lang_ask: bool,
@@ -519,6 +554,9 @@ impl App {
         // What the F10 menu changed in the game's files since the last PLAY (saved as the
         // launcher's own at the first frame: `saved` is the file as it was).
         let mut s = loaded.clone();
+        if !paths::game_running() {
+            crate::live::settle(&s, root.layer.as_ref());
+        }
         play::sync_from_game(&mut s, root.layer.as_ref());
         // AURIX's preset as the base launcher ran it, made AURIX's own choice; the game's file
         // written to match at once (or when the game that runs ends), so that its `fsr` is not
@@ -563,6 +601,8 @@ impl App {
         App {
             saved: loaded,
             game_was_running: false,
+            to_game: crate::live::Live::default(),
+            was_front: true,
             game_checked: None,
             stopping: None,
             adopt_unwritten,
@@ -572,11 +612,13 @@ impl App {
             hw: None,
             transparent: false,
             glass: false,
+            glass_at: (None, 0.0),
             opened_at: None,
             splash_done: false,
             rounded: false,
             full_size: [1080.0, 740.0],
-            mark: None,
+            symbol: Vec::new(),
+            strokes: Vec::new(),
             hw_rx: Some(rx),
             page,
             frames: 0,
@@ -611,6 +653,8 @@ impl App {
             lang_open: false,
             lang_ask: false,
             toast: None,
+            pad: pad_nav::PadNav::default(),
+            mode: pad_mode::PadMode::default(),
             menu_ask: false,
             log: LogView { follow: true, ..Default::default() },
             saves_seen: None,
@@ -801,11 +845,10 @@ impl App {
         self.frames += 1;
         if self.frames == 2 {
             dark_title_bar();
-            // AURIX 0.4.31: the blur once the opening card is gone (see `chrome::open_full`).
-            if self.transparent && (self.splash_done || self.shot.is_some()) {
-                self.glass = glass_behind();
-            }
             update::tidy(&self.root);
+            if self.shot.is_none() {
+                self.start_pads(ctx);
+            }
         }
         if self.frames != 3 {
             return;
@@ -905,6 +948,8 @@ impl App {
                     "crowd_density" => self.t("crowd"),
                     "traffic_density" => self.t("traffic"),
                     "smooth" => self.t("smooth"),
+                    "console" => self.t("console"),
+                    "frame_generation" => self.t("framegen"),
                     _ => self.t("texture"),
                 };
                 lines.push(format!("{name}: {}  ->  {}", self.label_of(key, &now), self.label_of(key, &want)));
@@ -1005,6 +1050,8 @@ impl App {
             }
             "fsr_version" => vec![("newest".into(), t("v_newest")), ("3.1".into(), "FSR 3.1".into())],
             "dlss_model" => vec![("e".into(), t("v_model_e")), ("k".into(), "Preset K".into())],
+            "glass_see" => (0..=8).map(|n| ((n * 10).to_string(), format!("{}%", n * 10))).collect(),
+            "pad_volume" => (1..=10).map(|n| ((n * 10).to_string(), format!("{}%", n * 10))).collect(),
             "sharpening" => {
                 let mut v = vec![("default".to_owned(), t("v_sharp_default")), ("off".to_owned(), t("v_off_f"))];
                 for x in ["0.2", "0.4", "0.6", "0.8"] {
@@ -1014,12 +1061,11 @@ impl App {
                 v
             }
             "frame_generation" => {
-                let mut v = vec![
-                    ("off".to_owned(), t("v_off_f")),
-                    ("fsr 2x".to_owned(), "FSR 2×".to_owned()),
-                ];
-                for n in ["2", "3", "4"] {
-                    v.push((format!("mvfg {n}x"), format!("MVFG {n}×")));
+                let mut v = vec![("off".to_owned(), t("v_off_f"))];
+                for (maker, name) in [("fsr", "FSR"), ("mvfg", "MVFG")] {
+                    for n in ["2", "3", "4"] {
+                        v.push((format!("{maker} {n}x"), format!("{name} {n}×")));
+                    }
                 }
                 if self.has_nvidia {
                     v.push(("dlss 2x".into(), "DLSS 2×".into()));
@@ -1338,6 +1384,7 @@ impl App {
                 // AURIX 0.4.29: F10's changes first, then the session's measure, so that its cost
                 // is the settings it was played with (F10's), not the ones PLAY started it with.
                 let before = self.s.clone();
+                crate::live::settle(&self.s, self.root.layer.as_ref());
                 let changed = play::sync_from_game(&mut self.s, self.root.layer.as_ref());
                 // The game was another launcher's run: its file's upscaler is that launcher's.
                 if self.adopt_unwritten {
@@ -1524,7 +1571,7 @@ impl App {
             });
         });
         if busy.is_none() {
-            if !go && !game && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            if !go && !later && !notes && !game && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 go = true;
             }
             if shown.should_close() && !shown.backdrop_response.clicked() {
@@ -1569,6 +1616,7 @@ impl App {
                 out = i.key_pressed(Key::Escape);
             }
         });
+        // (START on a pad, wherever it is on the window.)
         if busy {
             return false;
         }
@@ -1673,18 +1721,27 @@ impl eframe::App for App {
         if self.glass || (self.transparent && !self.splash_done) { [0.0; 4] } else { c::FRAME.to_normalized_gamma_f32() }
     }
 
+    /// AURIX 0.4.32: what a pad did, as the keys it stands for.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.pad_input(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl App {
+    /// A frame of the window.
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.first_frames(&ctx);
+        self.keep_glass(&ctx);
         self.poll(&ctx);
         if self.splash(&ctx) {
             return;
         }
         self.screenshot(&ctx);
-        let enter = self.keys(&ctx);
-        if self.page_at == f64::INFINITY {
-            self.page_at = ui.input(|i| i.time);
-        }
         // The chosen language's own letters first (the same sign is drawn differently in Chinese
         // and in Japanese), the others' only while the list shows their names.
         let mut letters: Vec<Lang> = Some(self.lang).filter(|l| l.asian()).into_iter().collect();
@@ -1696,11 +1753,83 @@ impl eframe::App for App {
             self.letters = letters;
             ctx.request_repaint();
         }
-        let (frame, page_fill) = if self.glass { (c::GLASS_FRAME, c::GLASS_PAGE) } else { (c::FRAME, c::PAGE) };
-        egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.footer(ui, &ctx));
+        if self.mode_screen(ui, &ctx) {
+            // The window takes another size: the dark until it has it.
+            ctx.request_repaint();
+        } else if !self.draw_pad_version(ui, &ctx) {
+            self.draw_pages(ui, &ctx);
+        }
+        self.show_toast(&ctx);
+        if !self.mode_full() {
+            self.title_bar(&ctx);
+        }
+        self.show_update(&ctx);
+        if let Some(then) = self.show_dialog(&ctx) {
+            self.run(then, &ctx);
+            ctx.request_repaint();
+        }
+        self.pad_after(&ctx);
+        if self.s != self.saved {
+            if self.game_was_running {
+                self.to_game.changed(&self.saved);
+            }
+            let _ = self.s.save(&self.root.ini());
+            self.saved = self.s.clone();
+        }
+        self.with_the_game(&ctx);
+    }
+
+    /// AURIX 0.4.32: while the game runs, what is changed here goes to it, and what F10 changed
+    /// there shows here as the window comes to the front.
+    fn with_the_game(&mut self, ctx: &egui::Context) {
+        let front = ctx.input(|i| i.focused);
+        let came = front && !std::mem::replace(&mut self.was_front, front);
+        if !self.game_was_running {
+            self.to_game = Default::default();
+            return;
+        }
+        if let Some(told) = self.to_game.step(&self.s, self.root.layer.as_ref()) {
+            // (Not over a note whose button puts choices back.)
+            if self.toast.as_ref().is_none_or(|t| t.undo.is_empty()) {
+                self.note(self.t(if told == crate::live::Told::Now { "live_now" } else { "live_next" }), Vec::new());
+                ctx.request_repaint();
+            }
+        }
+        if !self.to_game.idle() {
+            ctx.request_repaint_after(crate::live::STILL / 2);
+        } else if came && !self.adopt_unwritten && !play::sync_from_game(&mut self.s, self.root.layer.as_ref()).is_empty() {
+            let _ = self.s.save(&self.root.ini());
+            self.saved = self.s.clone();
+            ctx.request_repaint();
+        }
+    }
+
+    /// The usual version: the rail, the page and the footer.
+    fn draw_pages(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let whole = ui.max_rect();
+        let enter = self.keys(ctx) && !self.pad_version();
+        if self.page_at == f64::INFINITY {
+            self.page_at = ui.input(|i| i.time);
+        }
+        let (frame, page_fill) = if self.glass { self.glass_fill() } else { (c::FRAME, c::PAGE) };
+        egui::Panel::bottom("footer").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.footer(ui, ctx));
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |ui| self.rail(ui));
         egui::Panel::top("gap").exact_size(chrome::BAR_H).show_separator_line(false).frame(egui::Frame::new().fill(frame)).show(ui, |_| {});
-        let page = egui::Frame::new().fill(page_fill).corner_radius(CornerRadius { nw: 14, ne: 0, sw: 0, se: 0 });
+        // AURIX 0.4.32: what the page's rounded corner leaves is the frame's (a see-through window showed the desktop there).
+        const ROUND: f32 = 14.0;
+        let corner = pos2(whole.left() + RAIL_W, whole.top() + chrome::BAR_H);
+        let mut wedge = egui::Mesh::default();
+        wedge.colored_vertex(corner, frame);
+        for n in 0..=12u32 {
+            let a = std::f32::consts::FRAC_PI_2 * n as f32 / 12.0;
+            // (Half a point under the page's smooth edge.)
+            wedge.colored_vertex(corner + vec2(ROUND - (ROUND - 0.5) * a.cos(), ROUND - (ROUND - 0.5) * a.sin()), frame);
+            if n > 0 {
+                wedge.add_triangle(0, n, n + 1);
+            }
+        }
+        ui.painter().add(wedge);
+        let page = egui::Frame::new().fill(page_fill).corner_radius(CornerRadius { nw: ROUND as u8, ne: 0, sw: 0, se: 0 });
         egui::CentralPanel::default().frame(page).show(ui, |ui| {
             // Each page keeps where it was scrolled to; the search has its own place.
             let place = if self.filtering() { PAGES.len() } else { self.page };
@@ -1720,35 +1849,29 @@ impl eframe::App for App {
                         0 => self.page_game(ui),
                         P_SAVES => self.page_saves(ui),
                         P_MODS => self.page_mods(ui),
-                        P_LOGS => self.page_logs(ui, &ctx),
+                        P_LOGS => self.page_logs(ui, ctx),
                         P_TOOLS => self.page_tools(ui),
-                        _ if self.filtering() => self.page_found(ui, &ctx),
-                        p => self.settings_page(ui, &ctx, p),
+                        _ if self.filtering() => self.page_found(ui, ctx),
+                        p => self.settings_page(ui, ctx, p),
                     }
                 });
             });
         });
         self.s.set("last_tab", PAGES[self.page].0);
         if enter && self.root.layer.is_some() {
-            self.play_as(&ctx, play::Mode::Usual);
+            self.play_as(ctx, play::Mode::Usual);
         }
-        self.show_toast(&ctx);
-        self.title_bar(&ctx);
-        self.show_update(&ctx);
-        if let Some(then) = self.show_dialog(&ctx) {
-            self.run(then, &ctx);
-            ctx.request_repaint();
-        }
-        if self.s != self.saved {
-            let _ = self.s.save(&self.root.ini());
-            self.saved = self.s.clone();
+        // The version for a pad is coming: its card over all of this.
+        if self.pad_version() {
+            let now = ui.input(|i| i.time);
+            self.presentation(ui, whole, whole.min, now);
         }
     }
 }
 
-/// The window's icon: AURIX's mark, an italic "A" on a dark rounded square (64 x 64, raw
-/// RGBA in `assets/icon64.rgba`); `assets/aurix.ico` is the same mark for the executable. Both
-/// are made by `scripts/gerar_icone_launcher.py` in the AURIX kit.
+/// The window's icon: AURIX's symbol in white over red on a dark rounded square (64 x 64, raw
+/// RGBA in `assets/icon64.rgba`); `assets/aurix.ico` is the same for the executable, its smallest
+/// sizes drawn with a larger symbol.
 pub fn window_icon() -> egui::IconData {
     let rgba = include_bytes!("../assets/icon64.rgba").to_vec();
     egui::IconData { rgba, width: 64, height: 64 }
@@ -1776,6 +1899,55 @@ impl Shot {
 }
 
 impl App {
+    /// AURIX 0.4.32: the blur behind the window as `glass` says, from the frame after the opening card on. It is set again as
+    /// the window comes to the front, back from the taskbar or to another size (Windows can lose it there, and the page
+    /// was then drawn over plain black), and tried again where it was refused.
+    fn keep_glass(&mut self, ctx: &egui::Context) {
+        if !self.transparent || !self.splash_done || self.frames < 2 || self.mode_turning() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let want = self.s.on("glass");
+        let is = ctx.input(|i| {
+            let v = i.viewport();
+            [i.focused, v.maximized == Some(true), v.minimized == Some(true), self.mode_full()]
+        });
+        let moved = self.glass_at.0 != Some(is);
+        if !moved && (want == self.glass || now < self.glass_at.1) {
+            return;
+        }
+        self.glass_at = (Some(is), now + 1.0);
+        let was = self.glass;
+        self.glass = want && glass_behind();
+        if !want && was {
+            accent(0, 0, 0);
+        }
+        if want && self.mode_full() {
+            past_the_screen();
+        }
+        if want && !self.glass {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else if was != self.glass {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The see-through window's frame and page: `glass_see` in a hundred of what is behind shows.
+    fn glass_fill(&self) -> (Color32, Color32) {
+        let see = self.s.get("glass_see").parse::<f32>().unwrap_or(20.0).clamp(0.0, 90.0) / 100.0;
+        let of = |rgb: [f32; 3], k: f32| {
+            let [r, g, b] = rgb.map(|v| (v * k).round() as u8);
+            Color32::from_rgba_premultiplied(r, g, b, (255.0 * k).round() as u8)
+        };
+        (of([31.0, 31.0, 35.0], 1.0 - see), of([18.0, 18.0, 21.0], 1.0 - see * 0.85))
+    }
+
+    /// Started for a pad: its version is there after the opening card.
+    pub fn with_pad(mut self, asked: bool) -> App {
+        self.pad.come = asked.then(std::time::Instant::now);
+        self
+    }
+
     /// The window was made see-through: its background drawn so once the blur is set.
     pub fn with_glass(mut self, transparent: bool) -> App {
         self.transparent = transparent;

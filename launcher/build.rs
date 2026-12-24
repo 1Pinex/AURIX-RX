@@ -1,5 +1,5 @@
-//! The AURIX Launcher's Windows resources: its icon (`assets/aurix.ico`, the orb of the window's
-//! mark) and its version information (AURIX's own version, from this crate's `Cargo.toml`, and
+//! The AURIX Launcher's Windows resources: its icon (`assets/aurix.ico`, the window's
+//! own) and its version information (AURIX's own version, from this crate's `Cargo.toml`, and
 //! the base's, from the root's `VERSION`), compiled by the Windows SDK's `rc.exe` and linked
 //! into the executable. Without `rc.exe` the launcher is built with neither (a warning says so).
 //!

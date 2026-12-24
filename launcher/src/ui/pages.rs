@@ -13,7 +13,29 @@ struct Opt<'a> {
 }
 
 /// The upscalers' modes, as `upscaler` names them.
-const MODES: [(&str, &str); 4] = [("native", "m_native"), ("quality", "m_quality"), ("balanced", "m_balanced"), ("performance", "m_performance")];
+pub(super) const MODES: [(&str, &str); 4] = [("native", "m_native"), ("quality", "m_quality"), ("balanced", "m_balanced"), ("performance", "m_performance")];
+
+/// The note of an upscaler's maker (`fsr`: AMD's files are there), and of a frame generator's.
+pub(super) fn upscaler_note(maker: &str, fsr: bool) -> &'static str {
+    match maker {
+        "fsr" if !fsr => "no_fsr",
+        "fsr" => "up_fsr_note",
+        "xess" => "up_xess_note",
+        "dlss" => "up_dlss_note",
+        _ => "up_game_note",
+    }
+}
+
+pub(super) fn framegen_note(maker: &str, times: &str) -> &'static str {
+    match maker {
+        "off" => "fg_off_note",
+        "mvfg" => "fg_mvfg_note",
+        "xess" => "fg_xess_note",
+        // AURIX 0.4.32: AMD's runtime makes 2x at most; more is MVFG's.
+        "fsr" if times != "2x" => "fg_fsr_more_note",
+        _ => "fg_fsr_note",
+    }
+}
 
 /// The glyph of something to download first.
 const GET: &str = "\u{E896}";
@@ -376,7 +398,7 @@ impl App {
         paint_cut(ui, pos2(r.left(), r.bottom() - 16.0), sub, small(), c::NOTE, r.width());
     }
 
-    fn estimate(&self) -> Option<perf::Estimate> {
+    pub(super) fn estimate(&self) -> Option<perf::Estimate> {
         let h = self.hw.as_ref().filter(|h| !h.gpu.is_empty())?;
         let last = perf::Last::from_text(self.s.get("perf_last"));
         perf::estimate(&self.s, &h.gpu, h.vram_gb, (h.screen_w, h.screen_h), self.threads, last.as_ref())
@@ -492,6 +514,8 @@ impl App {
                 "frame_generation" => "framegen",
                 "texture_detail" => "texture",
                 "stream_budget" => "budget",
+                "crowd_density" => "crowd",
+                "traffic_density" => "traffic",
                 other => other,
             };
             said.push(format!("{} → {}", self.t(title), self.label_of(k, &v)));
@@ -559,6 +583,15 @@ impl App {
         }
     }
 
+    /// DLSS chosen on a card that has none: the same mode of FSR, as PLAY runs it.
+    pub(super) fn no_dlss(&mut self) {
+        let dlss = self.has_nvidia || play::helixsr_dll(self.root.layer.as_ref()).is_some();
+        if !dlss && let Some(m) = self.s.get("upscaler").strip_prefix("dlss ") {
+            let m = m.to_owned();
+            self.s.set("upscaler", format!("fsr {m}"));
+        }
+    }
+
     /// The upscalers and the frame generators, by their maker first and then by how much.
     fn page_upscaling(&mut self, ui: &mut egui::Ui) {
         let layer = self.root.layer.clone();
@@ -566,16 +599,12 @@ impl App {
         let fsr = play::has_fsr(l);
         self.cost_panel(ui);
         if !self.filtering() {
-            self.presets(ui, fsr);
+            self.presets(ui);
         }
         self.section(ui, "grp_aa", false);
         let helixsr = !self.has_nvidia && play::helixsr_dll(l).is_some();
         let dlss = self.has_nvidia || helixsr;
-        // DLSS chosen on a card that has none: the same mode of FSR, as PLAY runs it.
-        if !dlss && let Some(m) = self.s.get("upscaler").strip_prefix("dlss ") {
-            let m = m.to_owned();
-            self.s.set("upscaler", format!("fsr {m}"));
-        }
+        self.no_dlss();
         let cur = self.s.get("upscaler").to_owned();
         let (maker, mode) = cur.split_once(' ').unwrap_or(("fsr", "native"));
         let mut want: Option<deps::Set> = None;
@@ -586,13 +615,7 @@ impl App {
         }
         makers.push(("game", self.t("up_game"), ""));
         let (title, get_tip) = (self.t("upscaler"), self.t("get_first"));
-        let note = self.t(match maker {
-            "fsr" if !fsr => "no_fsr",
-            "fsr" => "up_fsr_note",
-            "xess" => "up_xess_note",
-            "dlss" => "up_dlss_note",
-            _ => "up_game_note",
-        });
+        let note = self.t(upscaler_note(maker, fsr));
         self.option(ui, &Opt { key: "upscaler", title, note }, |ui, v| {
             let Some((id, mark)) = maker_seg(ui, "upscaler_maker", &makers, maker, get_tip) else { return };
             if !mark.is_empty() {
@@ -639,12 +662,7 @@ impl App {
             makers.push(("dlss", "DLSS", ""));
         }
         let title = self.t("framegen");
-        let note = self.t(match maker {
-            "off" => "fg_off_note",
-            "mvfg" => "fg_mvfg_note",
-            "xess" => "fg_xess_note",
-            _ => "fg_fsr_note",
-        });
+        let note = self.t(framegen_note(maker, times));
         self.option(ui, &Opt { key: "frame_generation", title, note }, |ui, v| {
             let Some((id, mark)) = maker_seg(ui, "framegen_maker", &makers, maker, get_tip) else { return };
             if !mark.is_empty() {
@@ -652,11 +670,11 @@ impl App {
             } else if id == "off" {
                 "off".clone_into(v);
             } else if id != maker {
-                *v = format!("{id} {}", if matches!(id, "mvfg" | "xess") { times } else { "2x" });
+                *v = format!("{id} {}", if id == "dlss" { "2x" } else { times });
             }
         });
         let now = self.s.get("frame_generation").to_owned();
-        if !self.filtering() && let Some((m, _)) = now.split_once(' ').filter(|(m, _)| matches!(*m, "mvfg" | "xess")) {
+        if !self.filtering() && let Some((m, _)) = now.split_once(' ').filter(|(m, _)| matches!(*m, "fsr" | "mvfg" | "xess")) {
             let items: Vec<Seg> = ["2", "3", "4"].iter().map(|n| Seg::new(format!("{n}×"), now == format!("{m} {n}x"))).collect();
             let mut picked = None;
             card(ui, self.t("fg_times"), self.t("fg_times_note"), true, |ui| picked = segmented(ui, "framegen_times", &items));
@@ -669,13 +687,16 @@ impl App {
         }
     }
 
-    /// One click for the upscaler, or for a small card.
-    fn presets(&mut self, ui: &mut egui::Ui, fsr: bool) {
+    /// The quick choices, for the upscaler or for a small card: each one's segment and what it sets.
+    pub(super) fn preset_list(&self) -> Vec<(Seg, Vec<(&'static str, &'static str)>)> {
+        let fsr = play::has_fsr(self.root.layer.as_ref());
         let base = [("pre_fps", "fsr performance", "v_fsr_performance"), ("pre_balanced", "fsr quality", "v_fsr_quality"), ("pre_best", "fsr native", "v_fsr_native")];
-        let mut items = vec![Seg { tip: self.t("pre_aurix_tip").to_owned(), ..Seg::new(self.t("pre_aurix"), self.s.get("upscaler") == play::GAME_NATIVE) }];
+        let own = Seg { tip: self.t("pre_aurix_tip").to_owned(), ..Seg::new(self.t("pre_aurix"), self.s.get("upscaler") == play::GAME_NATIVE) };
+        let mut items = vec![(own, vec![("upscaler", play::GAME_NATIVE)])];
         for (key, value, label) in base {
             let sel = self.s.get("upscaler") == value && self.s.get("fsr_version") == "newest" && self.s.get("sharpening") == "default";
-            items.push(Seg { enabled: fsr, tip: fmt(self.t("pre_tip"), &[self.t(label)]), ..Seg::new(self.t(key), sel) });
+            let seg = Seg { enabled: fsr, tip: fmt(self.t("pre_tip"), &[self.t(label)]), ..Seg::new(self.t(key), sel) };
+            items.push((seg, vec![("upscaler", value), ("fsr_version", "newest"), ("sharpening", "default")]));
         }
         // One click for the 4 to 6 GB cards (RX 5500, 5600) and the six-core processors.
         const LIGHT: &[(&str, &str)] = &[
@@ -690,7 +711,13 @@ impl App {
             ("crowd_density", "25%"),
             ("traffic_density", "25%"),
         ];
-        items.push(Seg { enabled: fsr, tip: self.t("pre_light_tip").to_owned(), ..Seg::new(self.t("pre_light"), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v)) });
+        items.push((Seg { enabled: fsr, tip: self.t("pre_light_tip").to_owned(), ..Seg::new(self.t("pre_light"), LIGHT.iter().all(|&(k, v)| self.s.get(k) == v)) }, LIGHT.to_vec()));
+        items
+    }
+
+    /// One click for the upscaler, or for a small card.
+    fn presets(&mut self, ui: &mut egui::Ui) {
+        let items: Vec<Seg> = self.preset_list().into_iter().map(|p| p.0).collect();
         let mut picked = None;
         // AURIX 0.4.31: none of them as it is (a choice changed after one, or an upscaler of its
         // own): a "Custom" tag beside the title and its line under it; the row itself keeps its
@@ -699,18 +726,20 @@ impl App {
         let note = if custom { self.t("pre_custom_tip").to_owned() } else { items.iter().find(|i| i.picked).map_or_else(String::new, |i| i.tip.clone()) };
         let extra = Extra { new: custom.then(|| self.t("pre_custom")), reset: None };
         row(ui, self.t("presets_row"), &note, true, &extra, |ui| picked = segmented(ui, "presets", &items));
-        let Some(n) = picked else { return };
-        let want: Vec<(&str, &str)> = match n {
-            0 => vec![("upscaler", play::GAME_NATIVE)],
-            n if n <= base.len() => vec![("upscaler", base[n - 1].1), ("fsr_version", "newest"), ("sharpening", "default")],
-            _ => LIGHT.to_vec(),
-        };
+        if let Some(n) = picked {
+            self.take_preset(n);
+        }
+    }
+
+    /// The quick choice `n` taken, with a note that can put back what it changed.
+    pub(super) fn take_preset(&mut self, n: usize) {
+        let Some((seg, want)) = self.preset_list().into_iter().nth(n) else { return };
         let undo: Vec<(String, String)> = want.iter().filter(|(k, v)| self.s.get(k) != *v).map(|(k, _)| ((*k).to_owned(), self.s.get(k).to_owned())).collect();
         for (k, v) in want {
             self.s.set(k, v);
         }
         if !undo.is_empty() {
-            self.note(fmt(self.t("pre_done"), &[&items[n].label]), undo);
+            self.note(fmt(self.t("pre_done"), &[&seg.label]), undo);
         }
     }
 
@@ -766,6 +795,23 @@ impl App {
         self.switch(ui, "pipelines_all", "all_pipes", "all_pipes_note");
         self.choice(ui, "pipeline_wait", "wait", "wait_note");
         self.choice(ui, "mesh_batch", "mesh_batch", "mesh_batch_note");
+        // AURIX 0.4.32: the launcher's own version for a pad, and the way into it by the mouse.
+        self.section(ui, "grp_pad", false);
+        self.switch(ui, "pad_mode", "pad_mode", "pad_mode_note");
+        if self.s.on("pad_mode") {
+            self.switch(ui, "pad_full", "pad_full", "pad_full_note");
+            self.switch(ui, "pad_sound", "pad_sound", "pad_sound_note");
+            if self.s.on("pad_sound") {
+                self.choice(ui, "pad_volume", "pad_volume", "pad_volume_note");
+            }
+            if !self.filtering() {
+                let mut open = false;
+                card(ui, self.t("pad_mode_open"), "", true, |ui| open = button(ui, self.t("b_open"), false, 120.0, 36.0).clicked());
+                if open {
+                    self.open_pad_version(ui, true);
+                }
+            }
+        }
         self.section(ui, "grp_debug", false);
         self.choice(ui, "perf_panel", "perf", "perf_note");
         self.choice(ui, "audio_lock", "audio_lock", "audio_lock_note");
@@ -926,6 +972,9 @@ impl App {
             toggle(ui, &mut glass);
         });
         self.s.set("glass", if glass { "on" } else { "off" });
+        if glass {
+            self.choice(ui, "glass_see", "glass_see", "glass_see_note");
+        }
         let rows = [("t_reset", "t_reset_note", "b_reset", "reset"), ("t_page", "t_page_note", "b_open", "page"), ("t_support", "t_support_note", "b_support", "support"), ("t_discord", "t_discord_note", "b_discord", "discord")];
         for (title, note, label, what) in rows {
             card(ui, self.t(title), self.t(note), true, |ui| {

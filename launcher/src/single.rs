@@ -25,6 +25,11 @@ fn name(dir: &Path) -> String {
     format!("Local\\AURIX-RX-Launcher-{h:016x}")
 }
 
+/// The name of the event the game sets for the pad's middle button twice in it: one for each folder, as the lock's.
+pub fn pad_event(dir: &Path) -> String {
+    name(dir).replace("-Launcher-", "-Pad-")
+}
+
 /// The folder's lock, waited for up to `wait_ms`: its handle, or None when another launcher
 /// holds it.
 fn hold(dir: &Path, wait_ms: u32) -> Option<usize> {
@@ -78,8 +83,8 @@ pub fn release() {
     let_go(std::mem::take(&mut *held));
 }
 
-/// The folder of the program the process `pid` runs, if it can be read.
-fn folder_of(pid: u32) -> Option<std::path::PathBuf> {
+/// The program the process `pid` runs, if it can be read.
+pub fn program_of(pid: u32) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     let mut buf = vec![0u16; 32_768];
@@ -94,7 +99,12 @@ fn folder_of(pid: u32) -> Option<std::path::PathBuf> {
         CloseHandle(h);
         ok
     };
-    read.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])).parent().map(Path::to_path_buf))?
+    read.then(|| String::from_utf16_lossy(&buf[..len as usize]).into())
+}
+
+/// The folder that program is in.
+fn folder_of(pid: u32) -> Option<std::path::PathBuf> {
+    program_of(pid)?.parent().map(Path::to_path_buf)
 }
 
 /// Brings the launcher that holds the folder's lock forward (the window with the launcher's
@@ -136,6 +146,8 @@ mod tests {
         assert_eq!(a, name(Path::new(r"c:\jogos\aurix-beta-1.0.8\")));
         assert_eq!(a, name(Path::new("C:/Jogos/AURIX-beta-1.0.8/")));
         assert_ne!(a, name(Path::new(r"C:\Jogos\AURIX-beta-1.0.9")));
+        // The same in the game's own test.
+        assert_eq!(pad_event(Path::new(r"C:\Jogos\AURIX")), "Local\\AURIX-RX-Pad-2b220991aaacfa8b");
         assert!(a.starts_with("Local\\AURIX-RX-Launcher-") && !a["Local\\".len()..].contains('\\'));
     }
 

@@ -511,6 +511,14 @@ pub fn stamp_now() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
+/// The hour, the minute and the second of the local time now.
+pub fn clock() -> [u16; 3] {
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: a sized structure.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    [t.wHour, t.wMinute, t.wSecond]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
