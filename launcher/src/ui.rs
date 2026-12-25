@@ -478,6 +478,8 @@ pub struct App {
     /// AURIX 0.4.4: STOP pressed, the game closing on a thread of its own: the processes that
     /// could not be ended.
     stopping: Option<Receiver<Vec<u32>>>,
+    /// AURIX 0.4.33: the game that is being closed is opened again.
+    again: bool,
     /// AURIX's preset adopted from the base launcher's (`extra`) and the game's file not yet
     /// written to match (the game ran): written when it ends, in place of what it holds.
     adopt_unwritten: bool,
@@ -605,6 +607,7 @@ impl App {
             was_front: true,
             game_checked: None,
             stopping: None,
+            again: false,
             adopt_unwritten,
             s,
             lang,
@@ -1272,6 +1275,12 @@ impl App {
         self.stopping = Some(rx);
     }
 
+    /// AURIX 0.4.33: the game closed as STOP does, then started as PLAY does, with what was changed meanwhile.
+    fn restart_game(&mut self) {
+        self.stop_game();
+        self.again = self.stopping.is_some();
+    }
+
     /// NVIDIA's shader heap for `larp.exe`: asked about while it is under 1 GB (and once more
     /// after a crash with the card stopped, where it was declined). Never blocks the start:
     /// true when it asks, the start going on from either answer.
@@ -1395,6 +1404,10 @@ impl App {
                 self.tell_from_game(&before, &changed);
             }
             self.game_was_running = running;
+            // Closed to be opened again: its own changes are taken by now.
+            if !running && self.stopping.is_none() && std::mem::take(&mut self.again) {
+                self.play_as(ctx, play::Mode::Usual);
+            }
             // launcher.ini changed by another program (a preset applied while the launcher was
             // open): its choices and the game's file taken back, so that PLAY does not write the
             // old ones over them. The preset script writes the game's file first.
@@ -1410,7 +1423,9 @@ impl App {
             self.stopping = None;
             // Looked at again at once: STOP goes away and F10's changes are taken back.
             self.game_checked = None;
+            ctx.request_repaint();
             if !left.is_empty() {
+                self.again = false;
                 self.say(self.t("m_stop_stuck").to_owned(), Kind::Error);
             }
         }

@@ -38,22 +38,26 @@ impl App {
         let top = logo.bottom() + 20.0;
         let lang_y = rect.bottom() - 10.0 - 34.0;
         let card_top = lang_y - 8.0 - 52.0;
-        // AURIX 0.4.19: "Support AURIX" over the version, while the window has room for it.
-        // AURIX 0.4.31: the community's row between the version and "Support AURIX".
+        // AURIX 0.4.19: "Support AURIX" over the version; AURIX 0.4.31: the community's row between the two.
+        // AURIX 0.4.33: both are always there. With less room the pages come closer together, then lose their titles,
+        // then the two share one row, and last the version's card goes (the System page has it too).
         let community_top = card_top - 8.0 - 40.0;
         let support_top = community_top - 8.0 - 52.0;
         let n_pages = PAGES.len() as f32;
         let group_h = 26.0;
         let fits = |bottom: f32, groups: bool| (bottom - 8.0 - top - if groups { group_h * RAIL_GROUPS.len() as f32 } else { 0.0 }) / n_pages;
-        let (step, groups, show_card, show_support) = if fits(support_top, true) >= 31.0 {
-            (fits(support_top, true).min(42.0), true, true, true)
-        } else if fits(card_top, true) >= 33.0 {
-            (fits(card_top, true).min(42.0), true, true, false)
-        } else if fits(lang_y, true) >= 31.0 {
-            (fits(lang_y, true).min(42.0), true, false, false)
-        } else {
-            (fits(lang_y, false).max(27.0), false, false, false)
-        };
+        const PAIR: f32 = 34.0;
+        let over_card = card_top - 8.0 - PAIR;
+        let (links_top, groups, show_card, cards) = [
+            (support_top, true, true, true),
+            (support_top, false, true, true),
+            (over_card, true, true, false),
+            (over_card, false, true, false),
+        ]
+        .into_iter()
+        .find(|&(bottom, groups, ..)| fits(bottom, groups) >= 29.0)
+        .unwrap_or((lang_y - 8.0 - PAIR, false, false, false));
+        let step = fits(links_top, groups).clamp(25.0, 42.0);
         let marks = self.marks();
         let base = ui.scope_id();
         let mut y = top;
@@ -99,26 +103,34 @@ impl App {
         if show_card {
             self.rail_version(ui, Rect::from_min_size(pos2(rect.left() + 12.0, card_top), vec2(rect.width() - 24.0, 52.0)));
         }
-        if show_support {
-            self.rail_community(ui, Rect::from_min_size(pos2(rect.left() + 12.0, community_top), vec2(rect.width() - 24.0, 40.0)));
-            self.rail_support(ui, Rect::from_min_size(pos2(rect.left() + 12.0, support_top), vec2(rect.width() - 24.0, 52.0)));
+        let (left, wide) = (rect.left() + 12.0, rect.width() - 24.0);
+        if cards {
+            self.rail_community(ui, Rect::from_min_size(pos2(left, community_top), vec2(wide, 40.0)), false);
+            self.rail_support(ui, Rect::from_min_size(pos2(left, support_top), vec2(wide, 52.0)), false);
+        } else {
+            let first = (wide * 0.55).round();
+            self.rail_support(ui, Rect::from_min_size(pos2(left, links_top), vec2(first, PAIR)), true);
+            self.rail_community(ui, Rect::from_min_size(pos2(left + first + 6.0, links_top), vec2(wide - first - 6.0, PAIR)), true);
         }
     }
 
     /// AURIX 0.4.19: "Support AURIX", in AURIX's red over the version, opening the support page
-    /// in the browser.
-    fn rail_support(&mut self, ui: &mut egui::Ui, card: Rect) {
-        let resp = ui.interact(card, ui.scope_id().with("support"), Sense::click()).on_hover_text(self.t("t_support_note")).on_hover_cursor(egui::CursorIcon::PointingHand);
+    /// in the browser. `brief`: its sign and one word, where the two links share a row.
+    fn rail_support(&mut self, ui: &mut egui::Ui, card: Rect, brief: bool) {
+        let resp = ui.interact(card, egui::Id::unique("rail_support"), Sense::click()).on_hover_text(self.t("t_support_note")).on_hover_cursor(egui::CursorIcon::PointingHand);
         let t = fade(ui, resp.id, resp.hovered());
         let fill = if resp.is_pointer_button_down_on() { c::ACCENT_DOWN } else { mix(c::ACCENT, c::ACCENT_HOVER, t) };
         ui.painter().rect_filled(card, CornerRadius::same(8), fill);
+        if resp.clicked() {
+            paths::open(paths::SUPPORT_URL);
+        }
+        if brief {
+            return link_word(ui, card, "\u{EB52}", self.t("b_support"), c::ACCENT_FG);
+        }
         paint_text(ui, pos2(card.left() + 22.0, card.center().y), Align2::CENTER_CENTER, "\u{EB52}", icon(15.0), c::ACCENT_FG);
         let (tx, room) = (card.left() + 43.0, card.width() - 43.0 - 10.0);
         paint_cut(ui, pos2(tx, card.top() + 8.0), self.t("support_card"), strong(), c::ACCENT_FG, room);
         paint_cut(ui, pos2(tx, card.top() + 28.0), self.t("support_card_sub"), small(), c::ACCENT_FG.gamma_multiply(0.85), room);
-        if resp.clicked() {
-            paths::open(paths::SUPPORT_URL);
-        }
     }
 
     /// The language, at the rail's bottom.
@@ -388,7 +400,6 @@ impl App {
             let label = if busy { self.t("stopping") } else { self.t("stop") };
             let w = (text_w(ui, label, head_font(14.0)) + 58.0).max(124.0);
             let r = Rect::from_min_size(pos2(play_rect.left() - 12.0 - w, rect.center().y - 23.0), vec2(w, 46.0));
-            anchor = r.left();
             let resp = ui.interact(r, ui.scope_id().with("stop"), if busy { Sense::hover() } else { Sense::click() });
             let t = fade(ui, resp.id, resp.hovered() && !busy);
             ui.painter().rect_filled(r, CornerRadius::same(10), mix(c::RAISE, c::RAISE_HI, t));
@@ -398,6 +409,20 @@ impl App {
             paint_text(ui, pos2(left + 21.0, r.center().y), Align2::LEFT_CENTER, label, head_font(14.0), if busy { c::SUBTLE } else { c::TEXT });
             if !busy && resp.on_hover_text(self.t("stop_tip")).clicked() {
                 self.stop_game();
+            }
+            // Beside it, the same and then PLAY: for what only the next start takes.
+            let label = self.t("restart");
+            let w = text_w(ui, label, head_font(14.0)) + 58.0;
+            let r = Rect::from_min_size(pos2(r.left() - 10.0 - w, r.top()), vec2(w, 46.0));
+            anchor = r.left();
+            let resp = ui.interact(r, ui.scope_id().with("restart"), if busy { Sense::hover() } else { Sense::click() });
+            let t = fade(ui, resp.id, resp.hovered() && !busy);
+            ui.painter().rect_filled(r, CornerRadius::same(10), mix(c::RAISE, c::RAISE_HI, t));
+            let left = r.center().x - (23.0 + text_w(ui, label, head_font(14.0))) / 2.0;
+            paint_text(ui, pos2(left + 6.5, r.center().y), Align2::CENTER_CENTER, "\u{E72C}", icon(13.0), if busy { c::SUBTLE } else { c::ACCENT });
+            paint_text(ui, pos2(left + 23.0, r.center().y), Align2::LEFT_CENTER, label, head_font(14.0), if busy { c::SUBTLE } else { c::TEXT });
+            if !busy && resp.on_hover_text(self.t("restart_tip")).clicked() {
+                self.restart_game();
             }
         }
         // The state, bottom left (a click on "something is missing" opens what).
@@ -444,11 +469,29 @@ impl App {
         }
     }
 
+    /// How far the preparation is, in words: what is made of how many, and the time left.
+    pub(super) fn prep_words(&self, run: &crate::prepare::Run) -> String {
+        use crate::prepare::Phase;
+        let (st, sep) = (run.state, self.lang.marks().0);
+        match st.phase {
+            Phase::Starting => self.t("prep_starting").to_owned(),
+            Phase::Saving | Phase::Done | Phase::Stopped => self.t("prep_saving").to_owned(),
+            Phase::Making => {
+                let count = fmt(self.t("prep_count"), &[&paths::thousands(st.made, sep), &paths::thousands(st.of, sep)]);
+                match run.left_s() {
+                    Some(s) if s >= 60 => format!("{count}  ·  {}", fmt(self.t("prep_left_min"), &[&s.div_ceil(60).to_string()])),
+                    Some(_) => format!("{count}  ·  {}", self.t("prep_left_less")),
+                    None => count,
+                }
+            }
+        }
+    }
+
     /// The footer while the shaders are prepared: what is made, the bar, the time left, Cancel.
     fn prep_footer(&mut self, ui: &mut egui::Ui, rect: Rect) {
         use crate::prepare::Phase;
         let Some(run) = &self.prep else { return };
-        let (st, stopping, then_play, left) = (run.state, run.stopping(), run.then_play, run.left_s());
+        let (st, stopping, then_play) = (run.state, run.stopping(), run.then_play);
         let part = run.part();
         let cancel = self.t("prep_cancel");
         let bw = (text_w(ui, cancel, strong()) + 32.0).max(120.0);
@@ -476,19 +519,7 @@ impl App {
         } else {
             bar(ui, track, 0.0, t, c::ACCENT);
         }
-        let sep = self.lang.marks().0;
-        let line = match st.phase {
-            Phase::Starting => self.t("prep_starting").to_owned(),
-            Phase::Saving | Phase::Done | Phase::Stopped => self.t("prep_saving").to_owned(),
-            Phase::Making => {
-                let count = fmt(self.t("prep_count"), &[&paths::thousands(st.made, sep), &paths::thousands(st.of, sep)]);
-                match left {
-                    Some(s) if s >= 60 => format!("{count}  ·  {}", fmt(self.t("prep_left_min"), &[&s.div_ceil(60).to_string()])),
-                    Some(_) => format!("{count}  ·  {}", self.t("prep_left_less")),
-                    None => count,
-                }
-            }
-        };
+        let line = self.prep_words(run);
         paint_cut(ui, pos2(x0, rect.top() + 47.0), &line, small(), c::MUTED, x1 - x0);
         if stop && let Some(run) = &mut self.prep {
             run.stop();
@@ -541,4 +572,13 @@ impl App {
 /// A card's name without its maker's words: "Radeon RX 5700 XT".
 pub fn gpu_short(gpu: &str) -> String {
     gpu.trim_start_matches("AMD ").trim_start_matches("NVIDIA ").trim_end_matches(" Graphics").replace("(TM)", "").trim().to_owned()
+}
+
+/// A link's sign and word in the middle of its button, cut to its room.
+pub(super) fn link_word(ui: &mut egui::Ui, r: Rect, sign: &str, word: &str, ink: Color32) {
+    let f = font(12.5, "semibold");
+    let w = text_w(ui, word, f.clone()).min(r.width() - 31.0);
+    let left = r.center().x - (w + 19.0) / 2.0;
+    paint_text(ui, pos2(left + 6.5, r.center().y), Align2::CENTER_CENTER, sign, icon(12.5), ink);
+    paint_cut(ui, pos2(left + 19.0, r.center().y - 8.5), word, f, ink, w + 1.0);
 }

@@ -53,6 +53,12 @@ pub(super) enum Stage {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Play,
+    /// PLAY without its wait for the shaders.
+    Now,
+    /// The shaders made ready here; `true`: then the game.
+    Prepare(bool),
+    Cancel,
+    Restart,
     Stop,
     Reco,
     Out,
@@ -61,7 +67,10 @@ enum Act {
 impl Act {
     fn sign(self) -> &'static str {
         match self {
-            Act::Play => "\u{E768}",
+            Act::Play | Act::Now => "\u{E768}",
+            Act::Prepare(_) => "\u{E9F5}",
+            Act::Cancel => "\u{E711}",
+            Act::Restart => "\u{E72C}",
             Act::Stop => "\u{E71A}",
             Act::Reco => "\u{E735}",
             Act::Out => "\u{E962}",
@@ -70,7 +79,7 @@ impl Act {
 
     fn tones(self) -> Tones {
         match self {
-            Act::Play | Act::Stop => RED,
+            Act::Play | Act::Now | Act::Prepare(_) | Act::Cancel | Act::Restart | Act::Stop => RED,
             Act::Reco => GREEN,
             Act::Out => STEEL,
         }
@@ -103,6 +112,9 @@ pub(super) struct PadMode {
     zoom: Option<f32>,
     pictures: Pictures,
 }
+
+/// The first tab's first two are the buttons side by side, PLAY and what goes with it; the tiles come after them.
+const TILES: usize = 2;
 
 enum What {
     /// One of `values` of the setting `key` (`presets`: of the quick choices), `at` the one it has, `now` its name; `tips`,
@@ -215,6 +227,21 @@ fn slant_mesh(x: f32, wide: f32, [top, low]: [f32; 2], [ink, end]: Tones) -> egu
     m.colored_vertex(pos2(x - lean, low), end);
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
+    m
+}
+
+/// A light `wide` across from `x`, slanted as [`slant`]: brightest in its middle, nothing at its sides.
+fn sheen(x: f32, wide: f32, [top, low]: [f32; 2], k: f32) -> egui::Mesh {
+    let lean = (low - top) * 0.372;
+    let mut m = egui::Mesh::default();
+    for (off, ink) in [(0.0, Color32::TRANSPARENT), (0.5, white_light(k)), (1.0, Color32::TRANSPARENT)] {
+        m.colored_vertex(pos2(x + wide * off, top), ink);
+        m.colored_vertex(pos2(x + wide * off - lean, low), ink);
+    }
+    for n in [0, 2] {
+        m.add_triangle(n, n + 1, n + 2);
+        m.add_triangle(n + 2, n + 1, n + 3);
+    }
     m
 }
 
@@ -453,7 +480,8 @@ impl App {
         let here = self.pad_version();
         let room = ctx.content_rect().size() * ctx.zoom_factor();
         let now = ctx.input(|i| i.time);
-        let full = here && !self.mode.quiet && self.s.on("pad_full");
+        // (Never over the game: two windows as large as the screen, one see-through, and Windows stopped drawing this one.)
+        let full = here && !self.mode.quiet && !self.mode_with_game() && self.s.on("pad_full");
         if full != self.mode.full {
             self.mode.full = full;
             self.mode.turning = Some((room, now));
@@ -489,6 +517,11 @@ impl App {
     #[cfg(test)]
     pub(super) fn mode_rows_count(&self) -> usize {
         self.mode_lines(self.mode.tab).len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mode_words(&self, tab: usize) -> Vec<String> {
+        self.mode_lines(tab).into_iter().map(|l| l.title).collect()
     }
 
     /// How many choices the picked row has.
@@ -547,10 +580,12 @@ impl App {
             // The first tab: PLAY, and the tiles side by side under it.
             Key::Up | Key::Down | Key::Left | Key::Right if tab == 0 => {
                 let to = match (key, at) {
-                    (Key::Up, 1..) => 0,
-                    (Key::Down, 0) => self.mode.tile.clamp(1, lines.len() - 1),
-                    (Key::Left, 2..) => at - 1,
-                    (Key::Right, 1..) => (at + 1).min(lines.len() - 1),
+                    (Key::Up, TILES..) => 0,
+                    (Key::Down, 0..TILES) => self.mode.tile.clamp(TILES, lines.len() - 1),
+                    (Key::Left, 1) => 0,
+                    (Key::Right, 0) => 1,
+                    (Key::Left, n) if n > TILES => n - 1,
+                    (Key::Right, TILES..) => (at + 1).min(lines.len() - 1),
                     _ => at,
                 };
                 self.mode_pick(to);
@@ -588,6 +623,7 @@ impl App {
                 self.mode.act = Some(Act::Play);
                 Some(if self.mode_can_play() { Cue::Accept } else { Cue::Edge })
             }
+            Key::Full if self.mode_with_game() => Some(Cue::Edge),
             Key::Full => {
                 let on = !self.mode.full;
                 self.mode_whole(on);
@@ -606,6 +642,11 @@ impl App {
         self.root.layer.is_some() && self.task.is_none() && self.folder_rx.is_none() && self.prep.is_none() && !self.game_was_running
     }
 
+    /// The game is open: this panel stays in its window, over it or beside it.
+    fn mode_with_game(&self) -> bool {
+        self.game_was_running || crate::pad::is_over_the_game()
+    }
+
     fn mode_whole(&mut self, on: bool) {
         self.mode.quiet = false;
         self.s.set("pad_full", if on { "on" } else { "off" });
@@ -613,7 +654,7 @@ impl App {
 
     fn mode_pick(&mut self, n: usize) {
         (self.mode.at[self.mode.tab], self.mode.show) = (n, true);
-        if self.mode.tab == 0 && n > 0 {
+        if self.mode.tab == 0 && n >= TILES {
             self.mode.tile = n;
         }
     }
@@ -649,6 +690,7 @@ impl App {
         match *key {
             "presets" => self.take_preset(values[n].parse().unwrap_or(usize::MAX)),
             "pad_full" => self.mode_whole(n == 1),
+            "start_as" => self.mode.act = [Act::Prepare(true), Act::Prepare(false), Act::Now].get(n).copied(),
             _ => drop(self.s.set(key, values[n].clone())),
         }
     }
@@ -683,13 +725,23 @@ impl App {
             0 => {
                 let mut all = Vec::new();
                 let act = |title: &str, note: String, act: Act| Line { title: self.t(title).to_owned(), glyph: act.sign(), tones: act.tones(), note, what: What::Do(act) };
-                if self.stopping.is_some() {
-                    all.push(act("stopping", self.t("stop_tip").to_owned(), Act::Stop));
-                } else if self.game_was_running {
-                    all.push(act("stop", self.t("stop_tip").to_owned(), Act::Stop));
+                if self.stopping.is_some() || self.game_was_running {
+                    all.push(act(if self.stopping.is_some() { "stopping" } else { "stop" }, self.t("stop_tip").to_owned(), Act::Stop));
+                    all.push(act("restart", self.t("restart_tip").to_owned(), Act::Restart));
+                } else if let Some(run) = &self.prep {
+                    // (How far it is: the bar under them, [`Self::mode_prep`].)
+                    all.push(act("play", self.t(if run.then_play { "prep_title_play" } else { "prep_title" }).to_owned(), Act::Play));
+                    all.push(act("prep_cancel", String::new(), Act::Cancel));
                 } else {
                     let note = self.hw.as_ref().map_or_else(String::new, |h| gpu_short(&h.gpu));
                     all.push(act("play", if self.ok() { note } else { self.t("missing").to_owned() }, Act::Play));
+                    let ways = ["pm_prepared", "pm_only", "pm_now"];
+                    let mut line = pick("start_as", "shaders_load", "", ways.iter().map(|w| (*w).to_owned()).collect(), ways.iter().map(|w| self.t(w).to_owned()).collect(), None);
+                    (line.glyph, line.tones) = (Act::Prepare(true).sign(), RED);
+                    if let What::Pick { tips, .. } = &mut line.what {
+                        *tips = ["pm_prepared_note", "pm_only_note", "pm_now_note"].iter().map(|w| self.t(w).to_owned()).collect();
+                    }
+                    all.push(line);
                 }
                 let (segs, _): (Vec<_>, Vec<_>) = self.preset_list().into_iter().unzip();
                 let at = segs.iter().position(|s| s.picked);
@@ -809,7 +861,7 @@ impl App {
                 choice("crowd_density", "crowd", "crowd_note"),
                 choice("traffic_density", "traffic", "traffic_note"),
             ],
-            _ => vec![
+            _ => [
                 choice("input", "input", "input_note"),
                 choice("prompts", "prompts", "prompts_note"),
                 switch("first_person", "first_person", "first_person_note"),
@@ -820,7 +872,10 @@ impl App {
                 choice("glass_see", "glass_see", "glass_see_note"),
                 switch("pad_sound", "pad_sound", "pad_sound_note"),
                 choice("pad_volume", "pad_volume", "pad_volume_note"),
-            ],
+            ]
+            .into_iter()
+            .filter(|l| !self.mode_with_game() || !matches!(l.what, What::Pick { key: "pad_full", .. }))
+            .collect(),
         }
     }
 
@@ -862,6 +917,14 @@ impl App {
         }
         match self.mode.act.take() {
             Some(Act::Play) if self.mode_can_play() => self.play_as(ctx, play::Mode::Usual),
+            Some(Act::Now) if self.mode_can_play() => self.play_as(ctx, play::Mode::Now),
+            Some(Act::Prepare(then_play)) if self.mode_can_play() => self.prepare(ctx, then_play),
+            Some(Act::Cancel) => {
+                if let Some(run) = &mut self.prep {
+                    run.stop();
+                }
+            }
+            Some(Act::Restart) if self.stopping.is_none() => self.restart_game(),
             Some(Act::Stop) if self.stopping.is_none() => self.stop_game(),
             Some(Act::Reco) => self.recommend(false),
             Some(Act::Out) => {
@@ -1126,22 +1189,37 @@ impl App {
                 at.x += w + 8.0;
             }
         }
-        // PLAY, or Stop.
-        let size = if low { vec2(words.min(230.0), 50.0) } else { vec2(words.min(300.0), 68.0) };
-        let button = Rect::from_min_size(pos2(x, hero.bottom() - size.y - if low { 20.0 } else { 34.0 }), size);
-        if self.mode_play(ui, button, &lines[0], at == 0, breath) {
-            hit = Some(0);
+        // PLAY, or Stop, and beside it, as large, the other ways to start, or to start again. While the shaders are made
+        // ready both stand a little higher, and the bar is under them.
+        let (high, most, gap) = if low { (48.0, 200.0, 14.0) } else { (72.0, 256.0, 16.0) };
+        let wide = ((words - gap) / 2.0).min(most);
+        let k = ease(ui, egui::Id::unique("mode_prep_at"), if self.prep.is_some() { 1.0 } else { 0.0 }, 0.28);
+        let top = hero.bottom() - high - if low { 20.0 + 24.0 * k } else { 34.0 + 30.0 * smooth(k) };
+        let faces = self.mode_faces(lines);
+        // Both titles in one size.
+        let (mut size, least) = if low { (14.5, 11.0) } else { (19.0, 13.0) };
+        let space = wide - if low { 60.0 } else { 88.0 };
+        while size > least && faces.iter().any(|f| text_w(ui, &f[0], firm(size)) > space) {
+            size -= 0.5;
         }
+        for (n, face) in faces.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x + (wide + gap) * n as f32, top), vec2(wide, high));
+            if self.mode_button(ui, r, n, &lines[n], face, at == n, [size, breath]) {
+                hit = Some(n);
+            }
+        }
+        let bar = Rect::from_min_size(pos2(x + 1.0, top + high + if low { 12.0 } else { 17.0 }), vec2(wide * 2.0 + gap - 2.0, if low { 5.0 } else { 8.0 }));
+        self.mode_prep(ui, bar, low, k);
         // The tiles.
-        let n = lines.len() - 1;
+        let n = lines.len() - TILES;
         let w = (room.width() - 14.0 * (n as f32 - 1.0)) / n as f32;
         // Their titles in one size: the one that leaves the longest of them on its line, where there is one.
         let (mut size, least) = if low { (13.5, 11.0) } else { (16.5, 13.5) };
-        while size > least && lines[1..].iter().any(|l| text_w(ui, &l.title, firm(size)) > w - 36.0) {
+        while size > least && lines[TILES..].iter().any(|l| text_w(ui, &l.title, firm(size)) > w - 36.0) {
             size -= 0.5;
         }
-        for (k, line) in lines.iter().enumerate().skip(1) {
-            let tile = Rect::from_min_size(pos2(room.left() + (w + 14.0) * (k as f32 - 1.0), room.bottom() - tall), vec2(w, tall));
+        for (k, line) in lines.iter().enumerate().skip(TILES) {
+            let tile = Rect::from_min_size(pos2(room.left() + (w + 14.0) * (k - TILES) as f32, room.bottom() - tall), vec2(w, tall));
             if self.mode_tile(ui, tile, k, line, at == k, [size, breath]) {
                 hit = Some(k);
             }
@@ -1179,51 +1257,154 @@ impl App {
         }
     }
 
-    /// PLAY (or Stop), drawn in `r`; whether it was clicked.
-    fn mode_play(&self, ui: &mut egui::Ui, r: Rect, line: &Line, on: bool, breath: f32) -> bool {
-        let resp = ui.interact(r, egui::Id::unique("mode_play"), Sense::CLICK);
+    /// The words of the first tab's two buttons: each one's title and the line under it.
+    fn mode_faces(&self, lines: &[Line]) -> [[String; 2]; TILES] {
+        std::array::from_fn(|n| {
+            let under = match (&lines[n].what, &self.prep) {
+                _ if self.stopping.is_some() => "",
+                (What::Do(Act::Play), Some(run)) => if run.then_play { "do_soon" } else { "do_wait" },
+                (What::Do(Act::Play), None) => "do_play",
+                (What::Do(Act::Stop), _) => "do_stop",
+                (What::Do(Act::Restart), _) => "do_restart",
+                (What::Do(Act::Cancel), _) => "do_cancel",
+                _ => "do_shaders",
+            };
+            [lines[n].title.to_uppercase(), if under.is_empty() { String::new() } else { self.t(under).to_owned() }]
+        })
+    }
+
+    /// One of the first tab's two buttons, drawn in `r`: its sign on a chip as the tiles have it, its title `size` tall
+    /// and what it does under that. The first is the one in AURIX's red; whether it was clicked.
+    fn mode_button(&self, ui: &mut egui::Ui, r: Rect, n: usize, line: &Line, [title, under]: &[String; 2], on: bool, [size, breath]: [f32; 2]) -> bool {
+        let resp = ui.interact(r, egui::Id::unique(("mode_button", n)), Sense::CLICK);
         let t = fade(ui, resp.id, on);
         let h = fade(ui, resp.id.with("over"), resp.hovered());
-        let stop = !matches!(line.what, What::Do(Act::Play));
-        let ready = stop || self.root.layer.is_some();
+        let (first, play) = (n == 0, matches!(line.what, What::Do(Act::Play)));
+        let ready = self.stopping.is_none() && self.root.layer.is_some() && !(play && self.prep.is_some());
+        let k = if ready { 1.0 } else { 0.0 };
         let r = r.expand(2.0 * t);
-        let p = ui.painter();
-        let round = 16.0;
-        if ready && !stop {
-            halo(p, r, round, RED[0], 0.35 + 0.45 * t * breath);
-            plate(p, r, round, [mix(RED[0], c::WHITE, 0.06 * h), mix(RED[1], c::WHITE, 0.10 * h)], false);
+        let (p, round) = (ui.painter(), 18.0);
+        let dark = Color32::from_rgb(36, 17, 25);
+        // PLAY is all of the red, Stop a deep one, what stands beside them the dark of the panel with a breath of it.
+        let (inks, edge) = if play {
+            let of = |ink: Color32, light: f32| mix(mix(ink, dark, 0.80), mix(ink, c::WHITE, light * h), k);
+            ([of(RED[0], 0.06), of(RED[1], 0.10)], mix(RED[1], c::WHITE, 0.30).gamma_multiply(0.25 + 0.35 * k))
+        } else if first {
+            ([mix(Color32::from_rgb(122, 22, 40), RED[0], 0.10 * h + 0.12 * t), mix(Color32::from_rgb(64, 14, 26), RED[0], 0.08 * h + 0.10 * t)], RED[1].gamma_multiply(0.45 + 0.35 * t))
         } else {
-            halo(p, r, round, c::WHITE, 0.4 * t * breath);
-            plate(p, r, round, [c::RAISE_HI, c::RAISE], false);
-            p.rect_stroke(r, CornerRadius::same(round as u8), Stroke::new(1.0, Color32::from_white_alpha(22)), StrokeKind::Inside);
+            ([mix(dark, RED[0], 0.10 + 0.08 * h + 0.16 * t), mix(dark, RED[0], 0.02 + 0.05 * h + 0.08 * t)], mix(Color32::from_white_alpha(34), RED[1], 0.25 + 0.55 * t))
+        };
+        halo(p, r, round, RED[0], if first { 0.30 * k + 0.45 * t * breath } else { 0.50 * t * breath });
+        plate(p, r, round, inks, !play);
+        // AURIX's slants at its end, and the light of its upper half.
+        if first {
+            for (x, wide, light) in [(0.70f32, 0.075f32, 0.13f32), (0.82, 0.16, 0.09), (1.03, 0.05, 0.13)] {
+                let m = slant_mesh(r.left() + r.width() * x, r.width() * wide, [r.top(), r.bottom()], [white_light(light * (0.35 + 0.65 * k)), white_light(0.02)]);
+                p.add(within(&m, r, round));
+            }
         }
-        // Lit from above.
-        plate(p, r, round, [white_light(if ready && !stop { 0.13 } else { 0.05 }), Color32::TRANSPARENT], true);
-        lip(p, r, round, 0.42);
+        plate(p, r, round, [white_light(if play { 0.12 * k } else { 0.04 }), Color32::TRANSPARENT], true);
+        // A light goes over it as it is picked.
+        let gone = ease(ui, resp.id.with("light"), if on { 1.0 } else { 0.0 }, 0.6);
+        if on && gone > 0.0 && gone < 1.0 {
+            let wide = r.width() * 0.40;
+            let m = sheen(r.left() - wide + (r.width() + 2.0 * wide) * smooth(gone), wide, [r.top(), r.bottom()], 0.26 * (gone * std::f32::consts::PI).sin());
+            p.add(within(&m, r, round));
+        }
+        rim(p, r, round, edge, if play { 0.40 * k } else { 0.20 });
         ring_of(p, r, round, t * (0.6 + 0.4 * breath));
-        let ink = if ready { c::WHITE } else { c::SUBTLE };
-        let big = if r.height() > 60.0 { 25.0 } else { 20.0 };
-        let mut size = big;
-        while size > 13.0 && text_w(ui, &line.title, firm(size)) > r.width() - 74.0 {
-            size -= 1.0;
-        }
-        let w = text_w(ui, &line.title, firm(size));
-        let (x, y) = (r.center().x - (w + 32.0) / 2.0, r.center().y);
-        if stop {
-            p.rect_filled(Rect::from_min_size(pos2(x, y - 8.0), vec2(16.0, 16.0)), CornerRadius::same(3), RED[0]);
+        // The chip: glass on PLAY, the red on the others.
+        let low = r.height() < 60.0;
+        let side = if low { 30.0 } else { 44.0 };
+        let chip = Rect::from_center_size(pos2(r.left() + (r.height() - side) / 2.0 + side / 2.0, r.center().y), vec2(side, side));
+        let turn = if low { 9.0 } else { 13.0 };
+        let sign = if play {
+            let of = |light: u8| Color32::from_white_alpha((f32::from(light) * (0.35 + 0.65 * k)) as u8);
+            plate(p, chip, turn, [of(74), of(40)], true);
+            rim(p, chip, turn, of(70), 0.30 * k);
+            Color32::from_white_alpha((110.0 + 145.0 * k) as u8)
         } else {
-            p.add(egui::Shape::convex_polygon(vec![pos2(x, y - 10.0), pos2(x + 17.0, y), pos2(x, y + 10.0)], ink, Stroke::NONE));
+            // (Beside the red one it is quiet until it is picked.)
+            let full = if first { 1.0 } else { 0.30 + 0.70 * t.max(0.5 * h) } * if ready { 1.0 } else { 0.35 };
+            plate(p, chip, turn, [mix(dark, RED[0], full), mix(dark, RED[1], full)], false);
+            rim(p, chip, turn, Color32::from_white_alpha(26), 0.30 * full);
+            if ready { c::WHITE } else { c::SUBTLE }
+        };
+        let o = chip.center();
+        match line.what {
+            What::Do(Act::Play) => {
+                let a = side * 0.195;
+                let shape = vec![o + vec2(-a * 0.72, -a), o + vec2(a * 1.08, 0.0), o + vec2(-a * 0.72, a)];
+                // (Its corners round: the stroke is.)
+                p.add(egui::Shape::convex_polygon(shape.clone(), sign, Stroke::new(side * 0.07, sign)));
+                for at in shape {
+                    p.circle_filled(at, side * 0.035, sign);
+                }
+            }
+            What::Do(Act::Stop) => {
+                p.rect_filled(Rect::from_center_size(o, vec2(side, side) * 0.36), CornerRadius::same(if low { 2 } else { 4 }), sign);
+            }
+            _ => drop(paint_text(ui, o, Align2::CENTER_CENTER, line.glyph, icon(side * 0.44), sign)),
         }
-        paint_text(ui, pos2(x + 32.0, y), Align2::LEFT_CENTER, &line.title, firm(size), ink);
-        // The button that presses it, where the word leaves it room.
-        if on && ready && r.right() - 44.0 > x + 32.0 + w + 14.0 {
-            pad_cap(ui, pos2(r.right() - 42.0, y), self.pad.make(), Key::Accept, 1.0);
+        // Its words, as one block on the middle.
+        let x = chip.right() + if low { 11.0 } else { 15.0 };
+        let room = r.right() - x - if low { 8.0 } else { 14.0 };
+        let ink = if ready { c::WHITE } else { Color32::from_white_alpha(120) };
+        let title = lines_of(ui, title, firm(size), ink, room, 1);
+        let quiet = if play { Color32::from_rgb(255, 226, 222) } else { Color32::from_rgb(196, 176, 182) };
+        let under = Some(under).filter(|w| !low && !w.is_empty()).map(|w| lines_of(ui, w, small(), if ready { mix(quiet, c::WHITE, 0.5 * t) } else { Color32::from_white_alpha(96) }, room, 1));
+        let tall = title.size().y + under.as_ref().map_or(0.0, |u| u.size().y);
+        let mut y = r.center().y - tall / 2.0 - if under.is_some() { 1.0 } else { 0.0 };
+        let next = title.size().y;
+        p.galley(pos2(x, y), title, ink);
+        if let Some(under) = under {
+            y += next;
+            p.galley(pos2(x, y), under, ink);
         }
-        if let Some(prep) = &self.prep {
-            let track = Rect::from_min_max(pos2(r.left() + 18.0, r.bottom() - 11.0), pos2(r.right() - 18.0, r.bottom() - 6.0));
-            bar(ui, track, 0.0, prep.part() as f32, c::WHITE);
+        resp.on_hover_text(if line.note.is_empty() { &line.title } else { &line.note }).clicked()
+    }
+
+    /// How far the shaders are, under the two buttons: a bar as wide as both, and its words. `k`: how much of it is there.
+    fn mode_prep(&self, ui: &egui::Ui, r: Rect, low: bool, k: f32) {
+        let Some(run) = &self.prep else { return };
+        let p = ui.painter();
+        let round = r.height() / 2.0;
+        plate(p, r, round, [Color32::from_black_alpha((150.0 * k) as u8); 2], false);
+        p.rect_stroke(r, CornerRadius::same(round as u8), Stroke::new(1.0, Color32::from_white_alpha((24.0 * k) as u8)), StrokeKind::Outside);
+        let part = ease(ui, egui::Id::unique("mode_prep"), run.part(), 0.35).clamp(0.0, 1.0);
+        let now = ui.input(|i| i.time) as f32;
+        let known = run.state.phase != crate::prepare::Phase::Starting;
+        // Until it can be told how far, a piece that goes along.
+        let (from, to) = if known { (0.0, part) } else { ((now * 0.45).fract() * 1.3 - 0.3, (now * 0.45).fract() * 1.3) };
+        let (from, to) = (from.max(0.0), to.min(1.0));
+        if to > from {
+            let full = Rect::from_min_max(pos2(r.left() + r.width() * from, r.top()), pos2((r.left() + r.width() * to).max(r.left() + r.width() * from + r.height()).min(r.right()), r.bottom()));
+            halo(p, full, round, RED[0], 0.75 * k);
+            plate(p, full, round, [RED[0].gamma_multiply(k), RED[1].gamma_multiply(k)], false);
+            plate(p, full, round, [white_light(0.22 * k), Color32::TRANSPARENT], true);
+            // A light along what is done.
+            let wide = 150.0;
+            let m = sheen(full.left() - wide + (full.width() + wide * 2.0) * (now * 0.45).fract(), wide, [r.top(), r.bottom()], 0.34 * k);
+            p.add(within(&m, full, round.min(full.width() / 2.0)));
         }
-        resp.clicked()
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        // What is under way at its left, how far at its right.
+        let y = r.bottom() + if low { 11.0 } else { 17.0 };
+        let mut right = r.right();
+        if known {
+            let word = format!("{:.0}%", (run.part() * 100.0).floor());
+            let f = firm(if low { 13.0 } else { 16.0 });
+            right -= text_w(ui, &word, f.clone()) + 14.0;
+            paint_text(ui, pos2(r.right(), y), Align2::RIGHT_CENTER, &word, f, c::WHITE.gamma_multiply(k));
+        }
+        let word = self.t(if run.stopping() { "prep_stopping" } else { "prep_title" });
+        let g = lines_of(ui, word, if low { small() } else { strong() }, c::WHITE.gamma_multiply(k), right - r.left(), 1);
+        let x = r.left() + g.size().x + 12.0;
+        p.galley(pos2(r.left(), y - g.size().y / 2.0), g, c::WHITE);
+        if right - x > 60.0 {
+            let g = lines_of(ui, &self.prep_words(run), small(), c::MUTED.gamma_multiply(k), right - x, 1);
+            p.galley(pos2(x, y - g.size().y / 2.0), g, c::MUTED);
+        }
     }
 
     /// One of the first tab's tiles, its title `size` tall; whether it was clicked.
@@ -1294,8 +1475,12 @@ impl App {
             halo(ui.painter(), o, 12.0, a, t * 0.55 * breath);
             plate(ui.painter(), o, 12.0, [mix(Color32::from_white_alpha(10 + (10.0 * h) as u8), a, t), mix(Color32::from_white_alpha(8), mix(a, b, 0.8), t)], false);
             rim(ui.painter(), o, 12.0, Color32::from_white_alpha(14), 0.05 + 0.28 * t);
-            self.mode_dot(ui, pos2(o.left() + 22.0, o.center().y), *has == Some(n), n == at, line.tones);
-            paint_text(ui, pos2(o.left() + 42.0, o.center().y), Align2::LEFT_CENTER, label, firm(15.5), mix(c::TEXT, c::WHITE, t));
+            // (Ways to start are done, not chosen: no mark.)
+            let does = matches!(line.what, What::Pick { key: "start_as", .. });
+            if !does {
+                self.mode_dot(ui, pos2(o.left() + 22.0, o.center().y), *has == Some(n), n == at, line.tones);
+            }
+            paint_text(ui, pos2(o.left() + if does { 18.0 } else { 42.0 }, o.center().y), Align2::LEFT_CENTER, label, firm(15.5), mix(c::TEXT, c::WHITE, t));
             if resp.clicked() {
                 hit = Some(n);
             }
@@ -1651,7 +1836,7 @@ impl App {
             (pick && !open, Key::Right, "pad_change"),
             (open || self.mode.tab != 0, Key::Back, "pad_back"),
             (!open && !self.game_was_running, Key::Start, "play"),
-            (!open, Key::Full, if self.mode.full { "pad_window" } else { "pad_full" }),
+            (!open && !self.mode_with_game(), Key::Full, if self.mode.full { "pad_window" } else { "pad_full" }),
         ];
         let mut x = r.left() + side;
         for (_, key, word) in hints.iter().filter(|h| h.0) {

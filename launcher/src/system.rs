@@ -17,6 +17,8 @@ pub struct Hardware {
     pub screen_h: u32,
     pub hz: u32,
     pub ram_gb: f64,
+    /// The processor's threads (0: not known).
+    pub threads: usize,
 }
 
 /// A registry value's text, or `None`.
@@ -112,7 +114,7 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     }
     let (w, h, hz) = screen();
     let (ram, _) = memory();
-    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30) }
+    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), threads: std::thread::available_parallelism().map_or(0, std::num::NonZero::get) }
 }
 
 /// The suggestion for `hw`, as `launcher.ini`'s keys and values: resolution, upscaler, frame
@@ -230,6 +232,23 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
     if hw.ram_gb > 0.0 && hw.ram_gb < 24.0 {
         (draw, crowd, traffic) = (draw.min(60), crowd.min(40), traffic.min(40));
     }
+    // AURIX 0.4.33: a processor of eight threads or fewer sets the pace, not the card: people, cars and far objects are its
+    // work (an RX 5700 XT ran at half the frame rate on one of four cores).
+    if hw.threads > 0 && hw.threads <= 8 {
+        (draw, crowd, traffic) = (draw.min(50), crowd.min(40), traffic.min(40));
+    }
+    // And a card with much memory and less speed (RX 7600 XT, 6700 XT, 9060 XT) is not given the fastest ones' world.
+    let speed = crate::perf::gpu_speed(&hw.gpu);
+    if let Some(speed) = speed {
+        let most = if speed >= 1.5 {
+            (100, 75, 75)
+        } else if speed >= 1.3 {
+            (80, 60, 60)
+        } else {
+            (60, 50, 50)
+        };
+        (draw, crowd, traffic) = (draw.min(most.0), crowd.min(most.1), traffic.min(most.2));
+    }
     // AURIX 0.4.2: an entry card (RX 5500 XT and 5300, the RX 400 and 500) has half an RX 5700
     // XT's compute and a narrower bus, whatever its memory: the lighter world, one step more of
     // upscaling and 4x filtering. Not measured on such a card.
@@ -242,6 +261,10 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
             other => other,
         }
         .to_owned();
+    }
+    if let Some(speed) = speed {
+        let size = res.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920, 1080));
+        upscaler = crate::perf::upscaler_for(speed, &upscaler, size, [draw, crowd, traffic]);
     }
     let pct = |n: u32| format!("{n}%");
     let mut all = vec![
@@ -315,7 +338,7 @@ pub fn no_mesh_shaders(gpu_upper: &str) -> bool {
     }
 }
 
-/// An entry card of the RX 5000 line (RX 5500, 5300) or the RX 400 / 500 (Polaris), by its name.
+/// An entry card of the RX 5000 and 6000 lines (RX 5500, 5300, 6500, 6400) or the RX 400 / 500 (Polaris), by its name.
 pub fn entry_card(gpu_upper: &str) -> bool {
     let g = gpu_upper;
     if g.contains("NVIDIA") || !(g.contains("RADEON") || g.contains("AMD")) {
@@ -324,7 +347,7 @@ pub fn entry_card(gpu_upper: &str) -> bool {
     let Some(at) = g.find("RX ") else { return false };
     let digits: String = g[at + 3..].chars().take_while(char::is_ascii_digit).collect();
     match digits.len() {
-        4 => digits.starts_with("55") || digits.starts_with("53"),
+        4 => ["55", "53", "65", "64"].iter().any(|n| digits.starts_with(n)),
         3 => digits.starts_with('4') || digits.starts_with('5'),
         _ => false,
     }
@@ -417,7 +440,7 @@ mod tests {
     use super::*;
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {
-        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0 }
+        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, threads: 16 }
     }
 
     /// A suggestion's values by key.
@@ -432,7 +455,23 @@ mod tests {
     #[test]
     fn the_suggestion_follows_the_card_and_the_screen() {
         let r = recommendation(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165), false);
-        assert_eq!(values(&r), ["2560x1440", "fsr native", "60", "full", "default", "16", "100%", "75%", "75%", "off"]);
+        assert_eq!(values(&r), ["2560x1440", "fsr quality", "60", "full", "default", "16", "100%", "75%", "75%", "off"]);
+        // The picture follows the card: the same memory on slower and faster ones, and the same card on three screens.
+        let mode = |gpu: &str, gb: f64, w: u32, h: u32| get(&recommendation(&hw(gpu, gb, w, h, 144), false), "upscaler").to_owned();
+        let at = |gpu: &str, gb: f64| [(1920, 1080), (2560, 1440), (3840, 2160)].map(|(w, h)| mode(gpu, gb, w, h).replace("fsr ", ""));
+        assert_eq!(at("AMD Radeon RX 9070 XT", 15.9), ["native", "quality", "performance"]);
+        assert_eq!(at("AMD Radeon RX 7600 XT", 15.9), ["quality", "balanced", "performance"]);
+        assert_eq!(at("AMD Radeon RX 6600", 7.98), ["quality", "performance", "performance"]);
+        assert_eq!(at("AMD Radeon RX 5700 XT", 7.98), ["quality", "balanced", "performance"]);
+        assert_eq!(at("AMD Radeon RX 5500 XT", 7.98), ["performance", "performance", "performance"]);
+        assert_eq!(at("AMD Radeon RX 6500 XT", 3.98), ["performance", "performance", "performance"]);
+        let world = |gpu: &str| get(&recommendation(&hw(gpu, 15.9, 1920, 1080, 144), false), "draw_scale").to_owned();
+        assert_eq!(["AMD Radeon RX 9070 XT", "AMD Radeon RX 9060 XT", "AMD Radeon RX 7800 XT"].map(world), ["100%", "80%", "100%"]);
+        // Eight threads: the processor's work is less.
+        let mut four = hw("AMD Radeon RX 9070 XT", 15.9, 1920, 1080, 144);
+        four.threads = 8;
+        let r = recommendation(&four, false);
+        assert_eq!([get(&r, "draw_scale"), get(&r, "crowd_density"), get(&r, "texture_detail")], ["50%", "40%", "full"]);
         let r = recommendation(&hw("NVIDIA GeForce RTX 4060", 8.0, 1920, 1080, 60), false);
         assert_eq!(values(&r), ["1920x1080", "dlss quality", "60", "1 level down", "default", "8", "60%", "50%", "50%", "off"]);
         // 10 GB and more: full.
@@ -455,8 +494,8 @@ mod tests {
         assert_eq!(values(&recommendation(&card, false)), ["1920x1080", "fsr quality", "60", "1 level down", "default", "8", "60%", "50%", "50%", "off"]);
         // More memory and a smaller screen: still no native without mesh shaders.
         let vii = hw("Radeon RX Vega 64", 16.0, 1920, 1080, 60);
-        assert_eq!(get(&recommendation(&vii, true), "upscaler"), "dlss quality");
-        assert_eq!(get(&recommendation(&vii, false), "upscaler"), "fsr quality");
+        assert_eq!(get(&recommendation(&vii, true), "upscaler"), "dlss balanced");
+        assert_eq!(get(&recommendation(&vii, false), "upscaler"), "fsr balanced");
     }
 
     #[test]
@@ -489,7 +528,7 @@ mod tests {
         assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "default", "4", "40%", "25%", "25%", "off", "series-s", "off"]);
         // The RX 5500 XT of 8 GB: its memory's textures, an entry card's world and upscaling.
         let r = recommendation(&hw("AMD Radeon RX 5500 XT", 7.98, 1920, 1080, 60), false);
-        assert_eq!(values(&r), ["1920x1080", "fsr balanced", "60", "1 level down", "default", "4", "50%", "40%", "40%", "off"]);
+        assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "1 level down", "default", "4", "50%", "40%", "40%", "off"]);
         // The RX 5600 XT of 6 GB is no entry card.
         let r = recommendation(&hw("AMD Radeon RX 5600 XT", 5.98, 1920, 1080, 60), false);
         assert_eq!(values(&r), ["1920x1080", "fsr performance", "60", "2 levels down", "default", "8", "50%", "40%", "40%", "off"]);
@@ -528,7 +567,7 @@ mod tests {
         assert!(e("AMD RADEON RX 580 2048SP"));
         assert!(!e("AMD RADEON RX 5700 XT"));
         assert!(!e("AMD RADEON RX 5600 XT"));
-        assert!(!e("AMD RADEON RX 6500 XT"));
+        assert!(e("AMD RADEON RX 6500 XT") && !e("AMD RADEON RX 6600"));
         assert!(!e("NVIDIA GEFORCE GTX 1650"));
     }
 }

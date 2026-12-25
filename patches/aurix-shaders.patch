@@ -1,3 +1,22 @@
+diff --git a/crates/larp-shader/build.rs b/crates/larp-shader/build.rs
+index 6d0578d..207e6a5 100644
+--- a/crates/larp-shader/build.rs
++++ b/crates/larp-shader/build.rs
+@@ -38,7 +38,13 @@ fn main() {
+     let mut files = Vec::new();
+     sources(&root, Path::new("src"), &mut files);
+     let digest = src_hash::digest(&root, &files).expect("larp-shader sources read");
+-    println!("cargo:rustc-env=LARP_SHADER_SOURCES={digest}");
++    // AURIX 0.4.33: a change that reaches only programs a rule by hash names (their keys change by `emit::rules_for`) does
++    // not have every player translate every shader again: `<these sources> <the ones they translate as>`, a line each, written
++    // by hand once that is so. Any other digest stands for itself.
++    let same = std::fs::read_to_string(root.join("translation-same-as.txt")).unwrap_or_default();
++    let known = same.lines().filter(|l| !l.starts_with('#')).find_map(|l| l.split_once(' ').filter(|(now, _)| *now == digest).map(|p| p.1.trim().to_owned()));
++    println!("cargo:rustc-env=LARP_SHADER_DIGEST={digest}");
++    println!("cargo:rustc-env=LARP_SHADER_SOURCES={}", known.as_ref().unwrap_or(&digest));
+     println!("cargo:rustc-env=LARP_SHADER_SOURCE_FILES={}", files.len());
+     // The manifest verifies other sources (or none): the shader cache keys
+     // on the sources then (`emit::key`), and every change to the code
 diff --git a/crates/larp-shader/src/emit/bitcode.rs b/crates/larp-shader/src/emit/bitcode.rs
 index e976d1d..b1668e3 100644
 --- a/crates/larp-shader/src/emit/bitcode.rs
@@ -310,10 +329,10 @@ index b1d59ec..5498f64 100644
 +    }
  }
 diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
-index a5c5823..82528d5 100644
+index a5c5823..5cc410b 100644
 --- a/crates/larp-shader/src/emit/by_hash.rs
 +++ b/crates/larp-shader/src/emit/by_hash.rs
-@@ -58,11 +58,44 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
+@@ -58,11 +58,77 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
  
  const S_NOP: u32 = 0xBF80_0000;
  
@@ -350,17 +369,51 @@ index a5c5823..82528d5 100644
 +    *ON.get_or_init(|| std::env::var("LARP_SUN_TILE_PACK").ok().as_deref().map(str::trim) != Some("0"))
 +}
 +
++/// The sun cascades' min/max pyramid (`CS_MinMaxGenerateMipMaps`, 52a86f2c41d1882b). It reads
++/// level 3 of its input with eight point samples at texel edges, each coordinate an integer
++/// times the reciprocal of the level's size; on the RX 5700 XT the product can land a hair
++/// short of the edge, and the sample reads the texel before it (80x320: 103 of 400 places of
++/// level 3; 160x640: 495 of 1600). The console reads the texel the integer names.
++/// (AURIX 0.4.33: adapted from SonicRaT's, GPL-3.0; see NOTICE.)
++const CASCADE_POINT_HASH: u64 = 0x52a8_6f2c_41d1_882b;
++
++/// `AURIX_CASCADE_POINT=1` (default off: the title's coordinates): the program's
++/// point samples at a whole level move by 1/512 of a texel of the level sampled, toward the
++/// texel the coordinate's integer names (`Lower::point_rounded`). Off until it is seen alone to
++/// leave the sun's shadows right: with it and `AURIX_POINT_SAMPLERS`, the shadow under a car at dusk came out ragged.
++fn cascade_point() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("AURIX_CASCADE_POINT").is_ok_and(|v| matches!(v.trim(), "1" | "on")))
++}
++
++/// Whether the program of hash `h` has its point samples moved ([`cascade_point`]).
++pub(super) fn point_rounded_of(h: u64) -> bool {
++    h == CASCADE_POINT_HASH && cascade_point()
++}
++
++/// Whether the program of hash `h` keeps a descriptor joined after a per-lane branch each lane's own
++/// (`Lower::split_join`): on an AMD card after RDNA 1, whose driver's compiler (`amdxc64`) crashes on
++/// the wave-wide form of this one while the pipeline is made (seen on the RX 9000).
++pub(super) fn keeps_split_joins(h: u64) -> bool {
++    h == 0xc1ee_e35d_bc50_a9ef && super::lower::host_is_amd() && !super::lower::host_rdna1()
++}
++
 +/// The rules of [`CODE`] (and [`SUN_TILE_PACK`]) for a program's GFX10 code as stored, on this
 +/// host, in the table's order: a program may have several, each a stretch of its own.
  fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
-     let (len, fnv) = (code.len(), code_key(code));
+-    let (len, fnv) = (code.len(), code_key(code));
++    code_rules_of((code.len(), code_key(code)))
++}
++
++/// [`code_rules`] of the code whose length and key are `(len, fnv)`.
++fn code_rules_of((len, fnv): (usize, u64)) -> impl Iterator<Item = &'static Code> {
 +    let sun = SUN_TILE_PACK.iter().filter(|_| sun_tile_pack());
      CODE.iter()
 +        .chain(sun)
          .filter(|r| r.every_host || super::host_uses_wave32())
          .filter(move |r| r.len == len && r.fnv == fnv)
  }
-@@ -72,17 +105,18 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+@@ -72,17 +138,25 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
  const PHONE_LEN: usize = 7040;
  const PHONE_FNV: u64 = 0x9d88_3fda_e7bb_eed0;
  
@@ -371,9 +424,16 @@ index a5c5823..82528d5 100644
  /// scales already carries about 1/exposure; indoors and in cutscenes it does not, and the
 -/// screen is black. With the factor, a screen colour of at most 2 is also
 +/// screen is black. At 1 the screen keeps its own colours; at 2 or 4 bright, saturated app
-+/// colours reach the tone curve's shoulder and lose saturation. With the factor, a screen colour of at most 2 is also
++/// colours reach the tone curve's shoulder and lose saturation. With the factor, a screen whose light is
++/// low (its strength times its tint, the three channels together under 1: a white under 2) is also
  /// divided by the frame's exposure, the 1x1 texture the program already reads (t0+138, the
  /// one the composite reads), and every screen colour is scaled by the factor.
++///
++/// AURIX 0.4.33: the light of the whole screen decides, not each colour. A television is drawn by the
++/// same program with a strength of 8 to 60: only its picture's dark colours were under 2, and
++/// divided by the exposure they came out brighter than its white. And the phone's screen divided by the
++/// exposure (indoors, its strength 0.01) is then made four times as bright: at one and two times it could
++/// not be read indoors.
  pub fn phone_screen() -> Option<f32> {
      static GAIN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
      *GAIN.get_or_init(|| {
@@ -382,7 +442,42 @@ index a5c5823..82528d5 100644
          let v = v.trim();
          if v.eq_ignore_ascii_case("off") {
              return None;
-@@ -391,6 +425,19 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
+@@ -95,23 +169,27 @@ pub fn phone_screen() -> Option<f32> {
+ /// the other path (material 4, lamps and other glowing surfaces) keeps the title's code.
+ /// The screen colour's lower clamp at 0 goes (there is no room for both bounds): the colour
+ /// is a texture's, scaled by positive factors.
+-fn phone_rules(k: f32) -> [(usize, Vec<u32>); 7] {
++fn phone_rules(k: f32) -> [(usize, Vec<u32>); 9] {
++    // The low screen's factor (times 2^omod) and every other's: at 1 the low one is four times (`phone_screen`).
+     let (omod, konst) = match k as u32 {
+         4 => (2u32, 0xF6u32),
+         2 => (1, 0xF4),
+-        _ => (0, 0xF2),
++        _ => (2, 0xF2),
+     };
+     [
++        // v_add_f32 v62, v30, v31 and, further on, v_add_f32 v62, v62, v32 (each was a v_nop): the
++        // screen's strength times its tint, the same at every point; the program uses no v62
++        (0x074c, vec![0x067C_3F1E]),
++        (0x0970, vec![0x067C_413E]),
+         // v_subrev_f32 v28, 0.5, v9; v_mov_b32 v36, 0 (was s_mov_b32 s5, 0x3d842108)
+         (0x1738, vec![0x0A38_12F0, 0x7E48_0280]),
+         // image_load v34, v36, s[8:15] dmask:1 (the exposure); s_nop (was v_fma v28, v9, s5, ..)
+         (0x1748, vec![0xF000_1108, 0x4002_2224, 0xBF80_0000]),
+-        // v_max3_f32 v35, v19, v20, v22; v_mul_f32 v28, 0x3d842108, v28
+-        // (was s_waitcnt and the three products with s4)
+-        (0x176c, vec![0xD554_0023, 0x045A_2913, 0x1038_38FF, 0x3D84_2108]),
+-        // s_waitcnt vmcnt(0) lgkmcnt(0); v_rcp_f32 v34, v34 omod; v_cmp_gt_f32 vcc, 2.0, v35;
++        // s_nop; s_nop; v_mul_f32 v28, 0x3d842108, v28 (was s_waitcnt and the three products with s4)
++        (0x176c, vec![0xBF80_0000, 0xBF80_0000, 0x1038_38FF, 0x3D84_2108]),
++        // s_waitcnt vmcnt(0) lgkmcnt(0); v_rcp_f32 v34, v34 omod; v_cmp_gt_f32 vcc, 1.0, v62;
+         // v_cndmask_b32 v34, k, v34, vcc; v_mul_legacy_f32 v34, s4, v34 (was the clamps to 65000)
+-        (0x1780, vec![0xBF8C_0070, 0xD5AA_0022, 0x0000_0122 | (omod << 27), 0x7C08_46F4, 0x0244_4400 | konst, 0x0E44_4404]),
++        (0x1780, vec![0xBF8C_0070, 0xD5AA_0022, 0x0000_0122 | (omod << 27), 0x7C08_7CF2, 0x0244_4400 | konst, 0x0E44_4404]),
+         // v *= v34; v_min_f32 v, 65408 (was v_med3_f32 v, 0, v, 65408)
+         (0x17ac, vec![0x0E26_2722, 0x1E26_26FF, 0x477F_8000]),
+         (0x17b8, vec![0x0E28_2922, 0x1E28_28FF, 0x477F_8000]),
+@@ -391,6 +469,19 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
  /// the driver refuses: with the entries.
  const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
  
@@ -402,7 +497,7 @@ index a5c5823..82528d5 100644
  /// The lowering details switched on for one program. The default switches nothing on.
  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
  pub(super) struct Lowering {
-@@ -410,6 +457,8 @@ pub(super) struct Lowering {
+@@ -410,6 +501,8 @@ pub(super) struct Lowering {
      pub ordered_views: bool,
      /// [`EXCHANGED_ADDS`].
      pub exchanged_adds: bool,
@@ -411,7 +506,7 @@ index a5c5823..82528d5 100644
      /// Table view containing a scalar unsigned UAV: user-data index and table dword.
      pub uint_buffer: Option<(u8, u32)>,
  }
-@@ -429,6 +478,7 @@ fn lowering_of(h: u64) -> Lowering {
+@@ -429,6 +522,7 @@ fn lowering_of(h: u64) -> Lowering {
          own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
          ordered_views: ORDERED_VIEWS.contains(&h),
          exchanged_adds: EXCHANGED_ADDS.contains(&h),
@@ -419,7 +514,7 @@ index a5c5823..82528d5 100644
          // The shadow and raster classifiers access packed tile flags through R32_UINT.
          uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
              .then_some((4, 480)),
-@@ -447,6 +497,7 @@ thread_local! {
+@@ -447,6 +541,7 @@ thread_local! {
              own_barriers: None,
              ordered_views: false,
              exchanged_adds: false,
@@ -427,7 +522,7 @@ index a5c5823..82528d5 100644
              uint_buffer: None,
          }) };
  }
-@@ -580,7 +631,16 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+@@ -580,7 +675,16 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
      let l = lowering_of(h);
      if l != Lowering::default() {
          let Lowering {
@@ -445,7 +540,7 @@ index a5c5823..82528d5 100644
          } = l;
          f.u64(4);
          for on in [alike, halves, batch, counted, chosen_samplers] {
-@@ -600,6 +660,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+@@ -600,6 +704,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
              f.u64(u64::from(user_data));
              f.u32(dword);
          }
@@ -458,10 +553,45 @@ index a5c5823..82528d5 100644
          any = true;
      }
      if idle_lds_reads_of(h) {
-@@ -666,6 +732,15 @@ impl Feed {
+@@ -612,6 +722,17 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+     }
+     // (tag 7)
+     any |= super::sites::feed(h, &mut f);
++    // [`point_rounded_of`]: 1/512 of a texel
++    if point_rounded_of(h) {
++        f.u64(13);
++        f.u32(512);
++        any = true;
++    }
++    // [`keeps_split_joins`]
++    if keeps_split_joins(h) {
++        f.u64(14);
++        any = true;
++    }
+     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
+ }
+ 
+@@ -666,21 +787,49 @@ impl Feed {
  mod phone_tests {
      use super::*;
  
++    /// The exposure's words decode as what they are said to be, and leave the branch after them where it was.
++    #[test]
++    fn the_exposures_words_decode_in_place() {
++        let rule = CODE.iter().find(|r| (r.len, r.fnv) == (1088, 0xe735_1455_0bed_8f45)).unwrap();
++        assert_eq!((rule.from, rule.to), (0x210, 0x254));
++        assert!(rule.words.len() * 4 <= rule.to - rule.from);
++        let bytes: Vec<u8> = rule.words.iter().copied().chain([0xBF81_0000]).flat_map(u32::to_le_bytes).collect();
++        let decoded = crate::gfx10::decode(&bytes).unwrap();
++        let names: Vec<&str> = decoded[..decoded.len() - 1].iter().map(|i| i.name().unwrap()).collect();
++        let mul = "v_mul_legacy_f32";
++        assert_eq!(names, ["s_waitcnt", "v_sub_f32", mul, mul, mul, "v_max_f32", mul, "v_bfi_b32", "v_mov_b32", "v_max_f32", "v_cmp_ge_f32", "s_and_b64"]);
++        // The VOP2s' src0, vsrc1 and vdst: d = v0 - v2, d^2, s6 d^2, max(1, ..), the pace times it, max(s5, ..).
++        let vop2 = |w: u32| [w & 0x1ff, (w >> 9) & 0xff, (w >> 17) & 0xff];
++        let got: Vec<_> = [1, 4, 5, 6, 7, 12].map(|i| vop2(rule.words[i])).into();
++        assert_eq!(got, [[0x100, 2, 4], [0x104, 4, 6], [6, 6, 6], [0xf2, 6, 6], [0x105, 6, 5], [5, 5, 5]]);
++    }
++
 +    #[test]
 +    fn cube_array_programs_reach_the_lowering() {
 +        assert_eq!(CUBE_ARRAYS.len(), 6);
@@ -474,6 +604,188 @@ index a5c5823..82528d5 100644
      /// The phone's words decode as the loads of dword 3 and the products with the factor,
      /// each in the place and length of what it replaces.
      #[test]
+     fn phone_rules_decode_in_place() {
+-        let want: [&[&str]; 7] = [
++        let want: [&[&str]; 9] = [
++            &["v_add_f32"],
++            &["v_add_f32"],
+             &["v_subrev_f32", "v_mov_b32"],
+             &["image_load", "s_nop"],
+-            &["v_max3_f32", "v_mul_f32"],
++            &["s_nop", "s_nop", "v_mul_f32"],
+             &["s_waitcnt", "v_rcp_f32", "v_cmp_gt_f32", "v_cndmask_b32", "v_mul_legacy_f32"],
+             &["v_mul_legacy_f32", "v_min_f32"],
+             &["v_mul_legacy_f32", "v_min_f32"],
+             &["v_mul_legacy_f32", "v_min_f32"],
+         ];
+         // The stretches each replace as many bytes as they write.
+-        let stock = [8, 12, 16, 24, 12, 12, 12];
++        let stock = [4, 4, 8, 12, 16, 24, 12, 12, 12];
+         for k in [1.0, 2.0, 4.0] {
+             for (i, (at, words)) in phone_rules(k).iter().enumerate() {
+                 assert_eq!(words.len() * 4, stock[i], "stretch at {at:#x}");
+@@ -690,13 +839,58 @@ mod phone_tests {
+                 assert_eq!(names, want[i], "stretch at {at:#x}");
+             }
+         }
+-        // v_max3_f32 v35, v19, v20, v22
+-        let s = phone_rules(2.0)[2].1[1];
+-        assert_eq!([s & 0x1ff, (s >> 9) & 0x1ff, (s >> 18) & 0x1ff], [0x113, 0x114, 0x116]);
+-        assert_eq!(phone_rules(4.0)[3].1[2], 0x1000_0122);
+-        assert_eq!(phone_rules(4.0)[3].1[4], 0x0244_44F6);
++        // v62 = v30 + v31 + v32, and 1.0 > v62: a VOP2's or VOPC's src0, vsrc1 and (VOP2) vdst.
++        let vop2 = |w: u32| [w & 0x1ff, (w >> 9) & 0xff, (w >> 17) & 0xff];
++        let rules = phone_rules(4.0);
++        assert_eq!(vop2(rules[0].1[0]), [0x100 + 30, 31, 62]);
++        assert_eq!(vop2(rules[1].1[0]), [0x100 + 62, 32, 62]);
++        assert_eq!(vop2(rules[5].1[3])[..2], [0xf2, 62]);
++        assert_eq!(rules[5].1[2], 0x1000_0122);
++        assert_eq!(rules[5].1[4], 0x0244_44F6);
++        // At 1 a low screen's reciprocal is four times itself, and another's factor stays 1.0.
++        let rules = phone_rules(1.0);
++        assert_eq!((rules[5].1[2] >> 27, rules[5].1[4] & 0x1ff), (2, 0xf2));
+     }
+ 
+ 
+ 
+ }
++
++#[cfg(test)]
++mod picture_tests {
++    use super::{CASCADE_POINT_HASH, S_NOP, cascade_point, code_rules_of, point_rounded_of};
++
++    /// Both programs that pack the sun's shadow tiles keep four bits of the OR.
++    #[test]
++    fn the_suns_tiles_keep_four_bits_of_the_or() {
++        let of = |key| code_rules_of(key).map(|r| (r.from, r.to, r.words)).collect::<Vec<_>>();
++        assert_eq!(of((7424, 0x7c6d_ae8c_1b0c_607b)), [(0x1330, 0x1334, &[0x8709_8F14][..]), (0x1354, 0x1358, &[0x98AE_0809][..])]);
++        assert_eq!(of((5376, 0xef59_5edc_73bc_edba)), [(0xc6c, 0xc70, &[0x870B_8F10][..]), (0xca4, 0xca8, &[0x98AC_0A0B][..])]);
++        assert_eq!(code_rules_of((7428, 0x7c6d_ae8c_1b0c_607b)).count(), 0);
++    }
++
++    /// The cascade's point samples are moved for its program alone.
++    #[test]
++    fn cascade_point_is_for_its_program_alone() {
++        assert_eq!(point_rounded_of(CASCADE_POINT_HASH), cascade_point());
++        assert!([0, 0x9991_e29f_eaa2_6e3e, CASCADE_POINT_HASH ^ 1].iter().all(|&h| !point_rounded_of(h)));
++    }
++
++    /// The fog's tiles: whole instructions one after the other, as the rule says them.
++    #[test]
++    fn the_fogs_rule_decodes_as_it_says() {
++        let rules: Vec<_> = code_rules_of((2240, 0x344d_95a2_00f6_26b7)).collect();
++        let [r] = rules[..] else { panic!("one rule") };
++        assert!(r.every_host && r.to == r.from + 4 * r.words.len());
++        let mut code: Vec<u8> = std::iter::repeat_n(S_NOP.to_le_bytes(), 560).flatten().collect();
++        code[0x7b4..0x7b8].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
++        for (at, word) in (r.from..r.to).step_by(4).zip(r.words) {
++            code[at..at + 4].copy_from_slice(&word.to_le_bytes());
++        }
++        let list = crate::gfx10::decode(&code).unwrap();
++        let fog: Vec<String> = list.iter().filter(|i| i.words != [S_NOP]).map(|i| i.text(false)).collect();
++        assert_eq!(fog.len(), 18); // with the end
++        assert_eq!(fog[2..4], ["v_cmpx_gt_u32 exec_lo, s4, v0", "v_cmpx_gt_u32 exec_lo, s5, v5"]);
++        assert_eq!(fog[16], "v_add_nc_u32 v4, v6, v4");
++    }
++}
+diff --git a/crates/larp-shader/src/emit/by_hash/code.rs b/crates/larp-shader/src/emit/by_hash/code.rs
+index 29c5ecc..bf952a8 100644
+--- a/crates/larp-shader/src/emit/by_hash/code.rs
++++ b/crates/larp-shader/src/emit/by_hash/code.rs
+@@ -750,5 +750,93 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
+             // 1d8 s_nop 0
+         ],
+     },
++    // CS_DepthProcessing (6298cb5bfeb38e94), the sun's shadow tiles' other program
++    // (`SUN_TILE_PACK`; a black square in sunlight): the same byte, made
++    // the same way (s_and_b32 s14, s17, 15 at 0xc68, s_lshl_b32 s11, s16, 4 at 0xc6c, s_or_b32 s44, s10, s11 at 0xca4;
++    // s10 is s14 or 2). s11 is loaded over at 0xca8, and 0xcd4 writes SCC before any reads it.
++    Code {
++        len: 5376,
++        fnv: 0xef59_5edc_73bc_edba,
++        from: 0xc6c,
++        to: 0xc70,
++        words: &[0x870B_8F10], // s_and_b32 s11, s16, 15
++        every_host: true,
++    },
++    Code {
++        len: 5376,
++        fnv: 0xef59_5edc_73bc_edba,
++        from: 0xca4,
++        to: 0xca8,
++        words: &[0x98AC_0A0B], // s_lshl4_add_u32 s44, s11, s10
++        every_host: true,
++    },
++    // CS_GenerateRayCoords (022eb4531da1421b), the fog's tiles (after larp-more-better 0.6.3 and
++    // vodka-rdna 215ce9c). A thread group writes two by two tiles into two packed lists, and with
++    // an odd number of tiles the last group's reach past the edge: a tile outside took a place in
++    // a list all the same. Here a tile outside the grid (s4 by s5 tiles, the size the program
++    // takes the lists' length from) is no lane's: neither counted nor stored. The rest is the
++    // title's own work for a tile, (x << 16) + y to the place it is given in the one or the other
++    // list; the store stays where it is.
++    Code {
++        len: 2240,
++        fnv: 0x344d_95a2_00f6_26b7,
++        from: 0x750,
++        to: 0x7ac,
++        every_host: true,
++        words: &[
++            0xF424_0118, // 750 s_buffer_load_dwordx2 s[4:5], s[48:51], 0xb90: the grid
++            0xFA00_0B90, // 754
++            0xBF8C_C07F, // 758 s_waitcnt lgkmcnt(0)
++            0x7DA8_0004, // 75c v_cmpx_gt_u32 s4, v0: x inside
++            0x7DA8_0A05, // 760 v_cmpx_gt_u32 s5, v5: y inside
++            0xD76F_0000, // 764 v_lshl_or_b32 v0, v0, 16, v5
++            0x0415_2100, // 768
++            0x7E02_0280, // 76c v_mov_b32 v1, 0
++            0xD488_0006, // 770 v_cmp_class_f32 s6, v2, 0x1f8
++            0x0001_FF02, // 774
++            0x0000_01F8, // 778
++            0xD501_0002, // 77c v_cndmask_b32 v2, 0, 1, s6
++            0x0019_0280, // 780
++            0x3A04_0481, // 784 v_xor_b32 v2, 1, v2: the list
++            0x3406_0485, // 788 v_lshlrev_b32 v3, 5, v2
++            0x4C04_0480, // 78c v_sub_nc_u32 v2, 0, v2
++            0xE0C8_5000, // 790 buffer_atomic_add v4, v3, glc: the place
++            0x8002_0403, // 794
++            0x7E06_0280, // 798 v_mov_b32 v3, 0
++            0x9304_0405, // 79c s_mul_i32 s4, s5, s4
++            0x360C_0404, // 7a0 v_and_b32 v6, s4, v2
++            0x7E04_0280, // 7a4 v_mov_b32 v2, 0
++            0x4A08_0906, // 7a8 v_add_nc_u32 v4, v6, v4
++        ],
++    },
++    // PS_CalculateExposure (00fae01469d3945d), the way from the exposure of the frame before to its target: the title goes
++    // the share of the way still to go its constants say (EV a second), held between a least and a most. Here that pace
++    // is times max(1, r d^2) more, d the EV still to go and r in the most's place in the constants (`exposure.rs`,
++    // `rush`), so out of a dark house into the day it no longer takes two seconds. The clamps after it hold it to the
++    // target, so the most is not needed; nor is the test for a target already reached (the way is then 0).
++    Code {
++        len: 1088,
++        fnv: 0xe735_1455_0bed_8f45,
++        from: 0x210,
++        to: 0x254,
++        every_host: true,
++        words: &[
++            0xBF8C_3F70, // 210 s_waitcnt vmcnt(0)
++            0x0808_0500, // 214 v_sub_f32 v4, v0, v2: d
++            0xD507_0105, // 218 v_mul_legacy_f32 v5, |v4|, v3: the title's pace
++            0x0002_0704, // 21c
++            0x0E0C_0904, // 220 v_mul_legacy_f32 v6, v4, v4
++            0x0E0C_0C06, // 224 v_mul_legacy_f32 v6, s6, v6: r d^2
++            0x200C_0CF2, // 228 v_max_f32 v6, 1.0, v6
++            0x0E0A_0D05, // 22c v_mul_legacy_f32 v5, v5, v6
++            0xD54A_0003, // 230 v_bfi_b32 v3, 0x7fffffff, 1.0, v4: its sign
++            0x0411_E4FF, // 234
++            0x7FFF_FFFF, // 238
++            0x7E08_0300, // 23c v_mov_b32 v4, v0
++            0x200A_0A05, // 240 v_max_f32 v5, s5, v5: the least
++            0x7C0C_0A01, // 244 v_cmp_ge_f32 vcc, s1, v5: done
++            0x87EA_6A7E, // 248 s_and_b64 vcc, exec, vcc
++        ],
++    },
+ ]
+ }
 diff --git a/crates/larp-shader/src/emit/by_hash/cube_arrays.rs b/crates/larp-shader/src/emit/by_hash/cube_arrays.rs
 new file mode 100644
 index 0000000..8a8e8cf
@@ -516,7 +828,7 @@ index 6446c0a..b718d25 100644
      }
  }
 diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
-index a84710b..d97e0d1 100644
+index a84710b..765b8d9 100644
 --- a/crates/larp-shader/src/emit/lower.rs
 +++ b/crates/larp-shader/src/emit/lower.rs
 @@ -2413,6 +2413,32 @@ fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64
@@ -552,7 +864,60 @@ index a84710b..d97e0d1 100644
  #[cfg(test)]
  mod heap_nonuniform_tests {
      use super::parse_heap_nonuniform as parse;
-@@ -5626,6 +5652,109 @@ impl<'a> Lower<'a> {
+@@ -5403,6 +5429,52 @@ impl<'a> Lower<'a> {
+         )
+     }
+ 
++    /// The level a sample by `sampler` at level `lod` reads, where the sampler is an immediate
++    /// one that points at a single texel (point minification, magnification and mip filters, no
++    /// reduction) and the level is a whole constant: the samples `point_rounded` moves.
++    fn point_level(&self, sampler: &Source, lod: V) -> Option<u32> {
++        let Source::Constant(words) = sampler else {
++            return None;
++        };
++        let words: [u32; 4] = words.get(..4)?.try_into().ok()?;
++        let point = super::sampler::StaticSampler::from_words(words).filter == 0;
++        // Mip filter point (without one the base level is read, whatever the level asked).
++        let mip_point = words[2] >> 26 & 3 == 1;
++        let lod = self.s.m.f32_value(lod)?;
++        (point && mip_point && lod >= 0.0 && lod.fract() == 0.0 && lod <= 15.0).then_some(lod as u32)
++    }
++
++    /// Normalized 2D coordinates `cs` of a point sample of view `h` at `level` moved by 1/512 of a
++    /// texel of the level read (the last one where the view has fewer), each axis on its own. A
++    /// coordinate meant for a texel's edge, an integer times the reciprocal of the level's size,
++    /// can land a few ulps short of it; the sample then reads the texel before. A 512th of a texel
++    /// is far above that error and far below the half texel that would reach a neighbour.
++    fn point_rounded(&mut self, h: V, level: u32, cs: &[V]) -> [V; 2] {
++        let c = self.cur;
++        let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
++        let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
++        let zero = self.s.m.i32(0);
++        let d0 = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
++        let levels = self.s.m.extract(c, d0, 3);
++        let one = self.s.m.i32(1);
++        let last = self.s.m.bin(c, Bin::Sub, levels, one);
++        let at = self.s.m.i32(level);
++        // UMin
++        let mip = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[at, last]);
++        let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
++        let parts = self.s.m.f32(512f32.to_bits());
++        let unit = self.s.m.f32(1f32.to_bits());
++        let mut out = [cs[0], cs[1]];
++        for (k, slot) in out.iter_mut().enumerate() {
++            let n = self.s.m.extract(c, d, k as u32);
++            let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
++            let n = self.s.m.bin(c, Bin::Mul, n, parts);
++            let step = self.s.m.bin(c, Bin::SDiv, unit, n);
++            *slot = self.s.m.bin(c, Bin::Add, *slot, step);
++        }
++        out
++    }
++
+     fn binary(&mut self, op: u32, a: V, b: V) -> V {
+         self.s.op(
+             self.cur,
+@@ -5626,6 +5698,109 @@ impl<'a> Lower<'a> {
          self.s.m.select(c, nan, least, median)
      }
  
@@ -662,7 +1027,7 @@ index a84710b..d97e0d1 100644
      /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
      /// would round to it (a tiny negative `a`), the result is `below_one`,
      /// the largest value under 1.0 in the operation's width. Hosts differ
-@@ -5701,9 +5830,28 @@ impl<'a> Lower<'a> {
+@@ -5701,9 +5876,28 @@ impl<'a> Lower<'a> {
          if self.same_fsrc(inst, 0, 1) {
              return self.s.m.bin(c, Bin::Mul, a, a);
          }
@@ -692,7 +1057,7 @@ index a84710b..d97e0d1 100644
          for (x, k) in [(a, b), (b, a)] {
              match self.s.m.f32_value(k) {
                  Some(f) if f == 0.0 => return self.s.m.f32(0),
-@@ -9235,7 +9383,7 @@ impl<'a> Lower<'a> {
+@@ -9235,7 +9429,7 @@ impl<'a> Lower<'a> {
                          1 => 2,
                          2 => 4,
                          4 => 6,
@@ -701,7 +1066,15 @@ index a84710b..d97e0d1 100644
                          _ => return Err("an image dimension (cube or MSAA)"),
                      };
                      ((kind | u, 0x409), Some(kind))
-@@ -11514,9 +11662,17 @@ impl<'a> Lower<'a> {
+@@ -10090,6 +10284,7 @@ impl<'a> Lower<'a> {
+             && !(self.x.native.wave64 && host_uses_wave32())
+             && !LANE_PAIRS.get()
+             && !LOCAL_WAVES.get()
++            && !super::by_hash::keeps_split_joins(super::by_hash::current_hash())
+             && self.whole_blocks.is_some();
+         if !widenable || SPLIT_JOINS.get() {
+             return Ok(true);
+@@ -11514,9 +11709,17 @@ impl<'a> Lower<'a> {
              }
              "v_rcp_f32" | "v_rcp_iflag_f32" => {
                  // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
@@ -719,7 +1092,7 @@ index a84710b..d97e0d1 100644
                  float(self, r)
              }
              "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
-@@ -13799,7 +13955,7 @@ impl<'a> Lower<'a> {
+@@ -13799,7 +14002,7 @@ impl<'a> Lower<'a> {
                  (5, 3)
              }
              4 => (6, 2),
@@ -728,7 +1101,7 @@ index a84710b..d97e0d1 100644
              _ => return Err("an image dimension (cube loads or MSAA)"),
          };
          // Address VGPRs in order.
-@@ -13838,6 +13994,8 @@ impl<'a> Lower<'a> {
+@@ -13838,6 +14041,8 @@ impl<'a> Lower<'a> {
                  .used_kind(src)
                  .is_some_and(|u| u.kind == ResourceType::Uav);
          let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
@@ -737,7 +1110,7 @@ index a84710b..d97e0d1 100644
          if let Some(op) = name.strip_prefix("image_atomic_") {
              // GLC returns the old value. DXIL implements subtraction by adding
              // the two's complement of the operand at the same width.
-@@ -14092,7 +14250,7 @@ impl<'a> Lower<'a> {
+@@ -14092,7 +14297,7 @@ impl<'a> Lower<'a> {
              // gradients (x then y) come before the coordinates.
              let spatial = coords - usize::from(kind == 6 || kind == 7);
              // A cube's gradients are the two of its face coordinates.
@@ -746,7 +1119,7 @@ index a84710b..d97e0d1 100644
              let deriv_regs = if op == 63 {
                  if *a16 {
                      grads.div_ceil(2)
-@@ -14112,7 +14270,7 @@ impl<'a> Lower<'a> {
+@@ -14112,7 +14317,7 @@ impl<'a> Lower<'a> {
                      l.as_float(x)
                  }
              };
@@ -755,7 +1128,7 @@ index a84710b..d97e0d1 100644
                  return Err("a cube sample with texel coordinates or a level query");
              }
              // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
-@@ -14133,9 +14291,12 @@ impl<'a> Lower<'a> {
+@@ -14133,9 +14338,12 @@ impl<'a> Lower<'a> {
                      }
                      *slot = to_float(l, x);
                  }
@@ -770,7 +1143,7 @@ index a84710b..d97e0d1 100644
                  }
                  if *unorm {
                      // Texel coordinates: divided by the size of level 0.
-@@ -14189,7 +14350,7 @@ impl<'a> Lower<'a> {
+@@ -14189,7 +14397,7 @@ impl<'a> Lower<'a> {
                  }
                  return Ok(());
              }
@@ -779,7 +1152,7 @@ index a84710b..d97e0d1 100644
                  0
              } else {
                  (coords - usize::from(kind == 6 || kind == 7)).min(3)
-@@ -14277,7 +14438,7 @@ impl<'a> Lower<'a> {
+@@ -14277,7 +14485,7 @@ impl<'a> Lower<'a> {
                      let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                      let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                      let mut g = vec![fu; 6];
@@ -788,7 +1161,7 @@ index a84710b..d97e0d1 100644
                          let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                          let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                          if let Some(s) = scale {
-@@ -14316,7 +14477,7 @@ impl<'a> Lower<'a> {
+@@ -14316,7 +14524,7 @@ impl<'a> Lower<'a> {
                          Some(("sampleLevel.f32", 62))
                      }
                  }
@@ -797,7 +1170,24 @@ index a84710b..d97e0d1 100644
                      // A cube with explicit gradients: the host wants them
                      // as changes of the direction, the console gives the
                      // changes of the face coordinates (the face is one
-@@ -14663,9 +14824,9 @@ impl<'a> Lower<'a> {
+@@ -14394,6 +14602,16 @@ impl<'a> Lower<'a> {
+                     } else {
+                         self.s.m.f32(0)
+                     };
++                    if super::by_hash::point_rounded_of(super::by_hash::current_hash())
++                        && kind == 2
++                        && !*unorm
++                        && !*a16
++                        && shs.len() == 1
++                        && let Some(level) = self.point_level(ss, lod)
++                    {
++                        let moved = self.point_rounded(h, level, &args[2..4]);
++                        args[2..4].copy_from_slice(&moved);
++                    }
+                     args.extend(&os);
+                     args.push(lod);
+                     Some(("sampleLevel.f32", 62))
+@@ -14663,9 +14881,9 @@ impl<'a> Lower<'a> {
      /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
      /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
      /// host's cube sampling turns back into the same texel.
@@ -810,7 +1200,7 @@ index a84710b..d97e0d1 100644
          let c = self.cur;
          let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
          let (two, three) = (k(self, 2.0), k(self, 3.0));
-@@ -14679,14 +14840,21 @@ impl<'a> Lower<'a> {
+@@ -14679,14 +14897,21 @@ impl<'a> Lower<'a> {
              self.s.m.bin(c, Bin::Sub, z, v),
          );
          let (one, mone) = (k(self, 1.0), k(self, -1.0));
@@ -834,7 +1224,7 @@ index a84710b..d97e0d1 100644
              let mut r = row[0];
              for (n, &x) in row.iter().enumerate().skip(1) {
                  let kn = self.s.m.i32(n as u32);
-@@ -14694,7 +14862,8 @@ impl<'a> Lower<'a> {
+@@ -14694,7 +14919,8 @@ impl<'a> Lower<'a> {
                  r = self.s.m.select(c, is, x, r);
              }
              r
@@ -844,7 +1234,7 @@ index a84710b..d97e0d1 100644
      }
  
      /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
-@@ -16185,6 +16354,110 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+@@ -16185,6 +16411,110 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
      }
  }
  
@@ -1207,3 +1597,41 @@ index 4fb2b54..f119600 100644
 +        assert_eq!(StaticSampler::from_words_for([1 << 29, 0, 0, 0], false).filter, 0x100);
 +    }
  }
+diff --git a/crates/larp-shader/src/lib.rs b/crates/larp-shader/src/lib.rs
+index e9ec4fc..0583621 100644
+--- a/crates/larp-shader/src/lib.rs
++++ b/crates/larp-shader/src/lib.rs
+@@ -47,8 +47,14 @@ pub enum ShaderError {
+ /// and `#[cfg(test)]` items (`build.rs`, `src_hash.rs`). A rebuild that
+ /// changed no token of the code keeps them (the fork larp-amd, 4436f8f1);
+ /// a change to comments, documentation or tests alone does too.
++///
++/// AURIX 0.4.33: where `translation-same-as.txt` says that these sources translate as those of
++/// another digest did (but for the programs whose [`emit::rules_for`] says otherwise), that one.
+ pub const SOURCES: &str = env!("LARP_SHADER_SOURCES");
+ 
++/// The digest of the sources as they are ([`SOURCES`]).
++pub const DIGEST: &str = env!("LARP_SHADER_DIGEST");
++
+ /// How many files [`SOURCES`] is the digest of.
+ pub const SOURCE_FILES: &str = env!("LARP_SHADER_SOURCE_FILES");
+ 
+@@ -104,7 +110,7 @@ mod src_hash_tests {
+         keyed(root, std::path::Path::new("src"), &mut files);
+         assert!(files.iter().any(|f| f.ends_with("emit/lower.rs")));
+         assert!(!files.iter().any(|f| f.to_string_lossy().replace('\\', "/").contains("emit/by_hash/")));
+-        assert_eq!(digest(root, &files).unwrap(), super::SOURCES);
++        assert_eq!(digest(root, &files).unwrap(), super::DIGEST);
+     }
+ 
+     const CODE: &str = "pub fn f(a: u32) -> u32 {\n    a + 1\n}\n";
+diff --git a/crates/larp-shader/translation-same-as.txt b/crates/larp-shader/translation-same-as.txt
+new file mode 100644
+index 0000000..58a6dee
+--- /dev/null
++++ b/crates/larp-shader/translation-same-as.txt
+@@ -0,0 +1,4 @@
++# <digest of the sources> <digest of the sources they translate as>: see build.rs.
++# 0.4.33: the cascade pyramid's point samples and one descriptor join, each of one program (tags 13 and 14 of `rules_for`).
++# 0.4.33: the phone and television screens' program, whose words are in its key (tag 4).
++20766ff64b056b1ba295ea5647c6d137478cb04e97346374f68deea0fd4433a2 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf

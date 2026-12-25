@@ -10,6 +10,8 @@ AURIX RX is a modified work. It contains code, changed by Pinex in 2026, from
 the following GPL projects, whose copyright stays with their authors:
 - LumeGX-RDNA1 (github.com/gabztoo/LumeGX-RDNA1),
   Copyright (C) 2026 the LumeGX contributors
+  (0.4.33 takes single fixes by SonicRaT, Ticklect and gabztoo from it, one of
+  them found by the Ravana project)
 - Vodka (github.com/skuza-oss)
 - Vodka NoMesh (github.com/cgz12345/vodka-legacy)
 - VIctory Bogdy (github.com/ByBogdy/victory-bogdy)

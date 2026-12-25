@@ -472,7 +472,7 @@ mod tests {
         b.app.s.set("pad_full", if full { "on" } else { "off" });
         // (Nothing of this PC's: the same everywhere.)
         b.app.game_checked = Some(Instant::now() + Duration::from_secs(3600));
-        b.app.hw = Some(Hardware { gpu: "AMD Radeon RX 5700 XT".into(), vram_gb: 8.0, ram_gb: 32.0, screen_w: 1920, screen_h: 1080, hz: 75 });
+        b.app.hw = Some(Hardware { gpu: "AMD Radeon RX 5700 XT".into(), vram_gb: 8.0, ram_gb: 32.0, screen_w: 1920, screen_h: 1080, hz: 75, threads: 16 });
         // The game's program with FSR, and no game's folder: PLAY asks for it, and starts nothing.
         let bin = b.dir.join("bin");
         std::fs::create_dir_all(bin.join("fsr")).unwrap();
@@ -494,6 +494,59 @@ mod tests {
         assert_eq!(b.stage(), Stage::Here);
         b.run(20);
         b
+    }
+
+    /// "Support AURIX" and the community's link are in the usual version's rail whatever the window's size, whole and over
+    /// nothing else; at the size it opens with, as the two large cards.
+    fn the_links_are_there(lang: Lang) {
+        let mut b = with_pad(&format!("links-{}", lang.code()), FULL, lang, false);
+        for h in (520..=1080).step_by(20) {
+            b.size = vec2(if h < 740 { 820.0 } else { 1080.0 }, h as f32);
+            b.run(3);
+            let [support, community] = ["rail_support", "rail_community"].map(|n| b.ctx.read_response(egui::Id::unique(n)).unwrap_or_else(|| panic!("no {n} at {h}")).rect);
+            assert!(!support.intersects(community) && support.height() >= 34.0 && community.bottom() < h as f32 - 72.0, "{h}: {support:?} {community:?}");
+            assert_eq!(support.height() == 52.0, support.bottom() < community.top(), "{h}");
+            assert!(h < 740 || support.height() == 52.0, "{h}");
+            if [520, 740].contains(&h) {
+                b.run(20);
+                b.picture(&format!("links-{}-{h}", lang.code()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_support_and_the_community_are_always_in_the_rail_pt() {
+        the_links_are_there(Lang::Pt);
+    }
+
+    #[test]
+    fn the_support_and_the_community_are_always_in_the_rail_de() {
+        the_links_are_there(Lang::De);
+    }
+
+    #[test]
+    fn the_support_and_the_community_are_always_in_the_rail_ru() {
+        the_links_are_there(Lang::Ru);
+    }
+
+    /// The two cards' lines are whole in every language.
+    #[test]
+    fn the_links_lines_are_never_cut() {
+        let b = with_pad("lines", FULL, Lang::Pt, false);
+        for lang in Lang::ALL {
+            fonts(&b.ctx, &Some(lang).filter(|l| l.asian()).into_iter().collect::<Vec<_>>());
+            let _ = b.ctx.run_ui(Default::default(), |ui| {
+                for (key, f, room) in [
+                    ("support_card", crate::ui::strong(), 147.0),
+                    ("support_card_sub", crate::ui::small(), 147.0),
+                    ("discord_sub", crate::ui::small(), 131.0),
+                    ("b_support", crate::ui::font(12.5, "semibold"), 79.0),
+                ] {
+                    let w = crate::ui::widgets::text_w(ui, crate::texts::text(lang, key), f);
+                    assert!(w <= room, "{} {key}: {w} of {room}", lang.code());
+                }
+            });
+        }
     }
 
     /// The usual version: a pad is nothing to it, but for its middle button.
@@ -782,6 +835,103 @@ mod tests {
     }
 
     #[test]
+    fn over_the_game_the_panel_never_takes_the_whole_screen() {
+        let mut b = opened("over-full", FULL, Lang::Pt, true);
+        assert_eq!(b.size, b.screen);
+        // The game opens: the panel is back in its window, and nothing there asks for more.
+        b.app.game_was_running = true;
+        b.app.game_checked = Some(std::time::Instant::now());
+        b.run(40);
+        assert_eq!(b.size, FULL);
+        b.press(Key::Full);
+        b.run(40);
+        assert_eq!((b.size, b.app.s.on("pad_full")), (FULL, true));
+        for _ in 0..4 {
+            b.press(Key::Next);
+        }
+        for _ in 0..b.app.mode_rows_count() {
+            let before = b.app.s.clone();
+            b.press(Key::Right);
+            b.press(Key::Left);
+            assert!(!before.differences(&b.app.s).contains(&"pad_full"));
+            b.press(Key::Down);
+        }
+        assert_eq!((b.size, b.app.s.on("pad_full")), (FULL, true));
+        // The game closed: as it was chosen.
+        b.app.game_was_running = false;
+        b.run(40);
+        assert_eq!(b.size, b.screen);
+    }
+
+    #[test]
+    fn the_buttons_beside_play_start_and_start_again() {
+        let mut b = opened("ways", FULL, Lang::Pt, false);
+        // Each way to start goes through PLAY's own checks (here: no game's folder).
+        for downs in 0..3 {
+            b.press(Key::Right);
+            b.press(Key::Accept);
+            for _ in 0..downs {
+                b.press(Key::Down);
+            }
+            b.press(Key::Accept);
+            assert_eq!((b.app.dialogs.len(), b.app.prep.is_none()), (1, true), "{downs}");
+            b.press(Key::Back);
+            b.press(Key::Left);
+        }
+        // While it runs: to start again. With no game to close there is nothing to open again.
+        b.app.game_was_running = true;
+        b.app.game_checked = Some(std::time::Instant::now());
+        b.press(Key::Right);
+        assert_eq!(b.app.mode_place(), (0, 1));
+        b.run(10);
+        b.picture("mode-restart");
+        // Asked while one is closing: once closed, PLAY.
+        let (tx, rx) = std::sync::mpsc::channel();
+        (b.app.stopping, b.app.again) = (Some(rx), true);
+        b.run(4);
+        b.picture("mode-closing");
+        assert!(b.app.dialogs.is_empty() && b.app.again);
+        tx.send(Vec::new()).unwrap();
+        b.run(4);
+        assert_eq!((b.app.dialogs.len(), b.app.again), (1, false));
+        // One that does not close is not opened over.
+        b.press(Key::Back);
+        let (tx, rx) = std::sync::mpsc::channel();
+        (b.app.stopping, b.app.again) = (Some(rx), true);
+        tx.send(vec![1]).unwrap();
+        b.run(4);
+        assert!(!b.app.again);
+    }
+
+    /// While the shaders are made ready the two buttons stay as they are, and the bar is under them.
+    #[test]
+    fn the_shaders_have_a_bar_under_the_buttons() {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        for (name, size, lang) in [("pt", FULL, Lang::Pt), ("ru", FULL, Lang::Ru), ("pt-small", SMALL, Lang::Pt), ("de-small", SMALL, Lang::De)] {
+            let mut b = opened(&format!("prep-{name}"), size, lang, false);
+            let (_, layer) = crate::play::for_tests(&format!("prep-{name}-game"));
+            b.app.root.layer = Some(layer.clone());
+            let file = layer.home.join("prepare-test.txt");
+            for (then_play, line, picture) in [(false, "making 3120 5000 60000", "making"), (true, "making 4970 5000 90000", "almost")] {
+                std::fs::write(&file, line).unwrap();
+                let child = std::process::Command::new("ping").args(["-n", "20", "127.0.0.1"]).creation_flags(NO_WINDOW).stdout(std::process::Stdio::null()).spawn().unwrap();
+                b.app.prep = Some(crate::prepare::Run::new(file.clone(), child, then_play));
+                b.app.prep.as_mut().unwrap().look();
+                b.press(if then_play { Key::Right } else { Key::Left });
+                b.run(40);
+                let lines = b.app.mode_words(0);
+                assert_eq!(lines[0], crate::texts::text(lang, "play"));
+                assert_eq!(lines[1], crate::texts::text(lang, "prep_cancel"));
+                b.picture(&format!("mode-prep-{picture}-{name}"));
+                b.app.prep.as_mut().unwrap().end_for_tests();
+            }
+            b.app.prep = None;
+            let _ = std::fs::remove_dir_all(&layer.home);
+        }
+    }
+
+    #[test]
     fn each_press_has_its_sound_and_the_switch_ends_them() {
         let mut b = opened("sounds", FULL, Lang::Pt, false);
         sound::tests::heard();
@@ -817,8 +967,18 @@ mod tests {
             // The first tab: PLAY over its tiles, side by side.
             b.picture(&format!("mode-tab0-{name}"));
             let tiles = b.app.mode_rows_count() - 1;
+            // Beside PLAY, the other ways to start: open, and left.
+            b.press(Key::Right);
+            assert_eq!(b.app.mode_place(), (0, 1));
+            b.press(Key::Accept);
+            b.run(10);
+            b.picture(&format!("mode-ways-{name}"));
+            assert_eq!(b.app.mode_choices(), Some(3));
+            b.press(Key::Back);
+            b.press(Key::Left);
+            assert_eq!(b.app.mode_place(), (0, 0));
             b.press(Key::Down);
-            for n in 1..=tiles {
+            for n in 2..=tiles {
                 assert_eq!(b.app.mode_place(), (0, n));
                 b.press(Key::Right);
             }
@@ -826,7 +986,7 @@ mod tests {
             assert_eq!(b.app.mode_place(), (0, 0));
             b.press(Key::Down);
             assert_eq!(b.app.mode_place(), (0, tiles), "where it was");
-            for _ in 1..tiles {
+            for _ in 2..tiles {
                 b.press(Key::Left);
             }
             b.run(12);
@@ -956,7 +1116,7 @@ mod tests {
             for key in &keys {
                 b.press(*key);
             }
-            assert!(b.app.dialogs.is_empty() && b.app.mode_place() == (0, 2) && b.stage() == Stage::Here, "{keys:?}");
+            assert!(b.app.dialogs.is_empty() && b.app.mode_place() == (0, 3) && b.stage() == Stage::Here, "{keys:?}");
             assert_eq!(b.app.s.get("extra") == "yes", yes, "{keys:?}");
         }
         // A click on a tab, on a row and on its arrow; on a tile.
@@ -973,7 +1133,7 @@ mod tests {
         }
         b.click(b.middle(egui::Id::unique(("mode_tab", 0))));
         b.run(20);
-        b.click(b.middle(egui::Id::unique(("mode_tile", 4usize))));
+        b.click(b.middle(egui::Id::unique(("mode_tile", 5usize))));
         assert!(!b.app.pad_version(), "the way out");
     }
 

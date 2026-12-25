@@ -104,6 +104,13 @@ impl Run {
         Look::Going
     }
 
+    /// Its stand-in's end.
+    #[cfg(test)]
+    pub fn end_for_tests(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     pub fn stop(&mut self) {
         if self.stopping.is_none() {
             self.stopping = Some(Instant::now());

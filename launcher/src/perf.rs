@@ -349,6 +349,11 @@ pub fn cost(s: &Settings, screen: (u32, u32), threads: usize) -> f64 {
 pub fn gpu_speed(name: &str) -> Option<f64> {
     let n = name.to_ascii_lowercase();
     const TABLE: &[(&str, f64)] = &[
+        ("9070 xt", 2.3),
+        ("9070 gre", 1.8),
+        ("9070", 2.05),
+        ("9060 xt", 1.4),
+        ("9060", 1.2),
         ("7900 xtx", 2.4),
         ("7900 xt", 2.1),
         ("7900 gre", 1.8),
@@ -367,14 +372,25 @@ pub fn gpu_speed(name: &str) -> Option<f64> {
         ("6600 xt", 1.05),
         ("6600", 0.92),
         ("6500 xt", 0.45),
+        ("6400", 0.33),
         ("5700 xt", 1.0),
         ("5700", 0.9),
         ("5600 xt", 0.82),
         ("5600", 0.75),
         ("5500 xt", 0.58),
         ("5500", 0.5),
+        ("5300", 0.45),
+        ("radeon vii", 0.95),
         ("vega 64", 0.72),
         ("vega 56", 0.65),
+        ("b570", 1.0),
+        ("b580", 1.15),
+        ("5090", 3.6),
+        ("5080", 2.7),
+        ("5070 ti", 2.4),
+        ("5070", 1.95),
+        ("5060 ti", 1.5),
+        ("5060", 1.3),
         ("590", 0.55),
         ("580", 0.5),
         ("570", 0.44),
@@ -402,7 +418,6 @@ pub fn gpu_speed(name: &str) -> Option<f64> {
         ("1070", 0.7),
         ("a770", 1.05),
         ("a750", 0.95),
-        ("b580", 1.15),
     ];
     TABLE.iter().find(|(k, _)| n.contains(k)).map(|&(_, v)| v)
 }
@@ -410,6 +425,29 @@ pub fn gpu_speed(name: &str) -> Option<f64> {
 /// The frame rate of an RX 5700 XT with AURIX's defaults at 1080p (cost 1.0), outside, from
 /// the reports so far. Only a starting point: a played session replaces it.
 const REF_FPS: f64 = 24.0;
+
+/// AURIX 0.4.33: the sharpest of the upscaler's modes, none sharper than `most`, that a card of `speed` keeps smooth at
+/// this size with this world. An RX 5700 XT aims at its frame rate at FSR quality in 1080p; what a faster card has more, and a
+/// slower one less, is shared between the picture and the frames. Its memory alone chose the mode: an RX 7600 XT of 16 GB was given
+/// native at 1440p, which is 18 frames a second there.
+pub fn upscaler_for(speed: f64, most: &str, size: (u32, u32), world: [u32; 3]) -> String {
+    const MODES: [&str; 4] = ["native", "quality", "balanced", "performance"];
+    let Some((maker, mode)) = most.split_once(' ') else { return most.to_owned() };
+    let from = MODES.iter().position(|m| *m == mode).unwrap_or(0);
+    let want = 29.0 * speed.sqrt();
+    let mut s = Settings::default();
+    s.set("resolution", format!("{}x{}", size.0, size.1));
+    for (key, v) in ["draw_scale", "crowd_density", "traffic_density"].into_iter().zip(world) {
+        s.set(key, format!("{v}%"));
+    }
+    for mode in &MODES[from..] {
+        s.set("upscaler", format!("{maker} {mode}"));
+        if REF_FPS * speed / cost(&s, size, 0) >= want {
+            return format!("{maker} {mode}");
+        }
+    }
+    format!("{maker} performance")
+}
 
 /// The frame rate expected with these settings.
 #[derive(Clone, Debug, PartialEq)]

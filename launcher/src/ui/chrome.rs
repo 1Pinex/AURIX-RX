@@ -302,14 +302,21 @@ impl App {
 
     /// AURIX 0.4.31: the community's server, a row of its own between the version and "Support
     /// AURIX": a blue chat mark (not the service's own logo), "Discord" and a line; it opens the
-    /// invitation in the browser.
-    pub(super) fn rail_community(&mut self, ui: &mut egui::Ui, card: Rect) {
+    /// invitation in the browser. `brief`: its mark and name alone.
+    pub(super) fn rail_community(&mut self, ui: &mut egui::Ui, card: Rect, brief: bool) {
         const BLUE: Color32 = Color32::from_rgb(88, 101, 242);
         let resp = ui
-            .interact(card, ui.scope_id().with("community"), Sense::click())
+            .interact(card, egui::Id::unique("rail_community"), Sense::click())
             .on_hover_text(self.t("discord_tip"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let t = fade(ui, resp.id, resp.hovered());
+        if resp.clicked() {
+            crate::paths::open(crate::paths::DISCORD_URL);
+        }
+        if brief {
+            ui.painter().rect_filled(card, CornerRadius::same(8), mix(BLUE, Color32::WHITE, t * 0.12));
+            return super::shell::link_word(ui, card, "\u{E8BD}", "Discord", Color32::WHITE);
+        }
         ui.painter().rect_filled(card, CornerRadius::same(8), mix(c::HOVER, c::RAISE, t));
         ui.painter().rect_stroke(card, CornerRadius::same(8), Stroke::new(1.0, mix(c::LINE_FRAME, BLUE.gamma_multiply(0.7), t)), egui::StrokeKind::Inside);
         let chip = Rect::from_center_size(pos2(card.left() + 22.0, card.center().y), vec2(24.0, 24.0));
@@ -319,9 +326,6 @@ impl App {
         super::widgets::paint_cut(ui, pos2(tx, card.top() + 5.0), "Discord", super::strong(), c::TEXT, room);
         super::widgets::paint_cut(ui, pos2(tx, card.top() + 23.0), self.t("discord_sub"), super::small(), c::NOTE, room);
         paint_text(ui, pos2(card.right() - 14.0, card.center().y), Align2::CENTER_CENTER, "\u{E8A7}", icon(11.0), mix(c::SUBTLE, c::TEXT, t));
-        if resp.clicked() {
-            crate::paths::open(crate::paths::DISCORD_URL);
-        }
     }
 }
 
