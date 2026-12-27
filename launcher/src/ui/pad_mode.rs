@@ -150,6 +150,9 @@ fn sign_of(key: &str) -> &'static str {
         "frame_generation" => "\u{E8B9}",
         "texture_detail" => "\u{EB9F}",
         "anisotropy" => "\u{E81E}",
+        // AURIX 0.4.34: play (the menu at once) and brightness (the light).
+        "skip_intro" => "\u{E768}",
+        "ray_tracing" => "\u{E706}",
         "stream_budget" => "\u{E964}",
         "draw_scale" => "\u{E913}",
         "crowd_density" => "\u{E716}",
@@ -613,6 +616,11 @@ impl App {
             }
             Key::Back => {
                 let first = tab == 0 && at == 0;
+                // AURIX 0.4.34: over the game, back at the very start, it goes back to the game as the middle button twice
+                // does (and as the F10 menu's own back does). Not elsewhere: there it changes nothing, as before.
+                if first && crate::pad::is_over_the_game() {
+                    return self.mode_does(Key::Home);
+                }
                 self.mode_tab(0);
                 if tab == 0 {
                     self.mode_pick(0);
@@ -853,17 +861,27 @@ impl App {
                 }
                 all
             }
-            3 => vec![
-                choice("texture_detail", "texture", "texture_note"),
-                choice("anisotropy", "aniso", "aniso_note"),
-                choice("stream_budget", "budget", "budget_note"),
-                choice("draw_scale", "draw_scale", "draw_scale_note"),
-                choice("crowd_density", "crowd", "crowd_note"),
-                choice("traffic_density", "traffic", "traffic_note"),
-            ],
+            3 => {
+                let mut all = vec![
+                    choice("texture_detail", "texture", "texture_note"),
+                    choice("anisotropy", "aniso", "aniso_note"),
+                    choice("stream_budget", "budget", "budget_note"),
+                ];
+                // AURIX 0.4.34: as on the Quality page, only on a card with ray tracing.
+                if self.has_ray_tracing() {
+                    all.push(choice("ray_tracing", "ray_tracing", "ray_tracing_note"));
+                }
+                all.extend([
+                    choice("draw_scale", "draw_scale", "draw_scale_note"),
+                    choice("crowd_density", "crowd", "crowd_note"),
+                    choice("traffic_density", "traffic", "traffic_note"),
+                ]);
+                all
+            }
             _ => [
                 choice("input", "input", "input_note"),
                 choice("prompts", "prompts", "prompts_note"),
+                choice("skip_intro", "skip_intro", "skip_intro_note"),
                 switch("first_person", "first_person", "first_person_note"),
                 switch("anti_lag", "antilag", "antilag_note"),
                 switch("ds_triggers", "triggers", "triggers_note"),
@@ -1767,7 +1785,7 @@ impl App {
     /// The frame rate expected and the video memory, at the foot of `r`: as two dials where there is room (`tall`); its top.
     fn mode_cost(&self, ui: &egui::Ui, r: Rect, tall: bool) -> f32 {
         let vram = self.hw.as_ref().map_or(0.0, |h| h.vram_gb);
-        let fit = perf::vram_fit(&self.s, vram, self.screen());
+        let fit = perf::vram_fit(&self.s, vram, self.screen(), self.has_ray_tracing());
         let est = self.estimate().map(|e| e.shown());
         let known = fit.verdict != perf::Verdict::Unknown;
         let good = |k: u8| match k {
@@ -1834,7 +1852,7 @@ impl App {
         let hints: [(bool, Key, &str); 5] = [
             (true, Key::Accept, "pad_select"),
             (pick && !open, Key::Right, "pad_change"),
-            (open || self.mode.tab != 0, Key::Back, "pad_back"),
+            (open || self.mode.tab != 0 || crate::pad::is_over_the_game(), Key::Back, "pad_back"),
             (!open && !self.game_was_running, Key::Start, "play"),
             (!open && !self.mode_with_game(), Key::Full, if self.mode.full { "pad_window" } else { "pad_full" }),
         ];

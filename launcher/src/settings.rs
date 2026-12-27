@@ -34,6 +34,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("stream_budget", "default"),
     // AURIX 0.4.2: the least anisotropic filtering (`LARP_ANISOTROPY`); `game` is the title's own.
     ("anisotropy", "8"),
+    // AURIX 0.4.34, experimental: the game's own ray tracing on a card that has it; off: the
+    // light of cards without it (`LARP_RAY_QUERIES=0`).
+    ("ray_tracing", "on"),
     // AURIX 0.4.2: the world's load for an 8 GB card, for the frame rate: 0.4.1's 80% and 65%
     // ran the street at 13 to 15 frames a second on an RX 5700 XT. The layer's own is 100%.
     ("draw_scale", "60%"),

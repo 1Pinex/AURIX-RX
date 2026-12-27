@@ -257,6 +257,8 @@ impl App {
         }
         self.choice(ui, "console", "console", "console_note");
         self.choice(ui, "language", "game_language", "game_language_note");
+        // AURIX 0.4.34: the opening movie skipped, straight to the menu (`AURIX_SKIP_INTRO`); off by default.
+        self.choice(ui, "skip_intro", "skip_intro", "skip_intro_note");
     }
 
     /// What the last update brought and is not seen yet, each line a way to it.
@@ -305,7 +307,7 @@ impl App {
         let (gpu, vram) = self.hw.as_ref().map_or((String::new(), 0.0), |h| (h.gpu.clone(), h.vram_gb));
         let last = perf::Last::from_text(self.s.get("perf_last"));
         let est = self.estimate();
-        let fit = perf::vram_fit(&self.s, vram, self.screen());
+        let fit = perf::vram_fit(&self.s, vram, self.screen(), self.has_ray_tracing());
         // One scale for both frame rates, so that their bars compare: up to 60, or more where
         // they go over it.
         let top = est.as_ref().map_or(0.0, |e| e.hi).max(last.as_ref().map_or(0.0, |l| l.fps)).max(self.live.as_ref().and_then(|m| m.last).unwrap_or(0.0));
@@ -412,7 +414,7 @@ impl App {
         }
         let vram = self.hw.as_ref().map_or(0.0, |h| h.vram_gb);
         let screen = self.screen();
-        let fit = perf::vram_fit(&self.s, vram, screen);
+        let fit = perf::vram_fit(&self.s, vram, screen, self.has_ray_tracing());
         if fit.verdict == perf::Verdict::Unknown {
             return;
         }
@@ -475,7 +477,17 @@ impl App {
                 let key = if dropped >= 2 { "fit_dropped_2" } else { "fit_dropped_1" };
                 ui.label(RichText::new(self.t(key)).font(small()).color(c::WARN));
             }
-            let can_trim = fit.verdict == perf::Verdict::Over && !perf::trim_to_fit(&self.s, vram, screen).is_empty();
+            // AURIX 0.4.34: other programs holding the card's memory (a video wallpaper, the
+            // driver's recorder, a browser) shrink what Windows gives the game: said by name
+            // from half a GB on (`crate::gpumem`).
+            let others = crate::gpumem::others();
+            let held = crate::gpumem::total(&others);
+            if held >= 0.5 {
+                let names: Vec<String> = others.iter().take(3).map(|h| format!("{} {}", h.name, self.dec(h.gb, 1))).collect();
+                ui.add_space(6.0);
+                ui.label(RichText::new(fmt(self.t("fit_others"), &[&self.dec(held, 1), &names.join(" · ")])).font(small()).color(c::WARN));
+            }
+            let can_trim = fit.verdict == perf::Verdict::Over && !perf::trim_to_fit(&self.s, vram, screen, self.has_ray_tracing()).is_empty();
             if can_trim || self.trim_undo.is_some() {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -500,7 +512,7 @@ impl App {
     }
 
     fn trim(&mut self, vram: f64, screen: (u32, u32)) {
-        let changes = perf::trim_to_fit(&self.s, vram, screen);
+        let changes = perf::trim_to_fit(&self.s, vram, screen, self.has_ray_tracing());
         if changes.is_empty() {
             return;
         }
@@ -632,7 +644,14 @@ impl App {
         let now = self.s.get("upscaler").to_owned();
         let scale = perf::render_scale(&now);
         let size = |n: u32| format!("{:.0}", f64::from(n) * scale);
-        let note = fmt(self.t("up_mode_note"), &[&size(out.0), &size(out.1), &out.0.to_string(), &out.1.to_string()]);
+        let mut note = fmt(self.t("up_mode_note"), &[&size(out.0), &size(out.1), &out.0.to_string(), &out.1.to_string()]);
+        // AURIX 0.4.34: the whole picture drawn on a card without mesh shaders: an RX 5700 XT
+        // with the game's own at its full size ran the street at 13 to 21 frames a second
+        // (24/12/2026). Said under the choice; nothing is changed for the player.
+        let slow = self.hw.as_ref().is_some_and(|hw| system::no_mesh_shaders(&hw.gpu.to_ascii_uppercase()));
+        if slow && scale >= 0.99 {
+            note = format!("{note} {}", self.t("native_slow_card_note"));
+        }
         let modes: Vec<(String, &str)> = match now.split_once(' ') {
             Some((m, _)) if m != "game" => MODES.iter().map(|(id, key)| (format!("{m} {id}"), self.t(key))).collect(),
             _ => vec![(play::GAME_NATIVE.to_owned(), self.t("m_game_full")), ("game taa".to_owned(), self.t("m_game_own"))],
@@ -662,7 +681,17 @@ impl App {
             makers.push(("dlss", "DLSS", ""));
         }
         let title = self.t("framegen");
-        let note = self.t(framegen_note(maker, times));
+        // AURIX 0.4.34: on a card without mesh shaders (RX 5000, Vega, Polaris, GTX) the frame is
+        // the processor's, and frame generation took real frames away and added about 70 ms
+        // (an RX 5700 XT at 19 frames a second with FSR 2x, 24/12/2026): said under the choice
+        // while it is on. Nothing is changed for the player.
+        let slow = self.hw.as_ref().is_some_and(|hw| system::no_mesh_shaders(&hw.gpu.to_ascii_uppercase()));
+        let note = if slow && maker != "off" {
+            format!("{} {}", self.t(framegen_note(maker, times)), self.t("fg_slow_card_note"))
+        } else {
+            self.t(framegen_note(maker, times)).to_owned()
+        };
+        let note = note.as_str();
         self.option(ui, &Opt { key: "frame_generation", title, note }, |ui, v| {
             let Some((id, mark)) = maker_seg(ui, "framegen_maker", &makers, maker, get_tip) else { return };
             if !mark.is_empty() {
@@ -749,6 +778,11 @@ impl App {
         self.choice(ui, "texture_detail", "texture", "texture_note");
         self.choice(ui, "anisotropy", "aniso", "aniso_note");
         self.choice(ui, "stream_budget", "budget", "budget_note");
+        // AURIX 0.4.34, experimental: the game's own ray tracing on a card that has it; off, the
+        // light of cards without it (`LARP_RAY_QUERIES=0`). Only on such a card.
+        if self.has_ray_tracing() {
+            self.choice(ui, "ray_tracing", "ray_tracing", "ray_tracing_note");
+        }
         self.section(ui, "grp_world", false);
         self.choice(ui, "draw_scale", "draw_scale", "draw_scale_note");
         self.choice(ui, "crowd_density", "crowd", "crowd_note");

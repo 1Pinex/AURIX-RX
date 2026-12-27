@@ -689,13 +689,72 @@ index a5c5823..5cc410b 100644
 +    }
 +}
 diff --git a/crates/larp-shader/src/emit/by_hash/code.rs b/crates/larp-shader/src/emit/by_hash/code.rs
-index 29c5ecc..bf952a8 100644
+index 29c5ecc..971bd44 100644
 --- a/crates/larp-shader/src/emit/by_hash/code.rs
 +++ b/crates/larp-shader/src/emit/by_hash/code.rs
-@@ -750,5 +750,93 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
+@@ -750,5 +750,152 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
              // 1d8 s_nop 0
          ],
      },
++    // VS_WaterResolveTiled_Variant 24abbd85477b8da6 again: which of the four water surface draws
++    // takes a block (AURIX: the sea gone near a door, its bed in view, whole again a step on). The
++    // block's bits in two masks (the block holds a portal's volume, +0x140; +0x80) are compared with
++    // the draw's two constants (s11, s12): the draw whose pair is the block's draws it, so each block
++    // is drawn once. The title's code makes each compare of lane masks (`s_cselect_b64` of the
++    // constant, `s_xor_b64` with vcc, `s_xor_b64` with -1, `s_and_saveexec_b64`), which translates to
++    // a branch on `select bit, !constant, constant`: a branch on a negation, whose wrong side AMD's
++    // Windows compiler can take (`bitcode/opt.rs` `branch_on_plain_conditions` turns the plain ones
++    // round, not one inside a select), in the program whose next compare it did run as false
++    // (above). A block with a portal's bit set is then drawn by none of the four.
++    //
++    // The replacement compares numbers: the constant as 0 or 1 (`s_min_u32` with 1) with the count of
++    // the block's bit in the mask (`v_bcnt_u32_b32`, 0 or 1), equal where the title's masks are.
++    // s10 and s13 are written by nothing here and read by nothing after (0x150 and 0x190 save EXEC
++    // over s[10:11] and s[0:1], read by nothing), SCC and vcc are written again before any read, v5
++    // and v6 are -1 again before EXEC narrows. The other instructions are the title's.
++    Code {
++        len: 704,
++        fnv: 0x38bf_6bf8_a176_2414,
++        from: 0x120,
++        to: 0x154,
++        every_host: true,
++        words: &[
++            0x838B_810B, // 120 s_min_u32 s11, s11, 1
++            0xBF80_0000, // 124 s_nop 0
++            0xBF8C_C07F, // 128 s_waitcnt lgkmcnt(0)
++            0xF000_1108, // 12c image_load v5, v[3:4], s[0:7]
++            0x0000_0503, // 130
++            0xBF8C_3F70, // 134 s_waitcnt vmcnt(0)
++            0x360A_1905, // 138 v_and_b32 v5, v5, v12
++            0xD764_0005, // 13c v_bcnt_u32_b32 v5, v5, 0
++            0x0001_0105, // 140
++            0x7D84_0A0B, // 144 v_cmp_eq_u32 vcc, s11, v5
++            0x7E0A_02C1, // 148 v_mov_b32 v5, -1
++            0x7E0C_0305, // 14c v_mov_b32 v6, v5
++            0xBE8A_246A, // 150 s_and_saveexec_b64 s[10:11], vcc
++        ],
++    },
++    Code {
++        len: 704,
++        fnv: 0x38bf_6bf8_a176_2414,
++        from: 0x164,
++        to: 0x194,
++        every_host: true,
++        words: &[
++            0x838C_810C, // 164 s_min_u32 s12, s12, 1
++            0xBF80_0000, // 168 s_nop 0
++            0x7E0C_0305, // 16c v_mov_b32 v6, v5
++            0xBF8C_C07F, // 170 s_waitcnt lgkmcnt(0)
++            0xF000_1108, // 174 image_load v3, v[3:4], s[0:7]
++            0x0000_0303, // 178
++            0xBF8C_3F70, // 17c s_waitcnt vmcnt(0)
++            0x3606_1903, // 180 v_and_b32 v3, v3, v12
++            0xD764_0003, // 184 v_bcnt_u32_b32 v3, v3, 0
++            0x0001_0103, // 188
++            0x7D84_060C, // 18c v_cmp_eq_u32 vcc, s12, v3
++            0xBE80_246A, // 190 s_and_saveexec_b64 s[0:1], vcc
++        ],
++    },
 +    // CS_DepthProcessing (6298cb5bfeb38e94), the sun's shadow tiles' other program
 +    // (`SUN_TILE_PACK`; a black square in sunlight): the same byte, made
 +    // the same way (s_and_b32 s14, s17, 15 at 0xc68, s_lshl_b32 s11, s16, 4 at 0xc6c, s_or_b32 s44, s10, s11 at 0xca4;
@@ -807,10 +866,22 @@ index 0000000..8a8e8cf
 +    (0x9ef4_880c_6edb_2123, 0x0adc),
 +]
 diff --git a/crates/larp-shader/src/emit/key.rs b/crates/larp-shader/src/emit/key.rs
-index 6446c0a..b718d25 100644
+index 6446c0a..9e6e6d1 100644
 --- a/crates/larp-shader/src/emit/key.rs
 +++ b/crates/larp-shader/src/emit/key.rs
-@@ -60,6 +60,8 @@ pub const REVISIONS: &[(&str, u32)] = &[
+@@ -46,8 +46,9 @@ pub const REVISIONS: &[(&str, u32)] = &[
+     ("mesh_counts_exact", 1),
+     // Corner indices without their edge flags (`mesh_edge_flags`, on by default).
+     ("mesh_edge_flags", 1),
+-    // Mesh records with an index list (`LARP_MESH_RECORDS_INDEXED=1`).
+-    ("mesh_index_list", 1),
++    // Mesh records with an index list (`LARP_MESH_RECORDS_INDEXED=1`). 2: AURIX 0.4.34, the list at
++    // the records' place shifted (`mesh_records::MESH_INDEX_PLACE_SHIFT`), for batches.
++    ("mesh_index_list", 2),
+     // Pixel programs' non-uniform heap indices read as one value for the wave
+     // (`shader::ps_nonuniform_first_lane`, AMD RDNA 1 by default).
+     ("nonuniform_first_lane", 1),
+@@ -60,6 +61,8 @@ pub const REVISIONS: &[(&str, u32)] = &[
      ("same_loads", 1),
      // Joins shared with code outside a branch's region split (`LARP_STRUCTURED_EXITS`).
      ("structured_exits", 1),
@@ -819,7 +890,7 @@ index 6446c0a..b718d25 100644
  ];
  
  /// Whether this host takes the path of the revision named `name`; one not
-@@ -80,6 +82,7 @@ fn takes(name: &str) -> bool {
+@@ -80,6 +83,7 @@ fn takes(name: &str) -> bool {
          "trim_guards" => super::unseen_old::trim_guards(),
          "same_loads" => super::unseen_old::same_loads(),
          "structured_exits" => super::structured_exits(),
@@ -828,7 +899,7 @@ index 6446c0a..b718d25 100644
      }
  }
 diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
-index a84710b..765b8d9 100644
+index a84710b..8c23df3 100644
 --- a/crates/larp-shader/src/emit/lower.rs
 +++ b/crates/larp-shader/src/emit/lower.rs
 @@ -2413,6 +2413,32 @@ fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64
@@ -1057,7 +1128,21 @@ index a84710b..765b8d9 100644
          for (x, k) in [(a, b), (b, a)] {
              match self.s.m.f32_value(k) {
                  Some(f) if f == 0.0 => return self.s.m.f32(0),
-@@ -9235,7 +9429,7 @@ impl<'a> Lower<'a> {
+@@ -6895,6 +7089,13 @@ impl<'a> Lower<'a> {
+                 let entry = self.s.entry;
+                 let group_bytes = self.s.m.i32(corners * 4);
+                 let bytes = self.s.m.bin(entry, Bin::Mul, group, group_bytes);
++                // AURIX 0.4.34: from the records' place shifted (`MESH_INDEX_PLACE_SHIFT`): in a
++                // batch each dispatch's list has a room of its own; outside one the place is 0.
++                let zero = self.s.m.i32(0);
++                let place = super::mesh_records::place_added(&mut self.s, entry, zero);
++                let shift = self.s.m.i32(super::mesh_records::MESH_INDEX_PLACE_SHIFT);
++                let room = self.s.m.bin(entry, Bin::LShr, place, shift);
++                let bytes = self.s.m.bin(entry, Bin::Add, bytes, room);
+                 let per_group = self.s.m.i32(max_vertices);
+                 let first = self.s.m.bin(entry, Bin::Mul, group, per_group);
+                 self.index_bases = Some((bytes, first));
+@@ -9235,7 +9436,7 @@ impl<'a> Lower<'a> {
                          1 => 2,
                          2 => 4,
                          4 => 6,
@@ -1066,7 +1151,7 @@ index a84710b..765b8d9 100644
                          _ => return Err("an image dimension (cube or MSAA)"),
                      };
                      ((kind | u, 0x409), Some(kind))
-@@ -10090,6 +10284,7 @@ impl<'a> Lower<'a> {
+@@ -10090,6 +10291,7 @@ impl<'a> Lower<'a> {
              && !(self.x.native.wave64 && host_uses_wave32())
              && !LANE_PAIRS.get()
              && !LOCAL_WAVES.get()
@@ -1074,7 +1159,7 @@ index a84710b..765b8d9 100644
              && self.whole_blocks.is_some();
          if !widenable || SPLIT_JOINS.get() {
              return Ok(true);
-@@ -11514,9 +11709,17 @@ impl<'a> Lower<'a> {
+@@ -11514,9 +11716,17 @@ impl<'a> Lower<'a> {
              }
              "v_rcp_f32" | "v_rcp_iflag_f32" => {
                  // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
@@ -1092,7 +1177,7 @@ index a84710b..765b8d9 100644
                  float(self, r)
              }
              "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
-@@ -13799,7 +14002,7 @@ impl<'a> Lower<'a> {
+@@ -13799,7 +14009,7 @@ impl<'a> Lower<'a> {
                  (5, 3)
              }
              4 => (6, 2),
@@ -1101,7 +1186,7 @@ index a84710b..765b8d9 100644
              _ => return Err("an image dimension (cube loads or MSAA)"),
          };
          // Address VGPRs in order.
-@@ -13838,6 +14041,8 @@ impl<'a> Lower<'a> {
+@@ -13838,6 +14048,8 @@ impl<'a> Lower<'a> {
                  .used_kind(src)
                  .is_some_and(|u| u.kind == ResourceType::Uav);
          let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
@@ -1110,7 +1195,7 @@ index a84710b..765b8d9 100644
          if let Some(op) = name.strip_prefix("image_atomic_") {
              // GLC returns the old value. DXIL implements subtraction by adding
              // the two's complement of the operand at the same width.
-@@ -14092,7 +14297,7 @@ impl<'a> Lower<'a> {
+@@ -14092,7 +14304,7 @@ impl<'a> Lower<'a> {
              // gradients (x then y) come before the coordinates.
              let spatial = coords - usize::from(kind == 6 || kind == 7);
              // A cube's gradients are the two of its face coordinates.
@@ -1119,7 +1204,7 @@ index a84710b..765b8d9 100644
              let deriv_regs = if op == 63 {
                  if *a16 {
                      grads.div_ceil(2)
-@@ -14112,7 +14317,7 @@ impl<'a> Lower<'a> {
+@@ -14112,7 +14324,7 @@ impl<'a> Lower<'a> {
                      l.as_float(x)
                  }
              };
@@ -1128,7 +1213,7 @@ index a84710b..765b8d9 100644
                  return Err("a cube sample with texel coordinates or a level query");
              }
              // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
-@@ -14133,9 +14338,12 @@ impl<'a> Lower<'a> {
+@@ -14133,9 +14345,12 @@ impl<'a> Lower<'a> {
                      }
                      *slot = to_float(l, x);
                  }
@@ -1143,7 +1228,7 @@ index a84710b..765b8d9 100644
                  }
                  if *unorm {
                      // Texel coordinates: divided by the size of level 0.
-@@ -14189,7 +14397,7 @@ impl<'a> Lower<'a> {
+@@ -14189,7 +14404,7 @@ impl<'a> Lower<'a> {
                  }
                  return Ok(());
              }
@@ -1152,7 +1237,7 @@ index a84710b..765b8d9 100644
                  0
              } else {
                  (coords - usize::from(kind == 6 || kind == 7)).min(3)
-@@ -14277,7 +14485,7 @@ impl<'a> Lower<'a> {
+@@ -14277,7 +14492,7 @@ impl<'a> Lower<'a> {
                      let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                      let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                      let mut g = vec![fu; 6];
@@ -1161,7 +1246,7 @@ index a84710b..765b8d9 100644
                          let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                          let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                          if let Some(s) = scale {
-@@ -14316,7 +14524,7 @@ impl<'a> Lower<'a> {
+@@ -14316,7 +14531,7 @@ impl<'a> Lower<'a> {
                          Some(("sampleLevel.f32", 62))
                      }
                  }
@@ -1170,7 +1255,7 @@ index a84710b..765b8d9 100644
                      // A cube with explicit gradients: the host wants them
                      // as changes of the direction, the console gives the
                      // changes of the face coordinates (the face is one
-@@ -14394,6 +14602,16 @@ impl<'a> Lower<'a> {
+@@ -14394,6 +14609,16 @@ impl<'a> Lower<'a> {
                      } else {
                          self.s.m.f32(0)
                      };
@@ -1187,7 +1272,7 @@ index a84710b..765b8d9 100644
                      args.extend(&os);
                      args.push(lod);
                      Some(("sampleLevel.f32", 62))
-@@ -14663,9 +14881,9 @@ impl<'a> Lower<'a> {
+@@ -14663,9 +14888,9 @@ impl<'a> Lower<'a> {
      /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
      /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
      /// host's cube sampling turns back into the same texel.
@@ -1200,7 +1285,7 @@ index a84710b..765b8d9 100644
          let c = self.cur;
          let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
          let (two, three) = (k(self, 2.0), k(self, 3.0));
-@@ -14679,14 +14897,21 @@ impl<'a> Lower<'a> {
+@@ -14679,14 +14904,21 @@ impl<'a> Lower<'a> {
              self.s.m.bin(c, Bin::Sub, z, v),
          );
          let (one, mone) = (k(self, 1.0), k(self, -1.0));
@@ -1224,7 +1309,7 @@ index a84710b..765b8d9 100644
              let mut r = row[0];
              for (n, &x) in row.iter().enumerate().skip(1) {
                  let kn = self.s.m.i32(n as u32);
-@@ -14694,7 +14919,8 @@ impl<'a> Lower<'a> {
+@@ -14694,7 +14926,8 @@ impl<'a> Lower<'a> {
                  r = self.s.m.select(c, is, x, r);
              }
              r
@@ -1234,7 +1319,7 @@ index a84710b..765b8d9 100644
      }
  
      /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
-@@ -16185,6 +16411,110 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
+@@ -16185,6 +16418,110 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
      }
  }
  
@@ -1345,8 +1430,25 @@ index a84710b..765b8d9 100644
  /// Whether `u` copies, selects, or applies type-neutral bitwise/lane-shuffle
  /// ops to `regs` without implying either float or integer interpretation on its
  /// own.
+diff --git a/crates/larp-shader/src/emit/mesh_records.rs b/crates/larp-shader/src/emit/mesh_records.rs
+index 1b20eb3..23e04f2 100644
+--- a/crates/larp-shader/src/emit/mesh_records.rs
++++ b/crates/larp-shader/src/emit/mesh_records.rs
+@@ -51,6 +51,12 @@ pub const SLOT_MESH_INDICES: u8 = 246;
+ /// Lets batched executions run without a root argument.
+ pub const SLOT_MESH_PLACE: u8 = 245;
+ 
++/// AURIX 0.4.34: a dispatch's index list ([`SLOT_MESH_INDICES`]) starts at its records' place
++/// ([`SLOT_MESH_PLACE`]) shifted right by this: the index buffer is the records buffer's size
++/// shifted so, and a batch gives each dispatch room for both (larp-gpu `crate::indirect`, whose
++/// clamp has the same `IX_SHIFT`). Outside a batch the place is 0, the list at the buffer's start.
++pub const MESH_INDEX_PLACE_SHIFT: u32 = 2;
++
+ /// `at` plus the records' place.
+ pub(crate) fn place_added(s: &mut Shader, block: usize, at: V) -> V {
+     let handle = s.root_uav_handle(SLOT_MESH_PLACE);
 diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
-index 11aadc4..882c239 100644
+index 11aadc4..23e2427 100644
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
 @@ -39,7 +39,8 @@
@@ -1359,6 +1461,15 @@ index 11aadc4..882c239 100644
  //!   a heap sampler it uses must be a comparison sampler on the host.
  //! * **Root CBVs and root SRVs** (raw buffers) as root descriptors
  //!   `b<i>` / `t<i>` in [`ROOT_CBV_SPACE`], `i` the title's root parameter
+@@ -137,7 +138,7 @@ pub use lower::{
+ pub use bary::{barycentrics_gs, needs_barycentrics_gs};
+ pub use mesh_records::records_corner_weights;
+ pub use mesh_records::{
+-    MeshRecordLayout, SLOT_MESH_INDICES, SLOT_MESH_PLACE, SLOT_MESH_RECORDS, mesh_record_layout, mesh_record_layout_of, mesh_records_vs,
++    MESH_INDEX_PLACE_SHIFT, MeshRecordLayout, SLOT_MESH_INDICES, SLOT_MESH_PLACE, SLOT_MESH_RECORDS, mesh_record_layout, mesh_record_layout_of, mesh_records_vs,
+     mesh_records_vs_indexed,
+ };
+ pub use rect::rect_list_gs;
 @@ -261,6 +262,16 @@ pub fn load_x4() -> bool {
      *ON.get_or_init(|| !std::env::var("LARP_LOAD_X4").is_ok_and(|v| v.trim() == "0"))
  }
@@ -1627,11 +1738,13 @@ index e9ec4fc..0583621 100644
      const CODE: &str = "pub fn f(a: u32) -> u32 {\n    a + 1\n}\n";
 diff --git a/crates/larp-shader/translation-same-as.txt b/crates/larp-shader/translation-same-as.txt
 new file mode 100644
-index 0000000..58a6dee
+index 0000000..0db550e
 --- /dev/null
 +++ b/crates/larp-shader/translation-same-as.txt
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,6 @@
 +# <digest of the sources> <digest of the sources they translate as>: see build.rs.
 +# 0.4.33: the cascade pyramid's point samples and one descriptor join, each of one program (tags 13 and 14 of `rules_for`).
 +# 0.4.33: the phone and television screens' program, whose words are in its key (tag 4).
 +20766ff64b056b1ba295ea5647c6d137478cb04e97346374f68deea0fd4433a2 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf
++# 0.4.34 port 7: the index list at the records' place shifted, only with LARP_MESH_RECORDS_INDEXED=1 (revision mesh_index_list 2); off, the same output.
++2656575b2b6e33323f984a4b212fce6350599d1c34522493592030b3c8c798c7 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf

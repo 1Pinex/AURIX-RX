@@ -124,10 +124,24 @@ pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
     let mut last_played = None;
     // The presents' line of the window whose frame line comes next.
     let mut before: Option<(Option<f64>, Option<f64>)> = None;
+    let mut pace: Option<Pace> = None;
     for raw in text.lines() {
         let line = plain(raw);
         if let Some(p) = presents(&line) {
             before = Some(p);
+            continue;
+        }
+        if let Some(p) = pace_in(&line) {
+            pace = p;
+            continue;
+        }
+        if changed_in_game(&line) {
+            // AURIX 0.4.34: only what was played after the last change counts, with the cost of
+            // the settings it ends with (a session begun native, turned to frame generation in F10
+            // and kept with those settings' cost read as a card far slower than it is).
+            (frames, ms_total, played) = (0.0, 0.0, 0.0);
+            lows.clear();
+            last_played = None;
             continue;
         }
         let Some(w) = frame_window(&line, before.and_then(|b| b.0)) else { continue };
@@ -142,10 +156,11 @@ pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
         if w.draws.is_some_and(|d| d < MENU_DRAWS) {
             continue;
         }
+        let held = pace.map_or(1.0, |p| p.card(w.fps));
         played += w.span / 1e3;
-        last_played = Some(w.fps);
+        last_played = Some(w.fps * held);
         if played > warmup {
-            frames += w.frames;
+            frames += w.frames * held;
             ms_total += w.span;
             if let Some(p99) = p99 {
                 lows.push(1e3 / p99);
@@ -171,6 +186,58 @@ pub fn parse(text: &str, warmup: f64) -> Option<Measure> {
 }
 
 /// The session's measure from the log file's last `keep` bytes.
+/// AURIX 0.4.34: a smooth pace that holds (`smooth pace:` lines): the title's frames a second it
+/// holds them to, and the next faster pace it could not keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pace {
+    title: f64,
+    faster: f64,
+}
+
+impl Pace {
+    /// What a window at `fps` says of the card, against what it shows: a window held to the pace
+    /// shows the pace, and the card keeps more, short of the faster pace (the middle of the two,
+    /// as a ratio). At 75 Hz an RX 5700 XT at 22 a second is held to 18.75, and its sessions read
+    /// as 18.75: the estimate fell by a sixth with the pace on (2026-12-26).
+    fn card(self, fps: f64) -> f64 {
+        if self.faster > self.title && (fps - self.title).abs() <= self.title * 0.04 {
+            (self.title * self.faster).sqrt() / fps.max(1e-6)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// The pace a `smooth pace:` line sets: `Some(Some(_))` one that holds, `Some(None)` none, `None`
+/// not such a line (or one that leaves the pace as it was).
+fn pace_in(line: &str) -> Option<Option<Pace>> {
+    const KEY: &str = "smooth pace: ";
+    let at = line.find(KEY)? + KEY.len();
+    let rest = &line[at..];
+    if rest.starts_with("none") {
+        return Some(None);
+    }
+    let shown = rest.split(' ').next()?.parse::<f64>().ok()?;
+    if !rest.contains(" frames a second on the screen") {
+        return None;
+    }
+    let title = number_after(rest, "the title's frames ").unwrap_or(shown);
+    let hz = number_after(rest, "the screen at ")?;
+    if shown <= 0.0 || title <= 0.0 || hz <= 0.0 {
+        return Some(None);
+    }
+    let k = (hz / shown).round();
+    // At most a third faster: from 25 the next pace is 37.5, and with frame generation every step of the screen
+    // doubles the title's; the card is not read as halfway to them.
+    let faster = if k > 1.0 { (hz / (k - 1.0) * title / shown).min(title * 4.0 / 3.0) } else { title };
+    Some(Some(Pace { title, faster }))
+}
+
+/// Whether the line says the game changed how it draws in F10 (the upscaler, frame generation).
+fn changed_in_game(line: &str) -> bool {
+    line.contains("the settings' choice taken") || line.contains("frame generation: on") || line.contains("frame generation: off")
+}
+
 pub fn read_log(path: &std::path::Path, warmup: f64, keep: u64) -> Option<Measure> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
@@ -480,7 +547,7 @@ impl Estimate {
 /// it when there is one (its frame rate times the change in cost), else from the card's model.
 pub fn estimate(s: &Settings, gpu: &str, vram_gb: f64, screen: (u32, u32), threads: usize, last: Option<&Last>) -> Option<Estimate> {
     let mut now = cost(s, screen, threads);
-    let fit = vram_fit(s, vram_gb, screen);
+    let fit = vram_fit(s, vram_gb, screen, crate::system::ray_tracing_card(gpu));
     if fit.verdict == Verdict::Over {
         // Textures spilled into the PC's memory: slower, and uneven.
         now *= 1.3;
@@ -522,6 +589,9 @@ pub struct Fit {
     pub verdict: Verdict,
 }
 
+/// The video memory ray tracing holds while the game runs ([`vram_fit`]).
+const RT_GB: f64 = 0.7;
+
 /// Within this much of the budget is tight.
 const TIGHT_GB: f64 = 0.55;
 
@@ -531,8 +601,9 @@ fn output_cost(w: u32, h: u32) -> f64 {
     if px <= 3_686_400.0 { (px - 2_073_600.0).max(0.0) * 0.5 / 1_612_800.0 } else { 0.5 + (px - 3_686_400.0) * 0.6 / 4_608_000.0 }
 }
 
-/// The settings' video memory, piece by piece, against 88% of `vram_gb`.
-pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
+/// The settings' video memory, piece by piece, against 88% of `vram_gb`; `rt`: the card traces rays (its structures
+/// are counted while the option is on).
+pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32), rt: bool) -> Fit {
     let mut pieces = Vec::new();
     pieces.push(("fit_game", if s.get("console") == "series-x" { 2.05 } else { 1.85 }));
     let detail: f64 = match s.get("texture_detail") {
@@ -573,6 +644,12 @@ pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
     if fg > 0.0 {
         pieces.push(("fit_framegen", fg));
     }
+    // AURIX 0.4.34: the ray-tracing structures and the triangles' positions they are built from, measured at 0.66 to
+    // 0.77 GB on an RX 7600 of 8 GB in the city (FSR quality, textures a level down), where the estimate had said "fits"
+    // for settings that filled its 6.76 GB budget and moved 1.15 GB to the PC's memory.
+    if rt && s.get("ray_tracing") != "off" {
+        pieces.push(("fit_raytracing", RT_GB));
+    }
     let total: f64 = pieces.iter().map(|p| p.1).sum();
     let budget = vram_gb * 0.88;
     let verdict = if vram_gb <= 0.0 {
@@ -591,7 +668,7 @@ pub fn vram_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Fit {
 /// generation off, lighter textures, Series S, a shorter distance, then FSR's quality mode; and
 /// where that is not enough, the performance mode and the lightest world AURIX suggests.
 /// Each as (key, new value, old value); none when it already fits.
-pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Vec<(&'static str, String, String)> {
+pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32), rt: bool) -> Vec<(&'static str, String, String)> {
     fn over(v: &str, most: u32) -> bool {
         v.trim_end_matches('%').parse::<u32>().is_ok_and(|n| n > most)
     }
@@ -626,7 +703,7 @@ pub fn trim_to_fit(s: &Settings, vram_gb: f64, screen: (u32, u32)) -> Vec<(&'sta
         ("traffic_density", |v| over(v, 25).then_some("25%")),
     ];
     for (key, next) in steps {
-        if vram_fit(&t, vram_gb, screen).verdict != Verdict::Over {
+        if vram_fit(&t, vram_gb, screen, rt).verdict != Verdict::Over {
             break;
         }
         let old = t.get(key).to_owned();
@@ -665,6 +742,35 @@ mod tests {
         let warm = parse(LOG, 5.0).unwrap();
         assert!((warm.fps - 30.0).abs() < 1e-9);
         assert!(parse("nothing here", 0.0).is_none());
+    }
+
+    #[test]
+    fn a_held_pace_and_a_change_in_f10_do_not_read_as_a_slower_card() {
+        let w = |t: &str, fps: f64| format!("{t}  INFO aurix_gpu::host: {fps:.1} fps, {:.1} ms/frame (x), 5000 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; fps window {} frames in 5000.000 ms\n", 1e3 / fps, fps * 5.0);
+        let pace = |t: &str, shown: f64, title: f64| format!("{t}  INFO aurix_gpu::pacer: smooth pace: {shown:.1} frames a second on the screen (the title's frames {title:.1} a second), the screen at 75 Hz, the card keeping about 30 (auto)\n");
+        // Held to 18.75 at 75 Hz: the card keeps between 18.75 and 25.
+        let mut log = pace("2026-12-26T10:00:00Z", 18.75, 18.75);
+        for _ in 0..4 {
+            log += &w("2026-12-26T10:00:05Z", 18.75);
+        }
+        let m = parse(&log, 0.0).unwrap();
+        assert!((m.fps - (18.75f64 * 25.0).sqrt()).abs() < 0.05, "{}", m.fps);
+        // No pace: as read.
+        log += "2026-12-26T10:00:30Z  INFO aurix_gpu::pacer: smooth pace: none, too slow to pace on the screen (the title's frames 0.0 a second)\n";
+        log += &w("2026-12-26T10:00:35Z", 15.0);
+        // Frame generation 2x at 37.5 on the screen, the title's 18.75: the same.
+        log += "2026-12-26T10:00:40Z  INFO aurix_gpu::dlssfg: FSR frame generation: on, 1 generated to each frame of the title (2x)\n";
+        log += &pace("2026-12-26T10:00:41Z", 37.5, 18.75);
+        for _ in 0..3 {
+            log += &w("2026-12-26T10:00:45Z", 18.75);
+        }
+        let m = parse(&log, 0.0).unwrap();
+        assert!((m.seconds - 15.0).abs() < 1e-9, "only what followed the change: {}", m.seconds);
+        assert!((m.fps - (18.75f64 * 25.0).sqrt()).abs() < 0.05, "{}", m.fps);
+        // Away from the pace (the card fell short of it): as read.
+        log += &w("2026-12-26T10:01:00Z", 14.0);
+        let m = parse(&log, 0.0).unwrap();
+        assert!(m.fps < 21.0);
     }
 
     #[test]
@@ -756,7 +862,7 @@ mod tests {
         let s = Settings::default();
         let c = cost(&s, (1920, 1080), 16);
         assert!((c - 1.0).abs() < 1e-9, "{c}");
-        let fit = vram_fit(&s, 8.0, (1920, 1080));
+        let fit = vram_fit(&s, 8.0, (1920, 1080), false);
         assert_eq!(fit.verdict, Verdict::Fits, "{fit:?}");
         let e = estimate(&s, "AMD Radeon RX 5700 XT", 8.0, (1920, 1080), 16, None).unwrap();
         assert!(e.lo < REF_FPS && e.hi > REF_FPS && !e.calibrated);
@@ -793,26 +899,42 @@ mod tests {
     }
 
     #[test]
+    fn ray_tracing_is_counted_on_a_card_that_traces() {
+        let s = Settings::default();
+        let without = vram_fit(&s, 8.0, (1920, 1080), false);
+        let with = vram_fit(&s, 8.0, (1920, 1080), true);
+        assert!((with.total - without.total - RT_GB).abs() < 1e-9, "{with:?}");
+        assert!(with.pieces.iter().any(|p| p.0 == "fit_raytracing"));
+        // Turned off in the launcher: no structures are made.
+        let mut off = s.clone();
+        off.set("ray_tracing", "off");
+        assert!((vram_fit(&off, 8.0, (1920, 1080), true).total - without.total).abs() < 1e-9);
+        assert!(crate::system::ray_tracing_card("AMD Radeon RX 7600") && crate::system::ray_tracing_card("AMD Radeon RX 6600"));
+        assert!(!crate::system::ray_tracing_card("AMD Radeon RX 5700 XT") && !crate::system::ray_tracing_card("AMD Radeon RX 5500 XT"));
+        assert!(!crate::system::ray_tracing_card("") && !crate::system::ray_tracing_card("?"));
+    }
+
+    #[test]
     fn heavy_settings_on_a_small_card_are_trimmed_until_they_fit() {
         let mut s = Settings::default();
         s.set("texture_detail", "full");
         s.set("frame_generation", "fsr 2x");
         s.set("console", "series-x");
-        let fit = vram_fit(&s, 6.0, (1920, 1080));
+        let fit = vram_fit(&s, 6.0, (1920, 1080), false);
         assert_eq!(fit.verdict, Verdict::Over, "{fit:?}");
-        let trims = trim_to_fit(&s, 6.0, (1920, 1080));
+        let trims = trim_to_fit(&s, 6.0, (1920, 1080), false);
         assert_eq!(trims[0], ("frame_generation", "off".to_owned(), "fsr 2x".to_owned()));
         let mut t = s.clone();
         for (k, v, _) in &trims {
             t.set(k, v.as_str());
         }
-        assert_ne!(vram_fit(&t, 6.0, (1920, 1080)).verdict, Verdict::Over);
+        assert_ne!(vram_fit(&t, 6.0, (1920, 1080), false).verdict, Verdict::Over);
         // A card of 4 GB gives all there is to give, and each only once.
-        let trims = trim_to_fit(&s, 4.0, (1920, 1080));
+        let trims = trim_to_fit(&s, 4.0, (1920, 1080), false);
         for (k, v) in [("frame_generation", "off"), ("texture_detail", "2 levels down"), ("console", "series-s"), ("draw_scale", "40%"), ("crowd_density", "25%"), ("traffic_density", "25%")] {
             assert_eq!(trims.iter().filter(|t| t.0 == k).map(|t| t.1.as_str()).collect::<Vec<_>>(), [v], "{k}");
         }
         // Already fitting: nothing to trim.
-        assert!(trim_to_fit(&Settings::default(), 8.0, (1920, 1080)).is_empty());
+        assert!(trim_to_fit(&Settings::default(), 8.0, (1920, 1080), false).is_empty());
     }
 }

@@ -277,8 +277,19 @@ pub fn recommendation(hw: &Hardware, helixsr: bool) -> Vec<(&'static str, String
         ("draw_scale", pct(draw)),
         ("crowd_density", pct(crowd)),
         ("traffic_density", pct(traffic)),
-        // AURIX 0.4.26: off, for the least lag; with frame generation the layer paces the
-        // title's frames evenly by itself.
+        // AURIX 0.4.34: the smooth pace at the frame rate (it was off from 0.4.26, for the
+        // least lag). At 20 to 30 frames a second without it each frame takes 35 to 60 ms and
+        // the pad waits behind the card: a native play had 95% of the
+        // frames within 59 to 66 ms, 0.4.33 with `smooth = 60` within 39 to 44 at the
+        // same frame rate, and the pace keeps the card from running behind the pad
+        // (`larp-gpu` `pacer.rs`). With frame generation it counts what is shown.
+        // AURIX 0.4.34: `auto`, not the frame rate: 60 on a card that keeps 20 to 25 is a number it does
+        // not keep, and the pace is let go (late read only, no even step: an RX 5700 XT at 75 Hz,
+        // 2026-12-26); `auto` takes the even step the card keeps (18.75 or 25 at 75 Hz, 20 or 30 at 60).
+        // AURIX 0.4.34, 2026-12-26: off again. A same-match A/B at native (RX 5700 XT, 75 Hz,
+        // switched live): off 27.5 frames a second up to 6 thousand draws, 95% of the frames within 46 ms,
+        // the pad to the card's end of the frame 91 ms; auto 21.0, 59 ms, 88 ms. Held to 18.75 or 25, a
+        // card that keeps 22 to 28 lost its frames and its evenness both, and the lag was felt.
         ("smooth", "off".to_owned()),
     ];
     // AURIX 0.4.32: under 5 GB what is left takes the last of the card, by the launcher's own
@@ -313,6 +324,12 @@ impl Memory {
             _ => Memory::Four,
         }
     }
+}
+
+/// AURIX 0.4.34: a card the game traces rays on, by its name: a known one with mesh shaders (the RX 6000 and later, an
+/// RTX). Its ray tracing is the launcher's option (`ray_tracing`) and holds video memory ([`crate::perf::vram_fit`]).
+pub fn ray_tracing_card(gpu: &str) -> bool {
+    !gpu.is_empty() && gpu != "?" && !no_mesh_shaders(&gpu.to_ascii_uppercase())
 }
 
 /// A card the layer draws without mesh shaders, by its name: AMD's RX 5000 (RDNA 1), Vega and

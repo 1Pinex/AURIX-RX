@@ -730,16 +730,33 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !s.on("mods") {
         set(&mut e, "LARP_NO_MODS", "1".into());
     }
+    // AURIX 0.4.34: the opening movie skipped, straight to the menu (`AURIX_SKIP_INTRO`); off: not set.
+    if s.on("skip_intro") {
+        set(&mut e, "AURIX_SKIP_INTRO", "1".into());
+    }
+    // AURIX 0.4.34, experimental: the game's own ray tracing off on a card that has it: its rays
+    // miss, the light of cards without it is drawn, and no structure is built for them. On (the
+    // default): not set. A card without ray tracing has it off whatever this says.
+    if s.get("ray_tracing") == "off" {
+        set(&mut e, "LARP_RAY_QUERIES", "0".into());
+    }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
         // AURIX_<NAME> (AURIX 0.4.6) or the older LARP_<NAME>: the layer reads LARP_<NAME>.
         let rest = [6, 5].into_iter().find_map(|n| {
             let head = name.get(..n)?;
-            (head.eq_ignore_ascii_case(if n == 6 { "AURIX_" } else { "LARP_" })).then(|| &name[n..])
+            (head.eq_ignore_ascii_case(if n == 6 { "AURIX_" } else { "LARP_" })).then(|| (&name[n..], n == 6))
         });
-        if let Some(rest) = rest.filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
-            set(&mut e, &format!("LARP_{}", rest.to_ascii_uppercase()), value.trim().to_owned());
+        if let Some((rest, aurix)) = rest.filter(|(r, _)| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+            let rest = rest.to_ascii_uppercase();
+            set(&mut e, &format!("LARP_{rest}"), value.trim().to_owned());
+            // AURIX 0.4.34: and as its AURIX name too, which the AURIX switches are read by
+            // (`AURIX_SMOOTH`, `AURIX_FG_EVEN`, ...): before, only the LARP name reached the game,
+            // and an AURIX switch typed here did nothing. Either replaces the launcher's own.
+            if aurix {
+                set(&mut e, &format!("AURIX_{rest}"), value.trim().to_owned());
+            }
         }
     }
     e
@@ -1325,6 +1342,30 @@ mod tests {
     }
 
     #[test]
+    fn the_intro_is_skipped_only_when_chosen_and_extra_has_the_last_word() {
+        let d = scratch("intro");
+        let mut s = Settings::default();
+        s.set("game_dir", "D:\\G");
+        let get = |s: &Settings, k: &str| {
+            let e = environment(s, &layer_in(&d, false, false), true, "20260101-000000");
+            e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+        };
+        assert_eq!(s.get("skip_intro"), "off");
+        assert!(get(&s, "AURIX_SKIP_INTRO").is_none());
+        s.set("skip_intro", "on");
+        assert_eq!(get(&s, "AURIX_SKIP_INTRO").as_deref(), Some("1"));
+        s.set("extra", "AURIX_SKIP_INTRO=0");
+        assert_eq!(get(&s, "AURIX_SKIP_INTRO").as_deref(), Some("0"));
+        // Ray tracing: on by default (nothing set), off by the choice.
+        s.set("extra", "");
+        assert_eq!(s.get("ray_tracing"), "on");
+        assert!(get(&s, "LARP_RAY_QUERIES").is_none());
+        s.set("ray_tracing", "off");
+        assert_eq!(get(&s, "LARP_RAY_QUERIES").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn extra_variables_come_last_and_replace_earlier_ones() {
         let d = scratch("env");
         let mut s = Settings::default();
@@ -1337,6 +1378,9 @@ mod tests {
         assert_eq!(get("LARP_AUDIO_LOCK"), Some("1"));
         assert_eq!(get("LARP_X"), Some("y"));
         assert_eq!(get("LARP_AB"), Some("2"));
+        // An AURIX name reaches the game as itself too, which the AURIX switches are read by.
+        assert_eq!(get("AURIX_AB"), Some("2"));
+        assert!(get("AURIX_X").is_none());
         // The storage workers the launcher may pick give way to `extra`'s.
         assert_eq!(get("LARP_DSTORAGE_WORKERS"), Some("6"));
         assert_eq!(e.iter().filter(|(n, _)| n == "LARP_DSTORAGE_WORKERS").count(), 1);

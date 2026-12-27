@@ -13,6 +13,7 @@
 #![windows_subsystem = "windows"]
 
 mod deps;
+mod gpumem;
 mod library;
 mod live;
 mod news;

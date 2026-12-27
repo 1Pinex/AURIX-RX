@@ -1104,6 +1104,10 @@ impl App {
             "lens_flares" => vec![("off".into(), t("v_lf_off")), ("soft".into(), t("v_lf_soft")), ("on".into(), t("v_lf_on"))],
             "interior_light" => vec![("game".into(), t("v_int_game")), ("soft".into(), t("v_int_soft")), ("bright".into(), t("v_int_bright"))],
             "pipeline_wait" => vec![("off".into(), t("v_off_f")), ("4".into(), "4 ms".into()), ("8".into(), "8 ms".into()), ("16".into(), "16 ms".into())],
+            // AURIX 0.4.34: the opening movie skipped (`AURIX_SKIP_INTRO`), and the game's own ray
+            // tracing on a card that has it (off: `LARP_RAY_QUERIES=0`).
+            "skip_intro" => vec![("off".into(), t("v_off")), ("on".into(), t("v_on"))],
+            "ray_tracing" => vec![("on".into(), t("v_on")), ("off".into(), t("v_off"))],
             _ => Vec::new(),
         };
         pairs.into_iter().unzip()
@@ -1670,6 +1674,13 @@ impl App {
 
     fn screen(&self) -> (u32, u32) {
         self.hw.as_ref().map_or((1920, 1080), |h| (h.screen_w, h.screen_h))
+    }
+
+    /// AURIX 0.4.34: whether the card has ray tracing for the game's own (the cards with mesh
+    /// shaders: RX 6000 and later, RTX, Arc; the game checks the card's tier itself). Not known
+    /// yet: no.
+    fn has_ray_tracing(&self) -> bool {
+        self.hw.as_ref().is_some_and(|h| system::ray_tracing_card(&h.gpu))
     }
 
     /// The last session's frame rate, from the layer's log, kept in `perf_last` with the cost of

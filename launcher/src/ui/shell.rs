@@ -454,6 +454,25 @@ impl App {
             switch_track(ui, resp.id, sw, close, true, resp.hovered());
             paint_text(ui, pos2(sw.right() + 10.0, tr.center().y), Align2::LEFT_CENTER, cap, body(), if resp.hovered() { c::TEXT } else { c::MUTED });
             self.s.set("close_on_play", if close { "on" } else { "off" });
+            // AURIX 0.4.34: "Skip the intro" beside it, where it is seen before PLAY (it stays on the
+            // Game page too, and the pad reaches it there); dropped first when the window is narrow:
+            // with the game running RESTART and STOP take the room, and it only counts at a start.
+            let cap = self.t("skip_intro");
+            let w = 42.0 + 10.0 + text_w(ui, cap, body());
+            let ix = tx - 24.0 - w;
+            if ix >= state.right() + 24.0 {
+                let mut skip = self.s.on("skip_intro");
+                let ir = Rect::from_min_size(pos2(ix, rect.center().y - 16.0), vec2(w, 32.0));
+                let resp = ui.interact(ir, ui.scope_id().with("skip_intro_footer"), Sense::click());
+                let hovered = resp.hovered();
+                if resp.on_hover_text(self.t("skip_intro_note")).clicked() {
+                    skip = !skip;
+                }
+                let sw = Rect::from_min_size(pos2(ir.left(), ir.center().y - 12.0), vec2(42.0, 24.0));
+                switch_track(ui, ui.scope_id().with("skip_intro_footer"), sw, skip, true, hovered);
+                paint_text(ui, pos2(sw.right() + 10.0, ir.center().y), Align2::LEFT_CENTER, cap, body(), if hovered { c::TEXT } else { c::MUTED });
+                self.s.set("skip_intro", if skip { "on" } else { "off" });
+            }
         }
         if menu_opened && self.shaders.is_none() {
             self.read_shaders();
