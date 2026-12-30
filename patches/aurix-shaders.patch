@@ -329,7 +329,7 @@ index b1d59ec..5498f64 100644
 +    }
  }
 diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
-index a5c5823..5cc410b 100644
+index a5c5823..4d2a2d9 100644
 --- a/crates/larp-shader/src/emit/by_hash.rs
 +++ b/crates/larp-shader/src/emit/by_hash.rs
 @@ -58,11 +58,77 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
@@ -571,25 +571,64 @@ index a5c5823..5cc410b 100644
      if any { *f.0.finalize().as_bytes() } else { NO_RULES }
  }
  
-@@ -666,21 +787,49 @@ impl Feed {
+@@ -666,21 +787,88 @@ impl Feed {
  mod phone_tests {
      use super::*;
  
-+    /// The exposure's words decode as what they are said to be, and leave the branch after them where it was.
++    /// The exposure's words decode as what they are said to be, in place of the title's and of the branch after them.
 +    #[test]
 +    fn the_exposures_words_decode_in_place() {
 +        let rule = CODE.iter().find(|r| (r.len, r.fnv) == (1088, 0xe735_1455_0bed_8f45)).unwrap();
-+        assert_eq!((rule.from, rule.to), (0x210, 0x254));
++        assert_eq!((rule.from, rule.to), (0x210, 0x258));
 +        assert!(rule.words.len() * 4 <= rule.to - rule.from);
 +        let bytes: Vec<u8> = rule.words.iter().copied().chain([0xBF81_0000]).flat_map(u32::to_le_bytes).collect();
 +        let decoded = crate::gfx10::decode(&bytes).unwrap();
 +        let names: Vec<&str> = decoded[..decoded.len() - 1].iter().map(|i| i.name().unwrap()).collect();
-+        let mul = "v_mul_legacy_f32";
-+        assert_eq!(names, ["s_waitcnt", "v_sub_f32", mul, mul, mul, "v_max_f32", mul, "v_bfi_b32", "v_mov_b32", "v_max_f32", "v_cmp_ge_f32", "s_and_b64"]);
-+        // The VOP2s' src0, vsrc1 and vdst: d = v0 - v2, d^2, s6 d^2, max(1, ..), the pace times it, max(s5, ..).
-+        let vop2 = |w: u32| [w & 0x1ff, (w >> 9) & 0xff, (w >> 17) & 0xff];
-+        let got: Vec<_> = [1, 4, 5, 6, 7, 12].map(|i| vop2(rule.words[i])).into();
-+        assert_eq!(got, [[0x100, 2, 4], [0x104, 4, 6], [6, 6, 6], [0xf2, 6, 6], [0x105, 6, 5], [5, 5, 5]]);
++        let (mul, sub, max) = ("v_mul_legacy_f32", "v_sub_f32", "v_max_f32");
++        assert_eq!(names, ["s_waitcnt", sub, mul, mul, mul, max, mul, mul, "v_cmp_lt_f32", "v_cndmask_b32", sub, max, "v_bfi_b32"]);
++    }
++
++    /// And give the pace they are said to: the title's share of the way times the larger of 1 and r d^2, all of it as the
++    /// exposure closes and what is left of it as it opens; the title's own while nothing stands in the place of its end.
++    #[test]
++    fn the_exposure_closes_at_its_whole_pace_and_opens_calmed() {
++        let rule = CODE.iter().find(|r| (r.len, r.fnv) == (1088, 0xe735_1455_0bed_8f45)).unwrap();
++        // The pace (v5) and its sign (v3) for a target, the exposure before, the share, the least, r and the part taken off.
++        let run = |target: f32, before: f32, share: f32, least: f32, r: f32, off: f32| {
++            let (mut v, mut s, mut vcc) = ([0f32; 8], [0f32; 8], false);
++            (v[0], v[2], v[3], s[1], s[5], s[6]) = (target, before, share, off, least, r);
++            let mut words = rule.words.iter().copied();
++            while let Some(w) = words.next() {
++                let src = |v: &[f32; 8], n: u32| match n {
++                    0x80 => 0.0,
++                    0xf2 => 1.0,
++                    0x100.. => v.get(n as usize - 0x100).copied().unwrap_or(f32::NAN),
++                    _ => s.get(n as usize).copied().unwrap_or(f32::NAN),
++                };
++                let (a, b, to) = (src(&v, w & 0x1ff), (w >> 9 & 0xff) as usize, (w >> 17 & 0xff) as usize);
++                match w >> 25 {
++                    0x01 => v[to] = if vcc { v[b] } else { a },
++                    0x04 => v[to] = a - v[b],
++                    0x07 => v[to] = a * v[b],
++                    0x10 => v[to] = a.max(v[b]),
++                    0x3e => vcc = a < v[b],
++                    // The two of three operands: the product with |v4|, and the sign.
++                    _ if w == 0xD507_0105 => v[5] = v[(words.next().unwrap() & 0xff) as usize].abs() * v[3],
++                    _ if w == 0xD54A_0003 => {
++                        assert_eq!([words.next(), words.next()], [Some(0x0411_E4FF), Some(0x7FFF_FFFF)]);
++                        v[3] = 1f32.copysign(v[4]);
++                    }
++                    _ => assert_eq!(w, 0xBF8C_3F70),
++                }
++            }
++            v[5] * v[3]
++        };
++        for way in [-6.0f32, -1.5, -0.5, 0.0, 0.5, 1.5, 6.0] {
++            let title = (0.65 * way.abs() * (way * way).max(1.0)).max(0.01) * 1f32.copysign(way);
++            assert!((run(way - 9.0, -9.0, 0.65, 0.01, 1.0, 0.0) - title).abs() < 1e-4, "{way}: nothing taken off");
++            let want = if way > 0.0 { title * 0.35 } else { title };
++            assert!((run(way - 9.0, -9.0, 0.65, 0.01, 1.0, 0.65) - want).abs() < 1e-4, "{way}: calmed as it opens alone");
++        }
 +    }
 +
 +    #[test]
@@ -624,7 +663,7 @@ index a5c5823..5cc410b 100644
          for k in [1.0, 2.0, 4.0] {
              for (i, (at, words)) in phone_rules(k).iter().enumerate() {
                  assert_eq!(words.len() * 4, stock[i], "stretch at {at:#x}");
-@@ -690,13 +839,58 @@ mod phone_tests {
+@@ -690,13 +878,58 @@ mod phone_tests {
                  assert_eq!(names, want[i], "stretch at {at:#x}");
              }
          }
@@ -689,10 +728,10 @@ index a5c5823..5cc410b 100644
 +    }
 +}
 diff --git a/crates/larp-shader/src/emit/by_hash/code.rs b/crates/larp-shader/src/emit/by_hash/code.rs
-index 29c5ecc..971bd44 100644
+index 29c5ecc..e245cf3 100644
 --- a/crates/larp-shader/src/emit/by_hash/code.rs
 +++ b/crates/larp-shader/src/emit/by_hash/code.rs
-@@ -750,5 +750,152 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
+@@ -750,5 +750,155 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
              // 1d8 s_nop 0
          ],
      },
@@ -818,12 +857,14 @@ index 29c5ecc..971bd44 100644
 +    // the share of the way still to go its constants say (EV a second), held between a least and a most. Here that pace
 +    // is times max(1, r d^2) more, d the EV still to go and r in the most's place in the constants (`exposure.rs`,
 +    // `rush`), so out of a dark house into the day it no longer takes two seconds. The clamps after it hold it to the
-+    // target, so the most is not needed; nor is the test for a target already reached (the way is then 0).
++    // target, so the most is not needed; nor is the test for a target already reached (the way is then 0), nor the one
++    // that ends it under a pace the title gives as 0: in that one's place in the constants is the part of the pace taken
++    // off while the exposure opens (`exposure.rs`, `calm`), 0 none. Closing, on what is brighter, keeps all of it.
 +    Code {
 +        len: 1088,
 +        fnv: 0xe735_1455_0bed_8f45,
 +        from: 0x210,
-+        to: 0x254,
++        to: 0x258,
 +        every_host: true,
 +        words: &[
 +            0xBF8C_3F70, // 210 s_waitcnt vmcnt(0)
@@ -834,13 +875,14 @@ index 29c5ecc..971bd44 100644
 +            0x0E0C_0C06, // 224 v_mul_legacy_f32 v6, s6, v6: r d^2
 +            0x200C_0CF2, // 228 v_max_f32 v6, 1.0, v6
 +            0x0E0A_0D05, // 22c v_mul_legacy_f32 v5, v5, v6
-+            0xD54A_0003, // 230 v_bfi_b32 v3, 0x7fffffff, 1.0, v4: its sign
-+            0x0411_E4FF, // 234
-+            0x7FFF_FFFF, // 238
-+            0x7E08_0300, // 23c v_mov_b32 v4, v0
++            0x0E0E_0A01, // 230 v_mul_legacy_f32 v7, s1, v5: the part taken off
++            0x7C02_0880, // 234 v_cmp_lt_f32 vcc, 0, v4: it opens
++            0x020E_0E80, // 238 v_cndmask_b32 v7, 0, v7, vcc
++            0x080A_0F05, // 23c v_sub_f32 v5, v5, v7
 +            0x200A_0A05, // 240 v_max_f32 v5, s5, v5: the least
-+            0x7C0C_0A01, // 244 v_cmp_ge_f32 vcc, s1, v5: done
-+            0x87EA_6A7E, // 248 s_and_b64 vcc, exec, vcc
++            0xD54A_0003, // 244 v_bfi_b32 v3, 0x7fffffff, 1.0, v4: its sign
++            0x0411_E4FF, // 248
++            0x7FFF_FFFF, // 24c
 +        ],
 +    },
  ]
@@ -1748,3 +1790,39 @@ index 0000000..0db550e
 +20766ff64b056b1ba295ea5647c6d137478cb04e97346374f68deea0fd4433a2 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf
 +# 0.4.34 port 7: the index list at the records' place shifted, only with LARP_MESH_RECORDS_INDEXED=1 (revision mesh_index_list 2); off, the same output.
 +2656575b2b6e33323f984a4b212fce6350599d1c34522493592030b3c8c798c7 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf
+diff --git a/shaders/replace/6318f669e4f17d65.pixel.hlsl b/shaders/replace/6318f669e4f17d65.pixel.hlsl
+index df179ad..23e1906 100644
+--- a/shaders/replace/6318f669e4f17d65.pixel.hlsl
++++ b/shaders/replace/6318f669e4f17d65.pixel.hlsl
+@@ -251,7 +251,12 @@ float4 main(float4 pos : SV_Position, float4 tc0 : TEXCOORD0, float tc1 : TEXCOO
+             float b = mad(ldf(c, 0x3d0), base - m, m + le);
+             float y = le + ll;
+             float tp = asfloat(0x401e54e3u) + b;
+-            scale = exp2(mad(tp > 0.0f ? lt.z : lt.y, tp, mad(lt.w, y - b, asfloat(0xc01e54e3u) - y)));
++            // AURIX, not the console's: the 0.7 the layer takes of the contrast of what is darker than mid grey
++            // (larp-gpu, `live::local_exposure_holds`) is for the night, and by day it washed the picture out: there the
++            // title's own comes back. By the exposure (log2, le): night, in and out of doors, is over -3, a room by day
++            // under -4.5.
++            float dark = lerp(min(1.0f, lt.y / 0.7f), lt.y, smoothstep(-4.5f, -3.0f, le));
++            scale = exp2(mad(tp > 0.0f ? lt.z : dark, tp, mad(lt.w, y - b, asfloat(0xc01e54e3u) - y)));
+         }
+ 
+         // Jittered bloom (0x40, table B +0x520 +0x40), noise from table A.
+diff --git a/shaders/replace/7c649c422f6208e4.pixel.hlsl b/shaders/replace/7c649c422f6208e4.pixel.hlsl
+index 34ab816..b3e4478 100644
+--- a/shaders/replace/7c649c422f6208e4.pixel.hlsl
++++ b/shaders/replace/7c649c422f6208e4.pixel.hlsl
+@@ -708,7 +708,12 @@ void frag_main()
+             float _2548 = mad(CB1(976), _169, _170);
+             precise float _172 = 2.4739310741424560546875f + _2548;
+             precise float _173 = _164 - _2548;
+-            _2556 = asuint(exp2(mad(asfloat((0.0f < _172) ? asuint(_2503.z) : asuint(_2503.y)), _172, mad(_2503.w, _173, _171))));
++            // AURIX, not the console's: the 0.7 the layer takes of the contrast of what is darker than mid grey
++            // (larp-gpu, `live::local_exposure_holds`) is for the night, and by day it washed the picture out: there the
++            // title's own comes back. By the exposure (log2, _2515): night, in and out of doors, is over -3, a room by day
++            // under -4.5.
++            float dark = lerp(min(1.0f, _2503.y / 0.7f), _2503.y, smoothstep(-4.5f, -3.0f, _2515));
++            _2556 = asuint(exp2(mad((0.0f < _172) ? _2503.z : dark, _172, mad(_2503.w, _173, _171))));
+         }
+         float2 _2604 = CB4(64).xy;
+         float _2605 = _2604.x;

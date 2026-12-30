@@ -1,0 +1,375 @@
+diff --git a/crates/larp-shader/src/emit/key.rs b/crates/larp-shader/src/emit/key.rs
+index 9e6e6d1..ed85f7a 100644
+--- a/crates/larp-shader/src/emit/key.rs
++++ b/crates/larp-shader/src/emit/key.rs
+@@ -47,8 +47,9 @@ pub const REVISIONS: &[(&str, u32)] = &[
+     // Corner indices without their edge flags (`mesh_edge_flags`, on by default).
+     ("mesh_edge_flags", 1),
+     // Mesh records with an index list (`LARP_MESH_RECORDS_INDEXED=1`). 2: AURIX 0.4.34, the list at
+-    // the records' place shifted (`mesh_records::MESH_INDEX_PLACE_SHIFT`), for batches.
+-    ("mesh_index_list", 2),
++    // the records' place shifted (`mesh_records::MESH_INDEX_PLACE_SHIFT`), for batches. 3: AURIX 0.4.35, at a
++    // place of its own (`mesh_records::MESH_INDEX_PLACE_AT`).
++    ("mesh_index_list", 3),
+     // Pixel programs' non-uniform heap indices read as one value for the wave
+     // (`shader::ps_nonuniform_first_lane`, AMD RDNA 1 by default).
+     ("nonuniform_first_lane", 1),
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index 8c23df3..52dbc3f 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -7089,13 +7089,9 @@ impl<'a> Lower<'a> {
+                 let entry = self.s.entry;
+                 let group_bytes = self.s.m.i32(corners * 4);
+                 let bytes = self.s.m.bin(entry, Bin::Mul, group, group_bytes);
+-                // AURIX 0.4.34: from the records' place shifted (`MESH_INDEX_PLACE_SHIFT`): in a
+-                // batch each dispatch's list has a room of its own; outside one the place is 0.
+-                let zero = self.s.m.i32(0);
+-                let place = super::mesh_records::place_added(&mut self.s, entry, zero);
+-                let shift = self.s.m.i32(super::mesh_records::MESH_INDEX_PLACE_SHIFT);
+-                let room = self.s.m.bin(entry, Bin::LShr, place, shift);
+-                let bytes = self.s.m.bin(entry, Bin::Add, bytes, room);
++                // AURIX 0.4.35: from the list's own place (`MESH_INDEX_PLACE_AT`): in a batch each
++                // dispatch's list has a room of its own; outside one the place is 0.
++                let bytes = super::mesh_records::place_added_from(&mut self.s, entry, bytes, super::mesh_records::MESH_INDEX_PLACE_AT);
+                 let per_group = self.s.m.i32(max_vertices);
+                 let first = self.s.m.bin(entry, Bin::Mul, group, per_group);
+                 self.index_bases = Some((bytes, first));
+diff --git a/crates/larp-shader/src/emit/mesh_records.rs b/crates/larp-shader/src/emit/mesh_records.rs
+index 23e04f2..0457c76 100644
+--- a/crates/larp-shader/src/emit/mesh_records.rs
++++ b/crates/larp-shader/src/emit/mesh_records.rs
+@@ -51,16 +51,24 @@ pub const SLOT_MESH_INDICES: u8 = 246;
+ /// Lets batched executions run without a root argument.
+ pub const SLOT_MESH_PLACE: u8 = 245;
+ 
+-/// AURIX 0.4.34: a dispatch's index list ([`SLOT_MESH_INDICES`]) starts at its records' place
+-/// ([`SLOT_MESH_PLACE`]) shifted right by this: the index buffer is the records buffer's size
+-/// shifted so, and a batch gives each dispatch room for both (larp-gpu `crate::indirect`, whose
+-/// clamp has the same `IX_SHIFT`). Outside a batch the place is 0, the list at the buffer's start.
++/// AURIX 0.4.34: the index buffer ([`SLOT_MESH_INDICES`]) is the records buffer's size shifted right by
++/// this, and a batch gives each dispatch room in both (larp-gpu `crate::indirect`, whose clamp has the
++/// same `IX_SHIFT`).
+ pub const MESH_INDEX_PLACE_SHIFT: u32 = 2;
+ 
++/// AURIX 0.4.35: the byte offset of a dispatch's index list in the index buffer is this many bytes after
++/// its records' place ([`SLOT_MESH_PLACE`]; the clamp's `LIST_PLACES` words). Outside a batch both are 0.
++pub const MESH_INDEX_PLACE_AT: u32 = 2049 * 4;
++
+ /// `at` plus the records' place.
+ pub(crate) fn place_added(s: &mut Shader, block: usize, at: V) -> V {
++    place_added_from(s, block, at, 0)
++}
++
++/// `at` plus the place `byte` bytes after the records' ([`MESH_INDEX_PLACE_AT`]: the index list's).
++pub(crate) fn place_added_from(s: &mut Shader, block: usize, at: V, byte: u32) -> V {
+     let handle = s.root_uav_handle(SLOT_MESH_PLACE);
+-    let (byte, undef, mask, align) = (s.m.i32(0), s.m.undef(s.t.i32), s.m.i8(1), s.m.i32(4));
++    let (byte, undef, mask, align) = (s.m.i32(byte), s.m.undef(s.t.i32), s.m.i8(1), s.m.i32(4));
+     let loaded = s.op(block, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[handle, byte, undef, mask, align]);
+     let f = s.m.extract(block, loaded, 0);
+     let place = s.m.cast(block, Cast::Bitcast, f, s.t.i32);
+@@ -236,28 +244,30 @@ fn default_interp(kind: u8, comp: u8) -> u8 {
+     }
+ }
+ 
++/// Where the pixel input `e` takes its value from.
++fn source(layout: &MeshRecordLayout, e: &SigElement) -> Source {
++    let place = |els: &[SigElement]| {
++        els.iter()
++            .find(|h| same(e, h))
++            .map(|h| (MeshRecordLayout::component(h.row.expect("rows checked"), h.col), h.cols))
++    };
++    if let Some((at, cols)) = place(&layout.outputs) {
++        Source::Vertex(at, cols)
++    } else if let Some((at, cols)) = place(&layout.prims) {
++        Source::Prim(at, cols)
++    } else {
++        Source::Zero
++    }
++}
++
+ /// The vertex shader's outputs and their sources: the pixel shader's inputs that a vertex
+ /// shader writes (attributes, the position, clip and cull distances) at their registers,
+ /// then the position and the distances the pixel shader does not read (the rasterizer
+ /// does) at rows after them.
+ fn outputs(layout: &MeshRecordLayout, ps_inputs: &[SigElement]) -> Result<Vec<(SigElement, Source)>, ShaderError> {
+-    let source = |e: &SigElement| {
+-        let place = |els: &[SigElement], e: &SigElement| {
+-            els.iter().find(|h| same(e, h)).map(|h| {
+-                (MeshRecordLayout::component(h.row.expect("rows checked"), h.col), h.cols)
+-            })
+-        };
+-        if let Some((at, cols)) = place(&layout.outputs, e) {
+-            Source::Vertex(at, cols)
+-        } else if let Some((at, cols)) = place(&layout.prims, e) {
+-            Source::Prim(at, cols)
+-        } else {
+-            Source::Zero
+-        }
+-    };
+     let mut out: Vec<(SigElement, Source)> = Vec::new();
+     for e in ps_inputs.iter().filter(|e| matches!(e.kind, 0 | 3 | 6 | 7)) {
+-        let src = source(e);
++        let src = source(layout, e);
+         let mut o = e.clone();
+         o.usage = (1u8 << o.cols) - 1;
+         o.half = false;
+@@ -313,6 +323,24 @@ fn read_masks(part: &[u8]) -> Vec<(String, u32, u8)> {
+         .collect()
+ }
+ 
++/// [`read_masks`] of the pixel shader `ps` where the vertex shader goes by them ([`vs_by_use`]).
++fn reads(ps: Option<&[u8]>) -> Result<Vec<(String, u32, u8)>, ShaderError> {
++    Ok(match ps {
++        Some(bytes) if vs_by_use() => match Container::parse(bytes)?.part(FourCC::ISG1) {
++            Some(part) => read_masks(part.data),
++            None => Vec::new(),
++        },
++        _ => Vec::new(),
++    })
++}
++
++/// The components of the output `e` that `read` says are read (all where it says nothing).
++fn read_mask(read: &[(String, u32, u8)], e: &SigElement) -> u8 {
++    read.iter()
++        .find(|(n, i, _)| e.kind == 0 && n.eq_ignore_ascii_case(&e.name) && *i == e.index)
++        .map_or(0xF, |&(_, _, m)| m >> e.col)
++}
++
+ /// The records vertex shader loads only the attribute components the pixel program reads.
+ /// On by default; `LARP_RECORDS_VS_BY_USE=0` loads every component.
+ fn vs_by_use() -> bool {
+@@ -324,21 +352,39 @@ fn vs_by_use() -> bool {
+ /// knows its corner. The rasterizer applies the pixel input's interpolation.
+ pub fn records_corner_weights(ps: &[u8]) -> bool {
+     static ENABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    if !*ENABLE.get_or_init(|| std::env::var("LARP_RECORDS_CORNER_WEIGHTS").as_deref() == Ok("1")) {
++    if !*ENABLE.get_or_init(|| cfg!(test) || std::env::var("LARP_RECORDS_CORNER_WEIGHTS").as_deref() == Ok("1")) {
+         return false;
+     }
+     let Ok(c) = Container::parse(ps) else { return false };
+     let Some(part) = c.part(FourCC::ISG1) else { return false };
+     let Ok(inputs) = super::signature(part.data) else { return false };
+-    inputs.iter().any(|e| e.name == super::bary::BARY_NAME)
++    // AURIX 0.4.35: one vertex's value of an attribute too ([`vertex_copy`]): a plain record vertex
++    // knows its primitive's three vertices. Those pipelines ran a geometry stage for every primitive.
++    let copies = vertex_copies();
++    inputs.iter().any(|e| e.name == super::bary::BARY_NAME || (copies && vertex_copy(e).is_some()))
+         && inputs.iter().all(|e| {
+             !matches!(e.kind, 4 | 5 | 10)
+-                && !e.name.starts_with(super::bary::VERTEX_PREFIX)
++                && (!e.name.starts_with(super::bary::VERTEX_PREFIX) || (copies && e.row.is_some() && vertex_copy(e).is_some()))
+                 && (e.name != super::bary::BARY_NAME
+                     || (e.kind == 0 && e.comp == 9 && e.cols == 3 && e.col == 0 && e.row.is_some()))
+         })
+ }
+ 
++/// AURIX 0.4.35: the vertex (1 or 2) whose value of an attribute the pixel input `e` holds, and that
++/// attribute (`super::bary::vertex_copy_name`).
++fn vertex_copy(e: &SigElement) -> Option<(usize, SigElement)> {
++    let (k, name) = e.name.strip_prefix(super::bary::VERTEX_PREFIX)?.split_once('_')?;
++    let k = k.parse::<usize>().ok().filter(|k| (1..=2).contains(k) && e.kind == 0)?;
++    Some((k, SigElement { name: name.into(), ..e.clone() }))
++}
++
++/// Whether the plain records vertex shader writes those itself (`AURIX_RECORDS_COPIES=0`: a geometry
++/// stage does, as before).
++fn vertex_copies() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| !std::env::var("AURIX_RECORDS_COPIES").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
++}
++
+ /// The vertex shader (`vs_6_6`) that draws the records of a mesh program with this layout,
+ /// linked to the translated pixel shader `ps` (its DXIL container), or to none.
+ pub fn mesh_records_vs(layout: &MeshRecordLayout, ps: Option<&[u8]>) -> Result<HostShader, ShaderError> {
+@@ -355,18 +401,8 @@ pub fn mesh_records_vs(layout: &MeshRecordLayout, ps: Option<&[u8]>) -> Result<H
+     let outputs = outputs(layout, &ps_inputs)?;
+     let weights = ps.is_some_and(records_corner_weights);
+     // An attribute component the pixel program never reads is written as zero, not loaded.
+-    let read = match ps {
+-        Some(bytes) if vs_by_use() => match Container::parse(bytes)?.part(FourCC::ISG1) {
+-            Some(part) => read_masks(part.data),
+-            None => Vec::new(),
+-        },
+-        _ => Vec::new(),
+-    };
+-    let read_of = |e: &SigElement| {
+-        read.iter()
+-            .find(|(n, i, _)| e.kind == 0 && n.eq_ignore_ascii_case(&e.name) && *i == e.index)
+-            .map_or(0xF, |&(_, _, m)| m >> e.col)
+-    };
++    let read = reads(ps)?;
++    let read_of = |e: &SigElement| read_mask(&read, e);
+     let mut s = Shader::new(false);
+     let input = |name: &str, kind: u8, row: u32| SigElement {
+         name: name.into(),
+@@ -464,6 +500,8 @@ pub fn mesh_records_vs(layout: &MeshRecordLayout, ps: Option<&[u8]>) -> Result<H
+     };
+     let vertex_base = base(&mut s, v, false);
+     let prim_base = base(&mut s, prim, true);
++    // (of the primitive's second and third vertex, for the inputs that hold one vertex's value)
++    let mut copy_bases: [Option<(V, u32)>; 3] = [None; 3];
+     let fzero = s.m.f32(0);
+     let izero = s.m.i32(0);
+     let store = |s: &mut Shader, b: usize, id: usize, col: u8, comp: u8, value: V| {
+@@ -487,8 +525,17 @@ pub fn mesh_records_vs(layout: &MeshRecordLayout, ps: Option<&[u8]>) -> Result<H
+             }
+             continue;
+         }
+-        let (from, first, cols) = match *src {
+-            Source::Vertex(first, cols) => (Some(vertex_base), first, cols),
++        // One vertex's value of an attribute, the same at the primitive's three corners.
++        let copy = weights.then(|| vertex_copy(e)).flatten();
++        let (vertex_from, src) = match &copy {
++            Some((k, attr)) => {
++                let from = *copy_bases[*k].get_or_insert_with(|| base(&mut s, corners[*k], false));
++                (from, source(layout, attr))
++            }
++            None => (vertex_base, *src),
++        };
++        let (from, first, cols) = match src {
++            Source::Vertex(first, cols) => (Some(vertex_from), first, cols),
+             Source::Prim(first, cols) => (Some(prim_base), first, cols),
+             Source::Zero => (None, 0, 0),
+         };
+@@ -585,6 +632,13 @@ pub fn mesh_records_vs_indexed(layout: &MeshRecordLayout, ps: Option<&[u8]>) ->
+     if ps_inputs.iter().any(|e| e.kind == 10) {
+         return Err(ShaderError::Unsupported { offset: 0, what: "mesh records: the pixel shader reads the primitive id, no indexed draw" });
+     }
++    // AURIX 0.4.35: weights and one vertex's values differ between the primitives that share a vertex. An
++    // indexed draw needed a geometry stage for them, which costs an RX 5000 card more than the vertices it
++    // saves: the plain draw writes them itself.
++    if ps.is_some_and(super::bary::needs_barycentrics_gs) {
++        return Err(ShaderError::Unsupported { offset: 0, what: "mesh records: the pixel shader reads a triangle's corners, no indexed draw" });
++    }
++    let read = reads(ps)?;
+     let outputs = outputs(layout, &ps_inputs)?;
+     if outputs.iter().any(|(_, src)| matches!(src, Source::Prim(..))) {
+         return Err(ShaderError::Unsupported { offset: 0, what: "mesh records: a per-primitive value, no indexed draw" });
+@@ -654,16 +708,21 @@ pub fn mesh_records_vs_indexed(layout: &MeshRecordLayout, ps: Option<&[u8]>) ->
+             _ => (None, 0),
+         };
+         let n = e.cols.min(cols);
+-        let loaded: Option<Vec<V>> = match first {
++        // (What the pixel program never reads is written as zero, not loaded, as in the plain one.)
++        let wanted = read_mask(&read, e);
++        let loaded: Option<Vec<Option<V>>> = match first {
+             Some(first) if n > 0 => Some(
+                 (0..u32::from(n))
+                     .map(|k| {
++                        if wanted & (1 << k) == 0 {
++                            return None;
++                        }
+                         let plane = s.m.i32((first + k) * count);
+                         let dword = s.m.bin(live, Bin::Add, vertex_dword, plane);
+                         let off = s.m.bin(live, Bin::Mul, dword, four);
+                         let at = s.m.bin(live, Bin::Add, record, off);
+                         let l = load(&mut s, live, at, 0b1);
+-                        s.m.extract(live, l, 0)
++                        Some(s.m.extract(live, l, 0))
+                     })
+                     .collect(),
+             ),
+@@ -671,8 +730,8 @@ pub fn mesh_records_vs_indexed(layout: &MeshRecordLayout, ps: Option<&[u8]>) ->
+         };
+         for col in 0..e.cols {
+             match &loaded {
+-                Some(l) if col < n => {
+-                    let f = l[usize::from(col)];
++                Some(l) if col < n && l[usize::from(col)].is_some() => {
++                    let f = l[usize::from(col)].expect("loaded");
+                     store(&mut s, live, id, col, e.comp, f);
+                 }
+                 _ if e.comp == 9 => store(&mut s, live, id, col, 9, fzero),
+@@ -801,6 +860,67 @@ mod tests {
+         assert!(mesh_records_vs_indexed(&with_prims, None).is_err());
+     }
+ 
++    /// A pixel shader container that declares `inputs`, all their components read.
++    fn pixel(inputs: Vec<SigElement>) -> Vec<u8> {
++        let mut s = Shader::new(true);
++        let (f32t, void, entry) = (s.t.f32, s.t.void, s.entry);
++        s.outputs = vec![el("SV_Target", 0, 64, 9, 0, 0, 4)];
++        s.inputs = inputs;
++        let mut sum = s.m.f32(0);
++        for id in 0..s.inputs.len() {
++            for col in 0..s.inputs[id].cols {
++                let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(col), s.m.undef(s.t.i32)];
++                let v = s.op(entry, "loadInput.f32", Attr::ReadNone, f32t, 4, &args);
++                sum = s.m.bin(entry, Bin::Add, sum, v);
++            }
++        }
++        for col in 0..4u8 {
++            let args = [s.m.i32(0), s.m.i32(0), s.m.i8(col), sum];
++            s.op(entry, "storeOutput.f32", Attr::NoUnwind, void, 5, &args);
++        }
++        s.m.terminate(entry, Term::Ret);
++        s.finish()
++    }
++
++    /// AURIX 0.4.35: a pixel shader that reads weights and one vertex's values is drawn plain with no geometry
++    /// stage, by a vertex shader that writes both; and never indexed.
++    #[test]
++    fn plain_records_write_one_vertexs_values() {
++        use super::super::bary::{BARY_NAME, vertex_copy_name};
++        let flat = |e: SigElement| SigElement { interp: 1, ..e };
++        let ps = pixel(vec![
++            flat(el("TEXCOORD", 0, 0, 9, 0, 0, 3)),
++            el(BARY_NAME, 0, 0, 9, 1, 0, 3),
++            flat(el(&vertex_copy_name(1, "TEXCOORD"), 0, 0, 9, 2, 0, 3)),
++            flat(el(&vertex_copy_name(2, "TEXCOORD"), 0, 0, 9, 3, 0, 3)),
++        ]);
++        assert!(super::super::bary::needs_barycentrics_gs(&ps));
++        assert!(records_corner_weights(&ps));
++        let out = vec![el("SV_Position", 0, 3, 9, 0, 0, 4), el("TEXCOORD", 0, 0, 9, 1, 0, 3)];
++        let l = MeshRecordLayout::new(&out, &[], 64, 126).unwrap();
++        assert!(mesh_records_vs_indexed(&l, Some(&ps)).is_err());
++        let vs = mesh_records_vs(&l, Some(&ps)).unwrap();
++        let c = Container::parse(&vs.dxil).unwrap();
++        let outs = super::super::signature(c.part(FourCC::OSG1).unwrap().data).unwrap();
++        let names: Vec<(String, Option<u32>)> = outs.iter().map(|e| (e.name.clone(), e.row)).collect();
++        assert_eq!(names[..4], [
++            ("TEXCOORD".into(), Some(0)),
++            (BARY_NAME.into(), Some(1)),
++            (vertex_copy_name(1, "TEXCOORD"), Some(2)),
++            (vertex_copy_name(2, "TEXCOORD"), Some(3)),
++        ]);
++        let plain = pixel(vec![el("TEXCOORD", 0, 0, 9, 0, 0, 2)]);
++        assert!(!records_corner_weights(&plain));
++        let indexed = mesh_records_vs_indexed(&l, Some(&plain)).unwrap();
++        #[cfg(windows)]
++        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
++            for dxil in [&vs.dxil, &indexed.dxil] {
++                v.validate(&mut dxil.clone()).unwrap();
++            }
++        }
++        let _ = indexed;
++    }
++
+     #[test]
+     fn vertex_shader_validates() {
+         let out = vec![el("SV_Position", 0, 3, 9, 0, 0, 4), el("TEXCOORD", 0, 0, 9, 1, 0, 3)];
+diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
+index 23e2427..514d53a 100644
+--- a/crates/larp-shader/src/emit/mod.rs
++++ b/crates/larp-shader/src/emit/mod.rs
+@@ -138,7 +138,7 @@ pub use lower::{
+ pub use bary::{barycentrics_gs, needs_barycentrics_gs};
+ pub use mesh_records::records_corner_weights;
+ pub use mesh_records::{
+-    MESH_INDEX_PLACE_SHIFT, MeshRecordLayout, SLOT_MESH_INDICES, SLOT_MESH_PLACE, SLOT_MESH_RECORDS, mesh_record_layout, mesh_record_layout_of, mesh_records_vs,
++    MESH_INDEX_PLACE_AT, MESH_INDEX_PLACE_SHIFT, MeshRecordLayout, SLOT_MESH_INDICES, SLOT_MESH_PLACE, SLOT_MESH_RECORDS, mesh_record_layout, mesh_record_layout_of, mesh_records_vs,
+     mesh_records_vs_indexed,
+ };
+ pub use rect::rect_list_gs;
+diff --git a/crates/larp-shader/translation-same-as.txt b/crates/larp-shader/translation-same-as.txt
+index 1cf9fb4..8f9acf8 100644
+--- a/crates/larp-shader/translation-same-as.txt
++++ b/crates/larp-shader/translation-same-as.txt
+@@ -4,3 +4,5 @@
+ 20766ff64b056b1ba295ea5647c6d137478cb04e97346374f68deea0fd4433a2 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf
+ # 0.4.34 port 7: the index list at the records' place shifted, only with LARP_MESH_RECORDS_INDEXED=1 (revision mesh_index_list 2); off, the same output.
+ 2656575b2b6e33323f984a4b212fce6350599d1c34522493592030b3c8c798c7 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf
++# 0.4.35: the records' vertex shaders (made with the pipeline, not kept) and the index list's own place, only with LARP_MESH_RECORDS_INDEXED=1 (revision mesh_index_list 3); off, the same output.
++3545cda9037dcc3d9761b10c149d64287e413b22da17425a112e89b1f5f4300e 1c59a569411e992fef311d79f6f3f53037a4e6e003d9af862769cf96bca28bbf

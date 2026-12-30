@@ -1,0 +1,75 @@
+diff --git a/crates/larp-gpu/src/screenprobes.hlsl b/crates/larp-gpu/src/screenprobes.hlsl
+index 1dd24ae..f10511b 100644
+--- a/crates/larp-gpu/src/screenprobes.hlsl
++++ b/crates/larp-gpu/src/screenprobes.hlsl
+@@ -143,7 +143,18 @@ static const uint HY_LOOP = 128;
+ // resolve (up to 16 frames) then averages over each texel's solid angle, where fixed rays gave it the same
+ // directions every frame, and so nothing to average. Without it, the texel's centre.
+ static const uint HY_JITTER = 256;
+-float2 ray_offset(uint probe) {
++// AURIX 0.4.35 (HY_STRATA): the place by the probe's 16-pixel cell, not drawn at random: the cells of each 4 x 4 block
++// take the R2 sequence's 16 first places in the order of a 4 x 4 Bayer matrix, so any 2 x 2 of neighbours are far apart
++// and the probes' filter sees every place; with HY_JITTER all move on by the frame's same step.
++static const uint HY_STRATA = 1u << 24;
++static const uint STRATA_ORDER[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
++float2 ray_offset(uint probe, int2 pixel) {
++    if ((hygiene & HY_STRATA) != 0) {
++        uint2 cell = uint2(pixel) >> 4;
++        float rank = float(STRATA_ORDER[(cell.y & 3u) * 4u + (cell.x & 3u)]);
++        float moved = (hygiene & HY_JITTER) != 0 ? float(value & 0xfffu) : 0;
++        return frac(0.5 + (rank + moved) * float2(0.7548776662, 0.5698402910));
++    }
+     if ((hygiene & HY_JITTER) == 0) return 0.5;
+     uint h = probe * 747796405u + 2891336453u;
+     h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737u;
+@@ -646,7 +657,7 @@ void trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint gi : SV_Gr
+     int2 pixel = int2(w.x & 0x1fff, (w.x >> 13) & 0x1fff);
+     float3 n = unpack_normal(w.z);
+     // HY_JITTER: the ray drawn at a place within its texel's cell, another each frame and probe.
+-    float3 dir = texel_direction_at(float2(tid.xy) + ray_offset(p), n);
++    float3 dir = texel_direction_at(float2(tid.xy) + ray_offset(p, pixel), n);
+     float3 origin = position(r, pixel, z, size) + n * (0.02 + 0.004 * z);
+     // This frame's exposure's inverse, read once.
+     float inv_k_now = asfloat(k_now.Load(4));
+diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
+index f13f63c..1681b12 100644
+--- a/crates/larp-gpu/src/screenprobes.rs
++++ b/crates/larp-gpu/src/screenprobes.rs
+@@ -886,6 +886,27 @@ fn jitter() -> bool {
+ }
+ const HY_JITTER: u32 = 256;
+ 
++// AURIX 0.4.35: the rays' places spread over the neighbouring probes.
++//
++// Copyright (c) 2026 Pinex. Written for AURIX.
++
++/// Whether each probe's rays are drawn at a place within their texels' cells that its neighbours do not share
++/// (`AURIX_PROBE_STRATA`, on unless `0` / `off`): the probes of each 4 x 4 block of 16-pixel cells take the 16 first places of
++/// a low-discrepancy sequence, ordered so that any 2 x 2 of them are far apart, and every probe moves on by the same step
++/// each frame. With a place drawn at random for each probe, neighbours often took the same few directions, and the
++/// probes' filter (one or two tiles about) averaged little: a fine grain of dots at the probes' spacing, which moves with
++/// the camera. Spread, the filter's neighbours see every place, and the grain left is finer and steadier. The same
++/// number of rays: no cost.
++fn strata() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = light_set() && !std::env::var("AURIX_PROBE_STRATA").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
++        tracing::info!(on, "screen probes: the rays' places spread over the neighbouring probes (AURIX_PROBE_STRATA)");
++        on
++    })
++}
++const HY_STRATA: u32 = 1 << 24;
++
+ /// Whether a probe ray outside that reaches nothing takes the title's sky cube in its direction where no kept
+ /// sky mean is held (part of the lighting set): before any sky was seen,
+ /// after a cut's reset, or once the hygiene's expiry dropped the mean (looking down for long outdoors).
+@@ -1470,6 +1491,9 @@ fn traced_pass(
+     if jitter() {
+         hygiene |= HY_JITTER;
+     }
++    if strata() {
++        hygiene |= HY_STRATA;
++    }
+     let cube = if sky_cube() || sky::wants_cube() { held(&SKY_CUBE) } else { None };
+     if light_set() && sky::wants_cube() {
+         // The set's sky and openings take their light from the title's sky cube: say once if it is not found.

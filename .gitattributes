@@ -1,2 +1,3 @@
 # Patches over files the base keeps with LF endings on every checkout.
 patches/aurix-shaders.patch text eol=lf
+patches/aurix-z-z-shaders.patch text eol=lf

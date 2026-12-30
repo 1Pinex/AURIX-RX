@@ -1,0 +1,311 @@
+diff --git a/crates/larp-gpu/src/cardmem.rs b/crates/larp-gpu/src/cardmem.rs
+index e530394..a4286d0 100644
+--- a/crates/larp-gpu/src/cardmem.rs
++++ b/crates/larp-gpu/src/cardmem.rs
+@@ -283,7 +283,8 @@ pub fn texture_drop() -> u32 {
+ // is a sixteenth of the ground it covers. So they are asked for whole and the next ones a level down at most, once
+ // there is room for them, and as the rest again where there is not.
+ 
+-/// How far out the textures keep their levels ([`near_drop`]): 0 none do, 1 a quarter of the finest band, 2 half of it.
++/// How far out the textures keep their levels ([`near_drop`]): 0 none do, 1 a quarter of the finest band, 2 half of it;
++/// (AURIX 0.4.35) 3 the whole finest band, 4 every texture (the player's detail in full).
+ static TEXTURE_NEAR: AtomicU64 = AtomicU64::new(0);
+ 
+ /// The band asked for a streamed texture the title chose `band` for (0 to 3, 3 the finest), at a distance squared of
+@@ -301,7 +302,15 @@ fn near_drop(drop: u32, x: f32, finest: f32, near: u64) -> u32 {
+     if near == 0 || !finest.is_finite() || finest <= 0.0 {
+         return drop;
+     }
+-    let whole = finest / if near == 1 { 16.0 } else { 4.0 };
++    // AURIX 0.4.35: with the most room, every level back.
++    if near >= 4 {
++        return 0;
++    }
++    let whole = finest / match near {
++        1 => 16.0,
++        2 => 4.0,
++        _ => 1.0,
++    };
+     if x < whole {
+         0
+     } else if x < whole * 4.0 {
+@@ -316,6 +325,23 @@ fn near_drop(drop: u32, x: f32, finest: f32, near: u64) -> u32 {
+ const NEAR_ROOM: u64 = 160 << 20;
+ const WIDE_ROOM: u64 = 1200 << 20;
+ const WIDE_LEAST: u64 = 500 << 20;
++/// AURIX 0.4.35: the room for the whole finest band whole, and for every level back; the room under which each is given
++/// up. Each step out takes [`NEAR_SECONDS`], and a card past half the way to its budget goes back to none at once.
++const WHOLE_ROOM: u64 = 1600 << 20;
++const WHOLE_LEAST: u64 = 800 << 20;
++const FULL_ROOM: u64 = 2400 << 20;
++const FULL_LEAST: u64 = 1400 << 20;
++
++// AURIX 0.4.35: full texture detail while the card has the room for it.
++//
++// Copyright (c) 2026 Pinex. Written for AURIX.
++
++/// Whether the closest textures' reach goes past half the finest band, to the whole band and then to every texture, when
++/// the room allows ([`WHOLE_ROOM`], [`FULL_ROOM`]): `AURIX_TEXTURE_FULL_ROOM`, on unless `0` / `off`. Read once.
++fn full_room_asked() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    crate::perf_flags::env_bool(&ON, "AURIX_TEXTURE_FULL_ROOM", "the streamed textures get their levels back, up to all of them, while the card has the room")
++}
+ /// Seconds in a row for either step out, and for the step back.
+ const NEAR_SECONDS: u32 = 4;
+ const NEAR_BACK_SECONDS: u32 = 2;
+@@ -336,6 +362,11 @@ struct Near {
+ impl Near {
+     /// A second with `used` of a budget whose target is `target`, `kept` of it textures kept that nothing shows.
+     fn second(&mut self, used: u64, kept: u64, target: u64, budget: u64, full: bool) -> u64 {
++        self.second_with(used, kept, target, budget, full, full_room_asked())
++    }
++
++    /// [`Near::second`]; `further`: the reach may go past 2 ([`full_room_asked`]).
++    fn second_with(&mut self, used: u64, kept: u64, target: u64, budget: u64, full: bool, further: bool) -> u64 {
+         self.held = self.held.saturating_sub(1);
+         let room = target.saturating_sub(used.saturating_sub(kept / 2));
+         // Back: past half the way from the target to the budget.
+@@ -345,6 +376,12 @@ impl Near {
+             1.. if short => 0,
+             1 if room >= WIDE_ROOM => 2,
+             2 if room < WIDE_LEAST => 1,
++            2 if further && self.held == 0 && room >= WHOLE_ROOM => 3,
++            3 if room < WHOLE_LEAST => 2,
++            3 if further && self.held == 0 && room >= FULL_ROOM => 4,
++            4 if room < FULL_LEAST => 3,
++            // The reach past 2 given up with its switch: back a step at a time.
++            3.. if !further => 2,
+             now => now,
+         };
+         self.want = match to.cmp(&self.reach) {
+@@ -353,7 +390,9 @@ impl Near {
+             std::cmp::Ordering::Equal => 0,
+         };
+         if self.want >= NEAR_SECONDS as i32 || self.want <= -(NEAR_BACK_SECONDS as i32) {
+-            if to == 0 {
++            // AURIX 0.4.35: a step back from the whole band holds the steps out past 2 as well, so the card is
++            // not filled and emptied over and over.
++            if to == 0 || (to < self.reach && self.reach >= 3) {
+                 self.hold = (self.hold * 2).clamp(NEAR_HOLD.0, NEAR_HOLD.1);
+                 self.held = self.hold;
+             }
+@@ -378,7 +417,13 @@ fn near_second(used: u64, budget: u64) {
+     if TEXTURE_NEAR.swap(reach, Relaxed) != reach && texture_drop() > 0 {
+         tracing::info!(
+             "card memory: {} with {} levels taken off, {} MB in use of {} MB",
+-            ["no texture keeps its levels for being close", "the closest textures keep their levels", "the closest textures keep their levels, twice as far out"][reach as usize],
++            [
++                "no texture keeps its levels for being close",
++                "the closest textures keep their levels",
++                "the closest textures keep their levels, twice as far out",
++                "the textures of the finest band keep their levels",
++                "every streamed texture keeps its levels",
++            ][reach as usize],
+             texture_drop(),
+             used >> 20,
+             budget >> 20,
+@@ -792,12 +837,48 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn with_more_room_the_whole_finest_band_and_then_every_texture_keep_their_levels() {
++        // AURIX 0.4.35. The finest band ends at 40: reach 3 whole to 40, a level down to 80; reach 4 nothing taken off.
++        let f = 40.0f32 * 40.0;
++        let at = |d: f32, drop, near| near_drop(drop, d * d, f, near);
++        assert_eq!([5.0, 30.0, 60.0, 90.0].map(|d| at(d, 2, 3)), [0, 0, 1, 2]);
++        assert_eq!([5.0, 30.0, 60.0, 90.0].map(|d| at(d, 1, 3)), [0, 0, 1, 1]);
++        assert_eq!([5.0, 30.0, 60.0, 900.0].map(|d| at(d, 2, 4)), [0, 0, 0, 0]);
++        // The bands never grow with the distance.
++        for (drop, near) in [(1, 3), (2, 3), (1, 4), (2, 4)] {
++            let bands: Vec<u32> = (1..200).map(|d| {
++                let d = d as f32;
++                let band = 3 - [40.0, 80.0, 160.0].iter().filter(|&&t| d >= t).count() as u32;
++                band.saturating_sub(at(d, drop, near))
++            }).collect();
++            assert!(bands.windows(2).all(|w| w[0] >= w[1]), "{bands:?}");
++        }
++        // The reach: a step every four seconds with the room for it, back with less, none past half the way.
++        let mb = |n: u64| n << 20;
++        let (budget, target) = (mb(6900), mb(6468));
++        let mut n = Near::default();
++        let mut run = |used: u64, seconds: u32, further: bool| {
++            (0..seconds).map(|_| n.second_with(mb(used), 0, target, budget, false, further)).last().unwrap()
++        };
++        assert_eq!(run(3800, 16, true), 4);
++        assert_eq!(run(5300, 2, true), 3);
++        assert_eq!(run(5900, 2, true), 2);
++        // Each step back from past 2 holds the steps out past 2: a minute, then two.
++        assert_eq!(run(4600, 100, true), 2);
++        assert_eq!(run(4600, 30, true), 3);
++        assert_eq!(run(6700, 2, true), 0);
++        // Switched off: never past 2.
++        let mut n = Near::default();
++        assert!((0..60).all(|_| n.second_with(mb(3800), 0, target, budget, false, false) <= 2));
++    }
++
+     #[test]
+     fn the_reach_of_the_close_textures_follows_the_room() {
+         let mb = |n: u64| n << 20;
+         let (budget, target) = (mb(6900), mb(6468));
+         let mut n = Near::default();
+-        let mut run = |used: u64, seconds: u32, full: bool| (0..seconds).map(|_| n.second(mb(used), 0, target, budget, full)).last().unwrap();
++        let mut run = |used: u64, seconds: u32, full: bool| (0..seconds).map(|_| n.second_with(mb(used), 0, target, budget, full, false)).last().unwrap();
+         // Room: after four seconds. More of it, far more: twice as far.
+         assert_eq!([run(6200, 3, false), run(6200, 1, false)], [0, 1]);
+         assert_eq!([run(5000, 3, false), run(5000, 1, false)], [1, 2]);
+@@ -811,7 +892,7 @@ mod tests {
+         assert_eq!([run(6200, 118, false), run(6200, 10, false)], [0, 1]);
+         // A 6 GB card at its budget never starts.
+         let mut n = Near::default();
+-        assert!((0..500).all(|_| n.second(mb(5440), mb(40), mb(5001), mb(5335), false) == 0));
++        assert!((0..500).all(|_| n.second_with(mb(5440), mb(40), mb(5001), mb(5335), false, true) == 0));
+     }
+ 
+     #[test]
+diff --git a/crates/larp-gpu/src/pipeline/host.rs b/crates/larp-gpu/src/pipeline/host.rs
+index 8bca36b..fac3f7e 100644
+--- a/crates/larp-gpu/src/pipeline/host.rs
++++ b/crates/larp-gpu/src/pipeline/host.rs
+@@ -971,13 +971,15 @@ impl HostPipeline {
+                 }
+             }
+             for (n, s) in t.static_samplers.iter().enumerate() {
++                // AURIX 0.4.35: the trilinear filtering of `crate::sampler::sharper`.
++                let (filter, anisotropy) = crate::sampler::sharper(s.filter, s.max_anisotropy, s.min_lod, s.max_lod);
+                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
+-                    Filter: D3D12_FILTER(s.filter as i32),
++                    Filter: D3D12_FILTER(filter as i32),
+                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
+                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
+                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
+                     MipLODBias: s.mip_lod_bias,
+-                    MaxAnisotropy: s.max_anisotropy,
++                    MaxAnisotropy: anisotropy,
+                     ComparisonFunc: D3D12_COMPARISON_FUNC(s.comparison as i32),
+                     BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
+                     MinLOD: s.min_lod,
+diff --git a/crates/larp-gpu/src/sampler.rs b/crates/larp-gpu/src/sampler.rs
+index 207b702..fa033a7 100644
+--- a/crates/larp-gpu/src/sampler.rs
++++ b/crates/larp-gpu/src/sampler.rs
+@@ -69,26 +69,22 @@ impl Fields {
+         } else {
+             linear(self.min) << 4 | linear(self.mag) << 2 | u32::from(self.mip == 2)
+         };
++        // Without a mip filter the console samples mip 0 only.
++        let max_lod = if self.mip == 0 { self.min_lod } else { self.max_lod };
++        let anisotropy = if aniso { raised(reduction << 7 | filter, self.anisotropy, at_least).clamp(1, 16) } else { 1 };
++        // AURIX 0.4.35: a plain trilinear sampler may filter anisotropically.
++        let (filter, anisotropy) = sharper(reduction << 7 | filter, anisotropy, self.min_lod, max_lod);
+         D3D12_SAMPLER_DESC {
+-            Filter: D3D12_FILTER((reduction << 7 | filter) as i32),
++            Filter: D3D12_FILTER(filter as i32),
+             AddressU: D3D12_TEXTURE_ADDRESS_MODE(self.address[0] as i32),
+             AddressV: D3D12_TEXTURE_ADDRESS_MODE(self.address[1] as i32),
+             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
+             MipLODBias: self.bias,
+-            MaxAnisotropy: if aniso {
+-                raised(reduction << 7 | filter, self.anisotropy, at_least).clamp(1, 16)
+-            } else {
+-                1
+-            },
++            MaxAnisotropy: anisotropy,
+             ComparisonFunc: D3D12_COMPARISON_FUNC(self.compare.max(1) as i32),
+             BorderColor: self.border,
+             MinLOD: self.min_lod,
+-            // Without a mip filter the console samples mip 0 only.
+-            MaxLOD: if self.mip == 0 {
+-                self.min_lod
+-            } else {
+-                self.max_lod
+-            },
++            MaxLOD: max_lod,
+         }
+     }
+ }
+@@ -185,9 +181,84 @@ fn raised(filter: u32, anisotropy: u32, at_least: u32) -> u32 {
+ /// A sampler the title described in the host's own layout: the same anisotropy floor.
+ pub(crate) fn host_title(mut desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+     desc.MaxAnisotropy = raised_anisotropy(desc.Filter.0 as u32, desc.MaxAnisotropy).clamp(1, 16);
++    // AURIX 0.4.35: and the trilinear filtering of `sharper`.
++    let (filter, anisotropy) = sharper(desc.Filter.0 as u32, desc.MaxAnisotropy, desc.MinLOD, desc.MaxLOD);
++    desc.Filter = D3D12_FILTER(filter as i32);
++    desc.MaxAnisotropy = anisotropy;
+     desc
+ }
+ 
++// AURIX 0.4.35: anisotropic filtering for the plain trilinear samplers.
++//
++// Copyright (c) 2026 Pinex. Written for AURIX.
++
++/// `AURIX_TEXTURE_AF=<2..16>` (or `8x`): a plain trilinear sampler (linear minification,
++/// magnification and mip filter, plain reduction, more than one level) filters anisotropically
++/// with that much. The floor above reaches only the samplers the title made anisotropic; the
++/// title draws much of its ground, streets and walls with trilinear ones, which blur at a
++/// grazing angle. Unset, `0`, `off` or another value: as the title has them. Read once.
++fn trilinear_anisotropy() -> u32 {
++    static AT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *AT.get_or_init(|| {
++        let at = af_level(std::env::var("AURIX_TEXTURE_AF").ok().as_deref());
++        tracing::info!(at, "samplers: plain trilinear samplers filter anisotropically with this (0: as the title has them; AURIX_TEXTURE_AF)");
++        at
++    })
++}
++
++/// The anisotropy a switch's text names, 2 to 16 (0: none).
++fn af_level(text: Option<&str>) -> u32 {
++    let Some(text) = text else { return 0 };
++    let digits = text.trim().strip_suffix(['x', 'X']).unwrap_or(text.trim());
++    match digits.parse::<u32>() {
++        Ok(n) if (2..=16).contains(&n) => n,
++        _ => 0,
++    }
++}
++
++/// The host filter and anisotropy for a sampler of host filter `filter` (reduction included),
++/// `anisotropy`, sampling levels `min_lod` to `max_lod`: a plain trilinear one becomes
++/// anisotropic ([`trilinear_anisotropy`]); any other is kept. Also for the static samplers of
++/// the translated programs (`crate::pipeline`).
++pub(crate) fn sharper(filter: u32, anisotropy: u32, min_lod: f32, max_lod: f32) -> (u32, u32) {
++    sharper_with(filter, anisotropy, min_lod, max_lod, trilinear_anisotropy())
++}
++
++fn sharper_with(filter: u32, anisotropy: u32, min_lod: f32, max_lod: f32, at: u32) -> (u32, u32) {
++    /// D3D12_FILTER_MIN_MAG_MIP_LINEAR and D3D12_FILTER_ANISOTROPIC, plain reduction.
++    const TRILINEAR: u32 = 0x15;
++    const ANISOTROPIC: u32 = 0x55;
++    // One level (a mip filter of none, a screen's own targets): nothing to gain.
++    if at == 0 || filter != TRILINEAR || !(max_lod > min_lod) {
++        return (filter, anisotropy);
++    }
++    (ANISOTROPIC, at.clamp(2, 16))
++}
++
++#[cfg(test)]
++mod aurix_0435_tests {
++    use super::*;
++
++    #[test]
++    fn only_plain_trilinear_samplers_with_levels_become_anisotropic() {
++        assert_eq!(af_level(Some("8x")), 8);
++        assert_eq!(af_level(Some(" 16 ")), 16);
++        assert_eq!(af_level(Some("1")), 0);
++        assert_eq!(af_level(Some("off")), 0);
++        assert_eq!(af_level(None), 0);
++        assert_eq!(sharper_with(0x15, 1, 0.0, 13.0, 8), (0x55, 8));
++        // Off: kept.
++        assert_eq!(sharper_with(0x15, 1, 0.0, 13.0, 0), (0x15, 1));
++        // One level: kept.
++        assert_eq!(sharper_with(0x15, 1, 0.0, 0.0, 8), (0x15, 1));
++        // Comparison (0x95), minimum (0x115), bilinear (0x14), point (0x0), already anisotropic: kept.
++        for f in [0x95, 0x115, 0x14, 0x0] {
++            assert_eq!(sharper_with(f, 1, 0.0, 13.0, 8), (f, 1));
++        }
++        assert_eq!(sharper_with(0x55, 4, 0.0, 13.0, 16), (0x55, 4));
++    }
++}
++
+ #[cfg(test)]
+ mod aurix_tests {
+     use super::*;

@@ -8949,7 +8949,7 @@ index 0000000..d9b3610
 +    }
 +}
 diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
-index 9bbf182..4caa568 100644
+index 9bbf182..9a2612f 100644
 --- a/crates/larp-gpu/src/dlss.rs
 +++ b/crates/larp-gpu/src/dlss.rs
 @@ -63,6 +63,8 @@ pub fn wanted() -> bool {
@@ -9197,7 +9197,7 @@ index 9bbf182..4caa568 100644
                  "upscaler: the title's first upscaler dispatch"
              );
          }
-@@ -1327,6 +1422,67 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+@@ -1327,6 +1422,70 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
      if let Some(fsr) = &ctx.fsr {
          return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
      }
@@ -9208,9 +9208,12 @@ index 9bbf182..4caa568 100644
 +            ran = true;
 +            // The colour kept for the screen probes' bounce light.
 +            crate::screenprobes::lit(list, state, color, reset);
++            // By day, what doors and windows show of the street held to the room's exposure.
++            let given = crate::screenprobes::window_held(list, state, color, reset);
 +            crate::cardzones::own(list, "layer: the upscaler's evaluation");
 +            let asked = crate::xess::Dispatch {
 +                color,
++                given: given.as_ref().map(|g| g.texture.clone()),
 +                depth,
 +                vectors,
 +                exposure,
@@ -9265,16 +9268,26 @@ index 9bbf182..4caa568 100644
      let Some(ngx) = NGX.get() else { return FFX_ERROR };
      let mut code = FFX_ERROR;
      let mut ran = false;
-@@ -1334,7 +1490,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+@@ -1334,7 +1493,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
      crate::list::with_state(title_list, |list, state| {
          ran = true;
          // The colour kept for the screen probes' bounce light.
 -        crate::screenprobes::lit(list, state, color);
 +        crate::screenprobes::lit(list, state, color, reset);
++        // By day, what doors and windows show of the street held to the room's exposure.
++        let given = crate::screenprobes::window_held(list, state, color, reset);
          crate::cardzones::own(list, "layer: the upscaler's evaluation");
          let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
          let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
-@@ -1511,3 +1667,50 @@ pub(crate) fn report(frames: f64) {
+@@ -1352,6 +1513,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+             }
+             return;
+         };
++        let color = given.as_ref().map_or(color, |g| g.texture.as_raw());
+         let exposure = input(list, exposure);
+         if exposure.is_none() {
+             NO_EXPOSURE.fetch_add(1, Relaxed);
+@@ -1511,3 +1673,50 @@ pub(crate) fn report(frames: f64) {
          FORCED.load(Relaxed),
      );
  }
@@ -11580,10 +11593,10 @@ index 52bd17f..f448954 100644
      }
      // shortcut: memory sizes are the title's split (GPU-optimal, standard),
 diff --git a/crates/larp-gpu/src/exposure.rs b/crates/larp-gpu/src/exposure.rs
-index 6e70b7e..54b366c 100644
+index 6e70b7e..8fb702c 100644
 --- a/crates/larp-gpu/src/exposure.rs
 +++ b/crates/larp-gpu/src/exposure.rs
-@@ -45,15 +45,109 @@ pub(crate) const ENTRY: u64 = 5;
+@@ -45,15 +45,106 @@ pub(crate) const ENTRY: u64 = 5;
  const LIMITS: u64 = 1056;
  const CURVES: u64 = 864;
  const BLEND: u64 = 896;
@@ -11604,25 +11617,22 @@ index 6e70b7e..54b366c 100644
 +    crate::live::get(crate::live::Knob::ExposureRush).unwrap_or(RUSH_USUAL).clamp(0.0, 4.0)
 +}
 +
-+/// The share of the way still to go the exposure takes a second, among the adaptation's constants.
-+const SHARE: u64 = PACE + 12;
++/// The pace under which the title's program is done, 0 in all its scenes, which our words for the program read as the part
++/// of its pace taken off while the exposure opens ([`calm`]).
++const OFF: u64 = PACE + 16;
 +/// How long the camera is in a room before the exposure's pace is calmed, and how long it is out of one before it no longer
 +/// is in it (the mark is a draw's, and may miss a frame).
 +const SETTLED_IN: std::time::Duration = std::time::Duration::from_secs(5);
 +const LEFT: std::time::Duration = std::time::Duration::from_millis(300);
 +
-+/// The part of its pace the exposure keeps while the camera stays in a room. As the view turns there, lamps, windows and dark
-+/// corners come and go, and the picture's brightness went with them: by 1.5 times within ten seconds at the median of a match
-+/// at home, by 3 at the worst tenth. At 0.35 by 1.3 and 2.3, worked out from the same match.
++/// The part of its pace the exposure keeps as it opens while the camera stays in a room (a balcony is one to the title). As
++/// the view turns there, lamps, windows and dark corners come and go, and the picture's brightness went with them. It closes
++/// at the whole pace: with both ways slowed, the sea seen from a balcony by day stayed at twice its light for some ten
++/// seconds. Worked out from a match at home by day: too bright by 0.07 EV on average and 0.4 at the worst twentieth, with
++/// both ways slowed 0.16 and 0.9.
 +fn calm() -> f32 {
 +    const CALM: f32 = 0.35;
 +    crate::live::get(crate::live::Knob::ExposureCalm).unwrap_or(CALM).clamp(0.05, 1.0)
-+}
-+
-+/// The share and the rush at `calm` of the pace: the share is that part of the title's, and a target far away is closed in on
-+/// later as well, down to where the pace is as it was.
-+fn calmed(share: f32, rush: f32, calm: f32) -> (f32, f32) {
-+    (share * calm, rush * (calm / 0.7).min(1.0))
 +}
 +
 +/// Since when the camera is in a room, and when it was last seen in it.
@@ -11641,8 +11651,8 @@ index 6e70b7e..54b366c 100644
 +    }
 +}
 +
-+/// The camera's stay, and per constants' address the share the title wrote there and the one in its place (bits).
-+static PACES: Mutex<Option<(Stay, std::collections::HashMap<u64, (u32, u32)>)>> = Mutex::new(None);
++/// The camera's stay.
++static STAY: Mutex<Stay> = Mutex::new(Stay(None));
 +
  /// The ceiling of the upper bound on a host without ray queries, in EV.
  const DEFAULT_CEILING: f32 = 3.0;
@@ -11694,7 +11704,7 @@ index 6e70b7e..54b366c 100644
      static CEILING: OnceLock<Option<f32>> = OnceLock::new();
      *CEILING.get_or_init(|| match std::env::var("LARP_EXPOSURE_CEILING") {
          Ok(v) if v.trim().eq_ignore_ascii_case("off") => None,
-@@ -127,6 +221,8 @@ pub(crate) fn title() -> String {
+@@ -127,6 +218,8 @@ pub(crate) fn title() -> String {
  #[derive(Default)]
  struct Kept {
      bounds: std::collections::HashMap<u64, (u32, u32)>,
@@ -11703,7 +11713,7 @@ index 6e70b7e..54b366c 100644
      said: Option<std::time::Instant>,
  }
  
-@@ -154,11 +250,16 @@ fn lowered(limits: [f32; 2], kept: Option<(u32, u32)>, drop: f32, ceiling: Optio
+@@ -154,11 +247,16 @@ fn lowered(limits: [f32; 2], kept: Option<(u32, u32)>, drop: f32, ceiling: Optio
      let upper = usize::from(limits[1] >= limits[0]);
      let lower = limits[1 - upper];
      let now = limits[upper];
@@ -11723,7 +11733,7 @@ index 6e70b7e..54b366c 100644
  }
  
  /// A bind of [`CALCULATE`] whose constants view (its table's [`ENTRY`]) is
-@@ -172,10 +273,38 @@ pub(crate) fn bound(address: u64, size: u32) {
+@@ -172,10 +270,34 @@ pub(crate) fn bound(address: u64, size: u32) {
      // SAFETY: title memory of a constants view of at least `LEAST` bytes,
      // the block the title wrote for this draw (the layer reads constants
      // from title memory the same way).
@@ -11742,16 +11752,12 @@ index 6e70b7e..54b366c 100644
 +        let (low, high) = (limits[0].min(limits[1]), limits[0].max(limits[1]));
 +        let ours = (-20.0..=0.0).contains(&low) && (-20.0..=6.0).contains(&high) && was.iter().all(|v| v.is_finite());
 +        if ours {
-+            let mut paces = PACES.lock().unwrap_or_else(|e| e.into_inner());
-+            let (stay, shares) = paces.get_or_insert_with(Default::default);
-+            let title = as_written(was[3], shares.get(&address).copied());
-+            let part = if stay.settled(crate::ambient::in_room(), std::time::Instant::now()) { calm() } else { 1.0 };
-+            let (share, want) = calmed(title, rush(), part);
-+            if shares.len() > 64 {
-+                shares.clear();
-+            }
-+            shares.insert(address, (title.to_bits(), share.to_bits()));
-+            for (at, now, to) in [(RUSH, was[2], want), (SHARE, was[3], share)] {
++            let settled = STAY
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .settled(crate::ambient::in_room(), std::time::Instant::now());
++            let off = if settled { 1.0 - calm() } else { 0.0 };
++            for (at, now, to) in [(RUSH, was[2], rush()), (OFF, was[4], off)] {
 +                if now.to_bits() != to.to_bits() {
 +                    // SAFETY: as above; one float of the same block.
 +                    unsafe { ((address + at) as *mut f32).write_unaligned(to) };
@@ -11763,7 +11769,7 @@ index 6e70b7e..54b366c 100644
      if !on() {
          // Only what looks like the exposure's bounds (the title's are -12.9 and 3.0): the
          // program's other tables may hold a constants view at the same entry.
-@@ -187,7 +316,26 @@ pub(crate) fn bound(address: u64, size: u32) {
+@@ -187,7 +309,26 @@ pub(crate) fn bound(address: u64, size: u32) {
      }
      let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
      let kept = kept.get_or_insert_with(Kept::default);
@@ -11791,7 +11797,7 @@ index 6e70b7e..54b366c 100644
      static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
      if want < title && !said() && !HELD.swap(true, std::sync::atomic::Ordering::Relaxed) {
          tracing::info!(
-@@ -206,9 +354,17 @@ pub(crate) fn bound(address: u64, size: u32) {
+@@ -206,9 +347,17 @@ pub(crate) fn bound(address: u64, size: u32) {
          // card read the title's bound).
          crate::heapfeed::layer_wrote((address + LIMITS) as usize + upper * 4, 4);
      }
@@ -11809,7 +11815,7 @@ index 6e70b7e..54b366c 100644
      kept.bounds.insert(address, (title.to_bits(), want.to_bits()));
      if said() && kept.said.is_none_or(|t| t.elapsed().as_secs() >= SAY_SECONDS) {
          kept.said = Some(std::time::Instant::now());
-@@ -237,6 +393,67 @@ pub(crate) fn bound(address: u64, size: u32) {
+@@ -237,6 +386,61 @@ pub(crate) fn bound(address: u64, size: u32) {
  mod tests {
      use super::{Lowered, lowered};
  
@@ -11845,14 +11851,8 @@ index 6e70b7e..54b366c 100644
 +    }
 +
 +    #[test]
-+    fn the_exposures_pace_is_calmed_near_its_target_and_not_at_a_door() {
-+        use super::{LEFT, SETTLED_IN, Stay, calmed};
-+        // The program's pace (`larp_shader`, `by_hash/code.rs`): the share of the way, times the larger of 1 and the rush's part.
-+        let pace = |(share, rush): (f32, f32), way: f32| share * way * (rush * way * way).max(1.0);
-+        assert_eq!(calmed(0.65, 1.0, 1.0), (0.65, 1.0), "all of the pace: as it was");
-+        let (was, is) = ((0.65, 1.0), calmed(0.65, 1.0, 0.35));
-+        assert!((pace(is, 0.5) / pace(was, 0.5) - 0.35).abs() < 1e-6);
-+        assert!(pace(is, 3.0) > 3.0, "a window looked at is still closed in on within a second or two");
++    fn the_exposure_is_calmed_in_a_room_and_not_at_a_door() {
++        use super::{LEFT, SETTLED_IN, Stay};
 +        // In a room for five seconds, a frame without the mark or not; at once as before when it is left.
 +        let (start, ms) = (std::time::Instant::now(), std::time::Duration::from_millis);
 +        let mut stay = Stay::default();
@@ -13279,7 +13279,7 @@ index 1767f1a..912c834 100644
              // SAFETY: checked non-null; the title passes its token.
              unsafe { token.write(frame) };
 diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
-index 5f49346..c6204d1 100644
+index 5f49346..bfff600 100644
 --- a/crates/larp-gpu/src/fsr.rs
 +++ b/crates/larp-gpu/src/fsr.rs
 @@ -291,9 +291,96 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
@@ -13379,7 +13379,7 @@ index 5f49346..c6204d1 100644
  /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
  /// memory queries passed to the runtime on its context, with no chain (each
  /// is a header, plain values and out pointers into the title's memory).
-@@ -368,7 +455,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+@@ -368,7 +455,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
          ran = true;
          let named = title.resources.map(|r| r.resource as This);
          // The colour kept for the screen probes' bounce light (the first resource).
@@ -13387,10 +13387,23 @@ index 5f49346..c6204d1 100644
 +        crate::screenprobes::lit(list, state, named[0], title.reset != 0);
 +        // The light score's lit scene, lit whole by now (`AURIX_LIGHT_SCORE`).
 +        crate::screenprobes::score_upscaled(list, state);
++        // By day, what doors and windows show of the street held to the room's exposure.
++        let given = crate::screenprobes::window_held(list, state, named[0], title.reset != 0);
          crate::cardzones::own(list, "layer: the upscaler's evaluation");
          // Each resource stated as the title states it, where that holds
          // the runtime's use; else moved for the dispatch (module comment).
-@@ -404,6 +493,19 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+@@ -394,6 +485,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+             d.header.next = std::ptr::null_mut();
+             d.command_list = list.list.as_raw();
+             for (i, resource) in d.resources.iter_mut().enumerate() {
++                if let Some(g) = given.as_ref().filter(|_| i == 0) {
++                    *resource = ffx::resource(&g.texture, ffx::STATE_COMPUTE_READ);
++                    continue;
++                }
+                 let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
+                 *resource = match host[i] {
+                     Some(h) => ffx::resource(h, stated),
+@@ -404,6 +499,19 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
              d.sharpen = u8::from(sharpness > 0.0);
              d.sharpness = sharpness;
              let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
@@ -16528,10 +16541,10 @@ index 97f5852..87dfa85 100644
          #[cfg(feature = "diagnostics")]
 diff --git a/crates/larp-gpu/src/live.rs b/crates/larp-gpu/src/live.rs
 new file mode 100644
-index 0000000..50a9620
+index 0000000..6d4965e
 --- /dev/null
 +++ b/crates/larp-gpu/src/live.rs
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,275 @@
 +//! AURIX test builds: values changed while playing, for a tester who says what they feel and someone else who
 +//! changes it at once. Only with `AURIX_LIVE=<file>`: lines of `name = number` (`#` starts a comment), read again
 +//! when the file changes (looked at twice a second, at a present); a name that is not there has its usual value.
@@ -16640,9 +16653,12 @@ index 0000000..50a9620
 +    MeshOnce,
 +    /// `dark_hold`: the part of the title's shadow contrast left, 1 all of it ([`local_exposure_holds`]).
 +    DarkHold,
++    /// `window_hold`: how much of what the street by day is over a room's exposure is taken off what doors and windows show
++    /// of it, 0 none (`crate::screenprobes`).
++    WindowHold,
 +}
 +
-+const NAMES: [&str; 37] = [
++const NAMES: [&str; 38] = [
 +    "late_read",
 +    "late_margin",
 +    "queue",
@@ -16680,10 +16696,12 @@ index 0000000..50a9620
 +    "bright_hold",
 +    "mesh_once",
 +    "dark_hold",
++    "window_hold",
 +];
 +
 +/// The most highlight contrast the title's local exposure is left, and the part of its shadow contrast, for its screen
-+/// effects (`bright_hold`, 1, the title's own, unless given; `dark_hold`, 0.7).
++/// effects (`bright_hold`, 1, the title's own, unless given; `dark_hold`, 0.7). By day our own files of the picture's last
++/// pass give the second back whole (`shaders/replace`, 7c649c422f6208e4 and 6318f669e4f17d65, by this same 0.7).
 +pub fn local_exposure_holds() -> (f32, f32) {
 +    let part = |knob, usual| get(knob).filter(|v| *v > 0.0 && *v <= 1.0).unwrap_or(usual);
 +    (part(Knob::BrightHold, 1.0), part(Knob::DarkHold, 0.7))
@@ -16798,6 +16816,7 @@ index 0000000..50a9620
 +        assert_eq!(parse("bright_hold = 0.7")[Knob::BrightHold as usize], Some(0.7));
 +        assert_eq!(parse("mesh_once = 0")[Knob::MeshOnce as usize], Some(0.0));
 +        assert_eq!(parse("dark_hold = 0.7")[Knob::DarkHold as usize], Some(0.7));
++        assert_eq!(parse("window_hold = 0")[Knob::WindowHold as usize], Some(0.0));
 +        assert_eq!(parse(""), [None; NAMES.len()]);
 +    }
 +}
@@ -33092,7 +33111,7 @@ index 0000000..1dd24ae
 +    words.Store((id.y * hw + id.x) * 4, leaves);
 +}
 diff --git a/crates/larp-gpu/src/screenprobes.rs b/crates/larp-gpu/src/screenprobes.rs
-index 39a3231..6a0269e 100644
+index 39a3231..f13f63c 100644
 --- a/crates/larp-gpu/src/screenprobes.rs
 +++ b/crates/larp-gpu/src/screenprobes.rs
 @@ -1,5 +1,5 @@
@@ -33134,7 +33153,7 @@ index 39a3231..6a0269e 100644
  const INJECT: &str = "6bb493a39685ddcc";
  /// `CS_ScreenProbes_RadianceSpatialFilter`.
  const FILTER: &str = "8cb27ccf2d50c606";
-@@ -78,6 +87,21 @@ const AGES: u32 = 0x1010_1010;
+@@ -78,6 +87,23 @@ const AGES: u32 = 0x1010_1010;
  /// Probes in a row of tiles' first slots: the activation's base probes come first, then three more sets.
  const SETS: u64 = 4;
  
@@ -33144,6 +33163,7 @@ index 39a3231..6a0269e 100644
 +mod simple;
 +mod terms;
 +mod trail;
++mod window;
 +mod worldcache;
 +pub(crate) use score::{
 +    LIT_PROGRAM as SCORE_LIT_PROGRAM, after_wanted as score_after, dispatched as score_dispatched, drawn as score_drawn, on as score_on,
@@ -33151,12 +33171,13 @@ index 39a3231..6a0269e 100644
 +};
 +pub(crate) use histfill::{after_wanted as history_fill_after, dispatched as history_fill_dispatched};
 +pub(crate) use trail::{after_wanted as trail_after, dispatched as trail_dispatched};
++pub(crate) use window::hold as window_held;
 +pub(crate) use worldcache::{emitters as cache_emitters, emitters_wanted as cache_emitters_wanted};
 +
  static TAKEN: AtomicU64 = AtomicU64::new(0);
  static REFUSED: AtomicU64 = AtomicU64::new(0);
  static TRACED: AtomicU64 = AtomicU64::new(0);
-@@ -87,22 +111,23 @@ static UNTRACED: AtomicU64 = AtomicU64::new(0);
+@@ -87,22 +113,23 @@ static UNTRACED: AtomicU64 = AtomicU64::new(0);
  pub(crate) fn fast() -> bool {
      static ON: OnceLock<bool> = OnceLock::new();
      *ON.get_or_init(|| {
@@ -33185,7 +33206,7 @@ index 39a3231..6a0269e 100644
  }
  
  /// Whether the probes' light is traced: the ambient fill behind the combine is then not drawn (`crate::ambient`).
-@@ -117,7 +142,111 @@ pub(crate) fn replaced(hash: &str) -> bool {
+@@ -117,7 +144,111 @@ pub(crate) fn replaced(hash: &str) -> bool {
  
  /// Whether the views of a dispatch of `hash` are wanted ([`noted`]).
  pub(crate) fn watched(hash: &str) -> bool {
@@ -33298,7 +33319,7 @@ index 39a3231..6a0269e 100644
  }
  
  /// A buffer a dispatch binds: its host copy, title address and bytes.
-@@ -153,7 +282,11 @@ fn words(views: &Views, slot: u8, entry: u32, unordered: bool) -> Option<Words>
+@@ -153,7 +284,11 @@ fn words(views: &Views, slot: u8, entry: u32, unordered: bool) -> Option<Words>
  
  /// The texture of the view at `slot`/`entry`: the title's resource and its host copy.
  fn texture(views: &Views, slot: u8, entry: u32) -> Option<(This, Arc<crate::resource::HostTexture>)> {
@@ -33311,7 +33332,7 @@ index 39a3231..6a0269e 100644
      let placed = crate::descriptor::host::placed_texture(view);
      let view = placed.as_ref().unwrap_or(view);
      let resource = match view {
-@@ -180,27 +313,74 @@ fn image(views: &Views, slot: u8, entry: u32) -> Option<Arc<crate::resource::Hos
+@@ -180,27 +315,74 @@ fn image(views: &Views, slot: u8, entry: u32) -> Option<Arc<crate::resource::Hos
  /// What ActivateProbes' dispatch bound: the scene's depth and the camera. The filter after it in
  /// the same stream takes it once; a present can land between the two, so they are not matched by frame.
  struct Seen {
@@ -33389,7 +33410,7 @@ index 39a3231..6a0269e 100644
          }
          _ => None,
      };
-@@ -222,8 +402,12 @@ struct Trace {
+@@ -222,8 +404,12 @@ struct Trace {
      means: Words,
      flags: Words,
      camera: Words,
@@ -33403,7 +33424,7 @@ index 39a3231..6a0269e 100644
  }
  
  /// The plan for a dispatch of `hash` with `views`, or why there is none.
-@@ -238,6 +422,16 @@ fn plan(hash: &str, views: &Views) -> Result<Plan, String> {
+@@ -238,6 +424,16 @@ fn plan(hash: &str, views: &Views) -> Result<Plan, String> {
      }
      let value_a = if hash == INJECT { MISSED } else { 0 };
      let clear = if hash == FILTER { Some(image(views, 1, 13).ok_or("no 32-bit image at t1+13")?) } else { None };
@@ -33420,7 +33441,7 @@ index 39a3231..6a0269e 100644
      let trace = if hash == FILTER && trace() { traced(views, probes, &a, &b) } else { None };
      Ok(Plan { fills: vec![(a, value_a), (b, 0), (c, value_c)], clear, probes, trace })
  }
-@@ -256,6 +450,12 @@ fn traced(views: &Views, probes: u64, flags: &Words, means: &Words) -> Option<Tr
+@@ -256,6 +452,12 @@ fn traced(views: &Views, probes: u64, flags: &Words, means: &Words) -> Option<Tr
      if probes % SETS != 0 {
          return None;
      }
@@ -33433,7 +33454,7 @@ index 39a3231..6a0269e 100644
      Some(Trace {
          records,
          k_now,
-@@ -265,6 +465,8 @@ fn traced(views: &Views, probes: u64, flags: &Words, means: &Words) -> Option<Tr
+@@ -265,6 +467,8 @@ fn traced(views: &Views, probes: u64, flags: &Words, means: &Words) -> Option<Tr
          camera: seen.camera.clone(),
          depth: seen.depth,
          depth_copy: seen.depth_copy.clone(),
@@ -33442,7 +33463,7 @@ index 39a3231..6a0269e 100644
      })
  }
  
-@@ -276,7 +478,7 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
+@@ -276,7 +480,7 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
          Ok(plan) => plan,
          Err(why) => {
              if REFUSED.fetch_add(1, Relaxed) < 4 {
@@ -33451,7 +33472,7 @@ index 39a3231..6a0269e 100644
              }
              return false;
          }
-@@ -307,12 +509,18 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
+@@ -307,12 +511,18 @@ pub(crate) fn dispatched(list: &HostList, state: &mut crate::draw::State, hash:
  /// Our root signature, pipelines and views.
  struct Pass {
      root: ID3D12RootSignature,
@@ -33470,7 +33491,7 @@ index 39a3231..6a0269e 100644
      views: ID3D12DescriptorHeap,
      cpu: usize,
      gpu: u64,
-@@ -321,6 +529,43 @@ struct Pass {
+@@ -321,6 +531,43 @@ struct Pass {
      spare: ID3D12Resource,
      /// The mean colour of the sky seen (three floats, then a count), carried from frame to frame.
      sky_mean: ID3D12Resource,
@@ -33514,7 +33535,7 @@ index 39a3231..6a0269e 100644
  }
  
  // SAFETY: D3D12 objects are free-threaded.
-@@ -342,8 +587,10 @@ unsafe impl Send for History {}
+@@ -342,8 +589,10 @@ unsafe impl Send for History {}
  
  static HISTORY: Mutex<Option<History>> = Mutex::new(None);
  
@@ -33527,7 +33548,7 @@ index 39a3231..6a0269e 100644
  /// Passes' views in our heap, used as a ring.
  const SLOTS: u32 = 64;
  static NEXT: AtomicU64 = AtomicU64::new(0);
-@@ -359,304 +606,451 @@ const P_RECORDS: u32 = 6; // u3
+@@ -359,304 +608,452 @@ const P_RECORDS: u32 = 6; // u3
  const P_MEANS: u32 = 7; // u4
  const P_FLAGS: u32 = 8; // u5
  const P_SKY: u32 = 9; // u6
@@ -34261,6 +34282,7 @@ index 39a3231..6a0269e 100644
 +    if let Some(pass) = made {
 +        sky::warm(device, pass);
 +        simple::pipes(device, pass);
++        window::warm(device, pass);
      }
 +    made.is_some()
  }
@@ -34268,7 +34290,7 @@ index 39a3231..6a0269e 100644
  
  fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
      static PASS: OnceLock<Option<Pass>> = OnceLock::new();
-@@ -716,6 +1110,11 @@ impl Pass {
+@@ -716,6 +1113,11 @@ impl Pass {
              range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 2, 0),
              range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 1, 2),
              range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 2, 3),
@@ -34280,7 +34302,7 @@ index 39a3231..6a0269e 100644
          ];
          let params = [
              crate::host::root_param_constants(0, CONSTANTS),
-@@ -737,6 +1136,11 @@ impl Pass {
+@@ -737,6 +1139,11 @@ impl Pass {
              root_view(D3D12_ROOT_PARAMETER_TYPE_UAV, 4),
              root_view(D3D12_ROOT_PARAMETER_TYPE_UAV, 5),
              root_view(D3D12_ROOT_PARAMETER_TYPE_UAV, 6),
@@ -34292,7 +34314,7 @@ index 39a3231..6a0269e 100644
          ];
          let desc = D3D12_ROOT_SIGNATURE_DESC {
              NumParameters: params.len() as u32,
-@@ -745,8 +1149,21 @@ impl Pass {
+@@ -745,8 +1152,21 @@ impl Pass {
              pStaticSamplers: std::ptr::null(),
              Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
          };
@@ -34316,7 +34338,7 @@ index 39a3231..6a0269e 100644
          // SAFETY: the descriptions point at live parameters, ranges and code;
          // the blob's bytes are used before it is dropped; plain creations
          // and queries.
-@@ -756,20 +1173,19 @@ impl Pass {
+@@ -756,20 +1176,19 @@ impl Pass {
              let blob = blob.ok_or_else(windows::core::Error::empty)?;
              let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
              let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
@@ -34344,7 +34366,7 @@ index 39a3231..6a0269e 100644
              ];
              let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                  Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-@@ -781,8 +1197,12 @@ impl Pass {
+@@ -781,8 +1200,12 @@ impl Pass {
              let cpu = views.GetCPUDescriptorHandleForHeapStart().ptr;
              let gpu = views.GetGPUDescriptorHandleForHeapStart().ptr;
              let spare = buffer(device, 256)?;
@@ -34359,7 +34381,7 @@ index 39a3231..6a0269e 100644
          }
      }
  
-@@ -803,11 +1223,28 @@ impl Pass {
+@@ -803,11 +1226,28 @@ impl Pass {
                  Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)),
                  at(4),
              );
@@ -34388,7 +34410,7 @@ index 39a3231..6a0269e 100644
  fn srv(format: DXGI_FORMAT, plane: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
      D3D12_SHADER_RESOURCE_VIEW_DESC {
          Format: format,
-@@ -866,6 +1303,19 @@ fn barrier(list7: &ID3D12GraphicsCommandList7, before: D3D12_BARRIER_SYNC, after
+@@ -866,6 +1306,19 @@ fn barrier(list7: &ID3D12GraphicsCommandList7, before: D3D12_BARRIER_SYNC, after
      unsafe { list7.Barrier(&[group]) };
  }
  
@@ -34408,7 +34430,7 @@ index 39a3231..6a0269e 100644
  /// Binds our heap and root signature and sets every root view: `views` by parameter, the spare buffer elsewhere.
  ///
  /// # Safety
-@@ -877,27 +1327,29 @@ unsafe fn bind(l: &ID3D12GraphicsCommandList, pass: &Pass, table: u64, views: &[
+@@ -877,27 +1330,29 @@ unsafe fn bind(l: &ID3D12GraphicsCommandList, pass: &Pass, table: u64, views: &[
          l.SetComputeRootSignature(&pass.root);
          l.SetComputeRootDescriptorTable(P_TABLE, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
          let spare = pass.spare.GetGPUVirtualAddress();
@@ -34444,7 +34466,13 @@ index 39a3231..6a0269e 100644
      }
      barrier(&list7, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
      // SAFETY: an open list; slots of our heap; live buffers and textures the
-@@ -935,6 +1387,23 @@ fn record(list: &HostList, device: &ID3D12Device, pass: &Pass, plan: &Plan) {
+@@ -930,11 +1385,29 @@ fn record(list: &HostList, device: &ID3D12Device, pass: &Pass, plan: &Plan) {
+     if let Some(t) = &plan.trace {
+         barrier(&list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
+         traced_pass(list, device, pass, &list7, t, plan.probes, table, at);
++        window::mark(list, device, pass, &list7, &t.depth_copy);
+     }
+     barrier(&list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_ALL_SHADING);
      list.keep(&pass.spare);
  }
  
@@ -34468,7 +34496,7 @@ index 39a3231..6a0269e 100644
  /// The placement and the trace, after the fills and the image's clear (the image's view is in the table's slot 3).
  #[allow(clippy::too_many_arguments)]
  fn traced_pass(
-@@ -957,11 +1426,136 @@ fn traced_pass(
+@@ -957,11 +1430,136 @@ fn traced_pass(
      let (width, height) = (d.Width as u32, d.Height);
      let history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
      let history = history.as_ref().filter(|h| h.width == width.div_ceil(2) && h.height == height.div_ceil(2));
@@ -34607,7 +34635,7 @@ index 39a3231..6a0269e 100644
          0,
          width,
          height,
-@@ -974,13 +1568,32 @@ fn traced_pass(
+@@ -974,13 +1572,32 @@ fn traced_pass(
          history_w,
          history_h,
          INTERIOR_BITS,
@@ -34643,7 +34671,7 @@ index 39a3231..6a0269e 100644
          (P_CAMERA, t.camera.gpu()),
          (P_K_NOW, t.k_now.gpu()),
          (P_K_BEFORE, t.k_before.gpu()),
-@@ -989,9 +1602,40 @@ fn traced_pass(
+@@ -989,9 +1606,40 @@ fn traced_pass(
          (P_FLAGS, t.flags.gpu()),
          (P_SKY, sky),
      ];
@@ -34685,7 +34713,7 @@ index 39a3231..6a0269e 100644
      // SAFETY: an open list; slots of our heap; live buffers and textures the
      // list holds; our heap, root signature and pipelines.
      unsafe {
-@@ -1003,18 +1647,137 @@ fn traced_pass(
+@@ -1003,18 +1651,137 @@ fn traced_pass(
              device.CreateUnorderedAccessView(&h.texture, None::<&ID3D12Resource>, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(4));
              list.keep(&h.texture);
          }
@@ -34829,7 +34857,7 @@ index 39a3231..6a0269e 100644
      }
      for w in [&t.camera, &t.k_now, &t.k_before, &t.records, &t.means, &t.flags] {
          list.hold_copy(&w.shadow);
-@@ -1023,19 +1786,46 @@ fn traced_pass(
+@@ -1023,19 +1790,46 @@ fn traced_pass(
      list.keep(&pass.sky_mean);
  }
  
@@ -34882,7 +34910,7 @@ index 39a3231..6a0269e 100644
      // SAFETY: a live resource.
      let d = unsafe { copy.texture.GetDesc() };
      let Some(format) = colour_view(d.Format).filter(|_| d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) else {
-@@ -1045,7 +1835,7 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
+@@ -1045,7 +1839,7 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
      };
      let Some(host) = crate::host::host() else { return };
      let Some(pass) = pass(&host.device) else { return };
@@ -34891,7 +34919,7 @@ index 39a3231..6a0269e 100644
      let (width, height) = (d.Width as u32, d.Height);
      let (w, h) = (width.div_ceil(2), height.div_ceil(2));
      let mut kept = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-@@ -1054,7 +1844,7 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
+@@ -1054,7 +1848,7 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
          *kept = Some(History { texture, width: w, height: h, frame: 0 });
      }
      let Some(history) = kept.as_mut() else { return };
@@ -34900,7 +34928,7 @@ index 39a3231..6a0269e 100644
      let (cpu, table) = pass.table(&host.device);
      let at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (k * pass.step) as usize };
      let mut constants = [0u32; CONSTANTS as usize];
-@@ -1062,8 +1852,10 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
+@@ -1062,8 +1856,10 @@ pub(crate) fn lit(list: &HostList, state: &mut crate::draw::State, colour: This)
      constants[3] = height;
      constants[10] = w;
      constants[11] = h;
@@ -34912,7 +34940,7 @@ index 39a3231..6a0269e 100644
      barrier(&list7, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
      // SAFETY: an open list; slots of our heap; the title's live texture the
      // list holds and ours; our heap, root signature and pipeline.
-@@ -1118,3 +1910,154 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
+@@ -1118,3 +1914,154 @@ fn history_texture(device: &ID3D12Device, width: u32, height: u32) -> Option<ID3
      }
      made
  }
@@ -37277,12 +37305,608 @@ index 0000000..429fa40
 +        assert_eq!((super::groups(1152, 751, 0), super::groups(1152, 751, 1), super::groups(1152, 751, 3)), ((144, 94), (5, 3), (1, 1)));
 +    }
 +}
+diff --git a/crates/larp-gpu/src/screenprobes/window.hlsl b/crates/larp-gpu/src/screenprobes/window.hlsl
+new file mode 100644
+index 0000000..1c34a63
+--- /dev/null
++++ b/crates/larp-gpu/src/screenprobes/window.hlsl
+@@ -0,0 +1,108 @@
++// AURIX: what doors and windows show of the street by day, held to the light of the room it is seen from (`window.rs`).
++cbuffer C : register(b0) {
++    uint width; uint height;
++    // Tiles of 8 x 8 pixels in a row, and the stencil's mark of a room.
++    uint across; uint room;
++    // How much of what the street is over the room's exposure is taken off, the part of it left first, and the most (in stops).
++    float share; float margin; float most;
++    // How much of the way to it a frame goes, the frame's seconds, and how much of it is applied (1 in a room).
++    float ease; float seconds; float applied;
++    // 1: a camera cut, or none for a while.
++    uint fresh; };
++Texture2D<uint2> stencil : register(t1);
++ByteAddressBuffer units : register(t3);
++Texture2D<float4> colour : register(t5);
++Texture2D<float4> exposure : register(t9);
++// A bit a pixel of the street, two words a tile.
++RWByteAddressBuffer street : register(u0);
++RWTexture2D<float4> given : register(u2);
++RWByteAddressBuffer state : register(u3);
++// The state's words. The scene's unit and the title's exposure (log2); the stops taken off, and the seconds since the street
++// was last seen; for the log what it asked for, the street's light (log2) and its share of the picture; then this frame's
++// sums, its light in 1/256ths of a stop and the places it was read at.
++static const uint UNIT = 0, EXPOSURE = 4, HELD = 8, UNSEEN = 12, WANTED = 16, LIGHT = 20, SEEN = 24, SUM = 32, COUNT = 36;
++// Mid grey (0.18), log2.
++static const float GREY = -2.474;
++// The fewest places the street's light is read from.
++static const uint LEAST = 24;
++
++[numthreads(1, 1, 1)]
++void take() {
++    float e = exposure.Load(int3(0, 0, 0)).x, k = asfloat(units.Load(0));
++    if (e > 0 && e < 1e6) state.Store(EXPOSURE, asuint(log2(e)));
++    if (k > 0 && k < 1e20) state.Store(UNIT, asuint(k));
++}
++
++groupshared uint g_low;
++groupshared uint g_high;
++[numthreads(8, 8, 1)]
++void mark(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
++    if (gi == 0) { g_low = 0; g_high = 0; }
++    GroupMemoryBarrierWithGroupSync();
++    if (id.x < width && id.y < height) {
++        uint g = stencil.Load(int3(id.xy, 0)).g, was;
++        // The player's own figure is the room's.
++        if ((g & room) == 0 && (g & 0x43) != 0x41) {
++            if (gi < 32) InterlockedOr(g_low, 1u << gi, was);
++            else InterlockedOr(g_high, 1u << (gi - 32), was);
++        }
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (gi == 0) street.Store2((gid.y * across + gid.x) * 8, uint2(g_low, g_high));
++}
++
++bool marked(uint2 p) {
++    uint at = (p.y & 7) * 8 + (p.x & 7);
++    return (street.Load(((p.y >> 3) * across + (p.x >> 3)) * 8 + (at < 32 ? 0 : 4)) >> (at & 31)) & 1;
++}
++
++groupshared int g_sum[64];
++groupshared uint g_count[64];
++[numthreads(8, 8, 1)]
++void measure(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
++    int sum = 0;
++    uint count = 0;
++    uint2 p = id.xy * 8 + 4;
++    if (p.x < width && p.y < height && marked(p)) {
++        float l = dot(colour.Load(int3(p, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
++        if (l > 0 && l < 65504) { sum = (int)round(clamp(log2(l), -24, 16) * 256); count = 1; }
++    }
++    g_sum[gi] = sum;
++    g_count[gi] = count;
++    GroupMemoryBarrierWithGroupSync();
++    if (gi != 0) return;
++    for (uint i = 1; i < 64; i++) { sum += g_sum[i]; count += g_count[i]; }
++    int was;
++    uint were;
++    if (count != 0) { state.InterlockedAdd(SUM, sum, was); state.InterlockedAdd(COUNT, count, were); }
++}
++
++[numthreads(1, 1, 1)]
++void settle() {
++    uint count = state.Load(COUNT);
++    float k = asfloat(state.Load(UNIT)), e = asfloat(state.Load(EXPOSURE));
++    float held = asfloat(state.Load(HELD)), unseen = asfloat(state.Load(UNSEEN));
++    if (count >= LEAST && k > 0) {
++        float light = float(asint(state.Load(SUM))) / 256 / float(count) + log2(k);
++        float want = clamp(share * (light + e - GREY - margin), 0, most);
++        // By day alone: the street's light at night is under a thousandth of this, and the exposure open far wider.
++        want *= smoothstep(4, 6, light) * (1 - smoothstep(-4.6, -3.6, e));
++        held = fresh != 0 || !(unseen < 0.4) ? want : lerp(held, want, ease);
++        unseen = 0;
++        state.Store2(WANTED, uint2(asuint(want), asuint(light)));
++    } else {
++        unseen = min(unseen + seconds, 60);
++    }
++    held = held >= 0 && held <= most ? held : 0;
++    state.Store2(HELD, uint2(asuint(held), asuint(unseen)));
++    state.Store(SEEN, asuint(float(count) * 64 / max(float(width) * float(height), 1)));
++    state.Store2(SUM, uint2(0, 0));
++}
++
++[numthreads(8, 8, 1)]
++void apply(uint3 id : SV_DispatchThreadID) {
++    if (id.x >= width || id.y >= height) return;
++    float4 c = colour.Load(int3(id.xy, 0));
++    if (marked(id.xy)) c.rgb *= exp2(-applied * asfloat(state.Load(HELD)));
++    given[id.xy] = c;
++}
+diff --git a/crates/larp-gpu/src/screenprobes/window.rs b/crates/larp-gpu/src/screenprobes/window.rs
+new file mode 100644
+index 0000000..e4e05d2
+--- /dev/null
++++ b/crates/larp-gpu/src/screenprobes/window.rs
+@@ -0,0 +1,476 @@
++//! AURIX: what doors and windows show of the street by day, held to the light of the room it is seen from (`window.hlsl`), in
++//! the picture the upscaler is given, on cards without ray queries.
++//!
++//! The title has one exposure for the whole picture. From a room by day it stands 3.5 to 4 stops over the one the street asks
++//! for: what a door or a window shows went white, the sky, the sea and the sand alike, and the bloom spread it over the room.
++//! Here the street seen from a room is taken down by most of what it is over that exposure, and by the same for all of it, so
++//! what it shows keeps its own contrast and colours. (Each part taken down by its own light was tried: the view went flat.)
++//!
++//! * The street's pixels are those the title's mark of a room (stencil bit 3) is not on: with the camera in a room the title
++//!   sets it on the whole picture, and clears it where the room's doors and windows show the street, people in front apart.
++//! * How far it is over: the mean of its light (log2) and the title's exposure, against mid grey.
++//! * As the title's exposure closes on the street (the camera goes to the window, or out) there is less to take, and none in
++//!   the end; on the way out it is still taken for a few seconds, so the picture does not flash.
++//! * By night there is nothing to take: the street's light is far under where this begins, and the picture given is then the
++//!   title's own.
++//!
++//! The title's picture is read, not written: the upscaler is given a copy of ours in its place.
++use super::*;
++use crate::barriers::{ACCESS_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS, Texture, WHOLE};
++use crate::live::Knob;
++use std::sync::atomic::AtomicBool;
++use std::time::Instant;
++
++pub(super) const SOURCE: &str = include_str!("window.hlsl");
++/// How much of what the street is over the room's exposure is taken off (`window_hold`; 0 none).
++pub(super) const SHARE: f32 = 0.85;
++/// The stops the street is left over it before anything is taken, and the most that is taken.
++pub(super) const MARGIN: f32 = 0.3;
++pub(super) const MOST: f32 = 5.0;
++/// The seconds the hold takes to follow (a change of view, a cloud).
++const FOLLOW: f32 = 0.4;
++/// The seconds it is still applied whole after the camera has left a room, and those it then goes away in.
++const STAY: f32 = 3.0;
++const FADE: f32 = 3.0;
++/// The bytes of the state, and where the shader keeps what the log says of it.
++pub(super) const STATE_BYTES: u64 = 64;
++/// The constants the shader reads.
++pub(super) const WORDS: usize = 11;
++
++fn share() -> f32 {
++    crate::live::get(Knob::WindowHold).unwrap_or(SHARE).clamp(0.0, 1.0)
++}
++
++/// The shader's constants.
++pub(super) fn constants(width: u32, height: u32, share: f32, pace: Pace) -> [u32; WORDS] {
++    [
++        width,
++        height,
++        width.div_ceil(8),
++        INTERIOR_BITS,
++        share.to_bits(),
++        MARGIN.to_bits(),
++        MOST.to_bits(),
++        pace.ease.to_bits(),
++        pace.seconds.to_bits(),
++        pace.applied.to_bits(),
++        u32::from(pace.fresh),
++    ]
++}
++
++/// The bytes of the street's bits, two words a tile of 8 x 8 pixels.
++pub(super) fn bytes(width: u32, height: u32) -> u64 {
++    u64::from(width.div_ceil(8)) * u64::from(height.div_ceil(8)) * 8
++}
++
++/// How a frame's hold moves.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) struct Pace {
++    pub seconds: f32,
++    pub ease: f32,
++    pub applied: f32,
++    pub fresh: bool,
++}
++
++/// When the hold last ran, and when the camera was last in a room.
++#[derive(Default)]
++struct Clock {
++    ran: Option<Instant>,
++    room: Option<Instant>,
++}
++
++impl Clock {
++    /// How much of the hold is applied `now`: all of it in a room and just after, then less, then none.
++    fn applied(&mut self, in_room: bool, now: Instant) -> f32 {
++        if in_room {
++            self.room = Some(now);
++        }
++        self.room.map_or(0.0, |at| 1.0 - ((now.saturating_duration_since(at).as_secs_f32() - STAY) / FADE).clamp(0.0, 1.0))
++    }
++
++    /// The pace of a frame `now` that applies `applied` of it; `cut`: the camera jumped.
++    fn pace(&mut self, applied: f32, cut: bool, now: Instant) -> Pace {
++        let gap = self.ran.replace(now).map_or(f32::INFINITY, |at| now.saturating_duration_since(at).as_secs_f32());
++        let seconds = gap.min(0.25);
++        Pace { seconds, ease: 1.0 - (-seconds / FOLLOW).exp(), applied, fresh: cut || gap > 0.5 }
++    }
++}
++
++static CLOCK: Mutex<Clock> = Mutex::new(Clock { ran: None, room: None });
++
++/// How much of the hold this frame applies (0: nothing is made for it).
++fn wanted() -> f32 {
++    if !fast() || !trace() || share() <= 0.0 {
++        return 0.0;
++    }
++    CLOCK.lock().unwrap_or_else(|e| e.into_inner()).applied(crate::ambient::in_room(), Instant::now())
++}
++
++const TAKE: usize = 0;
++const MARK: usize = 1;
++const MEASURE: usize = 2;
++const SETTLE: usize = 3;
++const APPLY: usize = 4;
++
++fn pipelines(device: &ID3D12Device, pass: &Pass) -> Option<&'static [ID3D12PipelineState; 5]> {
++    static MADE: OnceLock<Option<[ID3D12PipelineState; 5]>> = OnceLock::new();
++    MADE.get_or_init(|| {
++        use windows::core::s;
++        let made = || -> windows::core::Result<[ID3D12PipelineState; 5]> {
++            let codes = crate::ours::codes(SOURCE, &[s!("take"), s!("mark"), s!("measure"), s!("settle"), s!("apply")], s!("cs_5_1"))?;
++            let pso = |k: usize| crate::pipeline::ours_compute(device, &pass.root, &pass.root_bytes, &codes[k]);
++            Ok([pso(TAKE)?, pso(MARK)?, pso(MEASURE)?, pso(SETTLE)?, pso(APPLY)?])
++        };
++        made().map_err(|e| tracing::warn!(%e, "screen probes: the passes for the street seen from a room were not made; it stays as the title has it")).ok()
++    })
++    .as_ref()
++}
++
++pub(super) fn warm(device: &ID3D12Device, pass: &Pass) {
++    pipelines(device, pass);
++}
++
++/// The hold's state between frames, on the card.
++fn state_buffer(device: &ID3D12Device) -> Option<&'static ID3D12Resource> {
++    static MADE: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
++    MADE.get_or_init(|| buffer(device, STATE_BYTES).ok()).as_ref()
++}
++
++/// The street's bits, made anew when the picture grows, and the picture they are of: its size and the frame.
++struct Street {
++    bits: ID3D12Resource,
++    room: u64,
++    size: (u32, u32),
++    frame: u64,
++}
++
++// SAFETY: D3D12 objects are free-threaded.
++unsafe impl Send for Street {}
++
++static STREET: Mutex<Option<Street>> = Mutex::new(None);
++
++/// The picture given to the upscaler in the place of the title's, always in the unordered access layout between uses.
++static GIVEN: Mutex<Option<(ID3D12Resource, u32, u32)>> = Mutex::new(None);
++
++/// Ahead of the emitters' pass, which has the title's exposure (t0+98) and the scene's unit (t0+21) bound to be read: both
++/// kept. Whether anything was recorded.
++pub(super) fn light(list: &HostList, views: &Views) -> bool {
++    if wanted() <= 0.0 {
++        return false;
++    }
++    let Some(host) = crate::host::host() else { return false };
++    let Some(pass) = pass(&host.device) else { return false };
++    let Some(made) = pipelines(&host.device, pass) else { return false };
++    let Some(state) = state_buffer(&host.device) else { return false };
++    let (Some((name, copy)), Some(units)) = (texture(views, 0, 98), words(views, 0, 21, false).filter(|w| w.len >= 16)) else { return false };
++    // SAFETY: a live resource.
++    let d = unsafe { copy.texture.GetDesc() };
++    let Some(format) = score::float_view(d.Format).filter(|_| d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) else { return false };
++    let Ok(list7) = list.list().cast::<ID3D12GraphicsCommandList7>() else { return false };
++    crate::list::uses(list, name, 0x40);
++    let (cpu, table) = pass.table(&host.device);
++    crate::cardzones::own(list, "layer: the street seen from a room, the room's exposure");
++    let l = &list.list();
++    barrier(&list7, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
++    // SAFETY: an open list; a slot of our heap; live buffers and a texture the list holds; our heap, root signature and
++    // pipeline.
++    unsafe {
++        host.device.CreateShaderResourceView(
++            &copy.texture,
++            Some(&srv(format, 0)),
++            D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (5 * pass.step) as usize },
++        );
++        bind(l, pass, table, &[(P_K_NOW, units.gpu()), (P_RECORDS, state.GetGPUVirtualAddress())]);
++        l.SetPipelineState(&made[TAKE]);
++        l.Dispatch(1, 1, 1);
++    }
++    barrier(&list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_ALL_SHADING);
++    list.hold_copy(&units.shadow);
++    for held in [&copy.texture, state, &pass.spare] {
++        list.keep(held);
++    }
++    true
++}
++
++/// Behind the probes' trace, which has the scene's depth and stencil bound to be read: the street's pixels.
++pub(super) fn mark(list: &HostList, device: &ID3D12Device, pass: &Pass, list7: &ID3D12GraphicsCommandList7, scene: &crate::resource::HostTexture) {
++    if wanted() <= 0.0 {
++        return;
++    }
++    // SAFETY: a live resource.
++    let d = unsafe { scene.texture.GetDesc() };
++    let Some((_, Some(plane))) = depth_views(d.Format) else { return };
++    let Some(made) = pipelines(device, pass) else { return };
++    let (width, height) = (d.Width as u32, d.Height);
++    let mut street = STREET.lock().unwrap_or_else(|e| e.into_inner());
++    let room = bytes(width, height);
++    if street.as_ref().is_none_or(|s| s.room < room) {
++        let Ok(bits) = buffer(device, room) else { return };
++        *street = Some(Street { bits, room, size: (0, 0), frame: 0 });
++    }
++    let Some(street) = street.as_mut() else { return };
++    let (cpu, table) = pass.table(device);
++    let c = constants(width, height, 0.0, Pace { seconds: 0.0, ease: 0.0, applied: 0.0, fresh: false });
++    crate::cardzones::own(list, "layer: the street seen from a room, its pixels");
++    let l = &list.list();
++    barrier(list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
++    // SAFETY: an open list; a slot of our heap; the scene's depth, which the trace before has just read and the list holds; our
++    // heap, root signature, pipeline and buffer.
++    unsafe {
++        device.CreateShaderResourceView(&scene.texture, Some(&srv(plane, 1)), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + pass.step as usize });
++        bind(l, pass, table, &[(P_WORDS, street.bits.GetGPUVirtualAddress())]);
++        l.SetComputeRoot32BitConstants(P_CONSTANTS, WORDS as u32, c.as_ptr().cast(), 0);
++        l.SetPipelineState(&made[MARK]);
++        l.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
++    }
++    list.keep(&street.bits);
++    list.keep(&scene.texture);
++    street.size = (width, height);
++    street.frame = crate::queue::presented();
++}
++
++/// The picture to give the upscaler in the place of the title's: readable by shaders while this lives, and back in its own
++/// layout, on the same list, when it goes.
++pub(crate) struct Picture<'a> {
++    list: &'a HostList,
++    pub(crate) texture: ID3D12Resource,
++    back: Texture,
++}
++
++impl Drop for Picture<'_> {
++    fn drop(&mut self) {
++        crate::barriers::record_textures(&self.list.list, &[self.back]);
++    }
++}
++
++/// Ahead of the upscaler, whose colour the title's `colour` is: the street seen from a room held in a copy of it. None where
++/// there is nothing to hold: the upscaler takes the title's own. `reset`: the camera jumped.
++pub(crate) fn hold<'a>(list: &'a HostList, state: &mut crate::draw::State, colour: This, reset: bool) -> Option<Picture<'a>> {
++    let applied = wanted();
++    if applied <= 0.0 {
++        return None;
++    }
++    let copy = crate::resource::host_copy_made(colour)?;
++    // SAFETY: a live resource.
++    let d = unsafe { copy.texture.GetDesc() };
++    let format = colour_view(d.Format).filter(|_| d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)?;
++    let (width, height) = (d.Width as u32, d.Height);
++    let host = crate::host::host()?;
++    let pass = pass(&host.device)?;
++    let made = pipelines(&host.device, pass)?;
++    let kept = state_buffer(&host.device)?;
++    let bits = {
++        let street = STREET.lock().unwrap_or_else(|e| e.into_inner());
++        let street = street.as_ref().filter(|s| crate::queue::presented().saturating_sub(s.frame) <= 2)?;
++        if street.size != (width, height) {
++            static SAID: std::sync::Once = std::sync::Once::new();
++            SAID.call_once(|| {
++                tracing::warn!(colour = ?(width, height), stencil = ?street.size, "screen probes: the picture and the scene's stencil differ in size; the street seen from a room stays as the title has it");
++            });
++            return None;
++        }
++        street.bits.clone()
++    };
++    let given = {
++        let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
++        if given.as_ref().is_none_or(|g| (g.1, g.2) != (width, height)) {
++            *given = Some((history_texture(&host.device, width, height)?, width, height));
++        }
++        given.as_ref().map(|g| g.0.clone())?
++    };
++    let list7 = list.list().cast::<ID3D12GraphicsCommandList7>().ok()?;
++    let pace = CLOCK.lock().unwrap_or_else(|e| e.into_inner()).pace(applied, reset, Instant::now());
++    let c = constants(width, height, share(), pace);
++    reads(list, colour as usize, &copy);
++    let (cpu, table) = pass.table(&host.device);
++    let at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (k * pass.step) as usize };
++    crate::cardzones::own(list, "layer: the street seen from a room, held");
++    let l = &list.list();
++    let idle = said(list, &list7, &host.device, kept);
++    barrier(&list7, D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING);
++    // SAFETY: an open list; slots of our heap; the title's live texture, which the list holds, and ours; our heap, root
++    // signature, pipelines and buffers.
++    unsafe {
++        host.device.CreateShaderResourceView(&copy.texture, Some(&srv(format, 0)), at(2));
++        host.device.CreateUnorderedAccessView(&given, None::<&ID3D12Resource>, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(4));
++        bind(l, pass, table, &[(P_WORDS, bits.GetGPUVirtualAddress()), (P_RECORDS, kept.GetGPUVirtualAddress())]);
++        l.SetComputeRoot32BitConstants(P_CONSTANTS, WORDS as u32, c.as_ptr().cast(), 0);
++        for (program, x, y) in ORDER.iter().map(|&p| (p, groups(p, width, height))).map(|(p, (x, y))| (p, x, y)) {
++            if program == APPLY && idle {
++                continue;
++            }
++            l.SetPipelineState(&made[program]);
++            l.Dispatch(x, y, 1);
++            barrier(&list7, D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_ALL_SHADING);
++        }
++    }
++    for held in [&copy.texture, &given, &bits, kept, &pass.spare] {
++        list.keep(held);
++    }
++    state.after_foreign(list);
++    if idle {
++        return None;
++    }
++    let [there, back] = crate::barriers::around(&given, WHOLE, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
++    crate::barriers::record_textures(&list.list, &[there]);
++    Some(Picture { list, texture: given, back })
++}
++
++/// The passes ahead of the upscaler, in their order.
++pub(super) const ORDER: [usize; 3] = [MEASURE, SETTLE, APPLY];
++
++/// The groups `program` runs over.
++pub(super) fn groups(program: usize, width: u32, height: u32) -> (u32, u32) {
++    match program {
++        MEASURE => (width.div_ceil(64), height.div_ceil(64)),
++        MARK | APPLY => (width.div_ceil(8), height.div_ceil(8)),
++        _ => (1, 1),
++    }
++}
++
++/// The state read back twice a second, for the log and for [`idle`] (all zeros until the title's exposure is first kept: idle).
++struct Back {
++    buffer: ID3D12Resource,
++    copied: Option<Instant>,
++    logged: Option<Instant>,
++}
++
++// SAFETY: D3D12 objects are free-threaded.
++unsafe impl Send for Back {}
++
++/// Whether the hold as last read back has nothing to take and will have nothing soon: none held, none asked for, and the
++/// exposure as open as it is at night. The title's own picture is then given.
++fn idle(held: f32, wanted: f32, exposure: f32) -> bool {
++    held <= 0.0 && wanted <= 0.0 && exposure > -3.5
++}
++
++/// Twice a second: what was copied of the state half a second ago is read (every two seconds a line of it in the log, where
++/// there is something to say), and it is copied again. Whether the hold is [`idle`].
++fn said(list: &HostList, list7: &ID3D12GraphicsCommandList7, device: &ID3D12Device, kept: &ID3D12Resource) -> bool {
++    static BACK: Mutex<Option<Back>> = Mutex::new(None);
++    static IDLE: AtomicBool = AtomicBool::new(false);
++    let mut back = BACK.lock().unwrap_or_else(|e| e.into_inner());
++    if back.is_none() {
++        *back = readback(device).map(|buffer| Back { buffer, copied: None, logged: None });
++    }
++    let Some(b) = back.as_mut() else { return false };
++    let now = Instant::now();
++    if b.copied.is_some_and(|at| now.duration_since(at).as_secs_f32() < 0.5) {
++        return IDLE.load(Relaxed);
++    }
++    if b.copied.is_some() {
++        let mut words = [0f32; STATE_BYTES as usize / 4];
++        let mut data = std::ptr::null_mut();
++        // SAFETY: our readback buffer of these bytes; the copy into it was recorded half a second ago, and none is until
++        // after this.
++        unsafe {
++            if b.buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
++                std::ptr::copy_nonoverlapping(data.cast::<f32>(), words.as_mut_ptr(), words.len());
++                b.buffer.Unmap(0, Some(&D3D12_RANGE::default()));
++            }
++        }
++        let [unit, exposure, held, _, wanted, light, seen, ..] = words;
++        IDLE.store(idle(held, wanted, exposure), Relaxed);
++        if (held > 0.0 || wanted > 0.0) && b.logged.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 2.0) {
++            b.logged = Some(now);
++            tracing::info!(
++                taken = %format_args!("{held:.2}"),
++                asked = %format_args!("{wanted:.2}"),
++                light = %format_args!("{light:.2}"),
++                exposure = %format_args!("{exposure:.2}"),
++                share = %format_args!("{seen:.2}"),
++                k = %format_args!("{unit:.1}"),
++                "the street seen from a room, by day: stops taken off it (window_hold)"
++            );
++        }
++    }
++    b.copied = Some(now);
++    let group = |g: &D3D12_GLOBAL_BARRIER| D3D12_BARRIER_GROUP {
++        Type: D3D12_BARRIER_TYPE_GLOBAL,
++        NumBarriers: 1,
++        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: g },
++    };
++    let to_copy = D3D12_GLOBAL_BARRIER { AccessAfter: D3D12_BARRIER_ACCESS_COPY_SOURCE, ..global(D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_COPY) };
++    let back_again = D3D12_GLOBAL_BARRIER {
++        SyncBefore: D3D12_BARRIER_SYNC_COPY,
++        SyncAfter: D3D12_BARRIER_SYNC_ALL_SHADING,
++        AccessBefore: D3D12_BARRIER_ACCESS_COPY_SOURCE,
++        AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS | D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
++    };
++    // SAFETY: an open list; our live buffers, which the list holds; groups pointing at live barriers.
++    unsafe {
++        list7.Barrier(&[group(&to_copy)]);
++        list7.CopyBufferRegion(&b.buffer, 0, kept, 0, STATE_BYTES);
++        list7.Barrier(&[group(&back_again)]);
++    }
++    list.keep(&b.buffer);
++    IDLE.load(Relaxed)
++}
++
++fn readback(device: &ID3D12Device) -> Option<ID3D12Resource> {
++    let mut made: Option<ID3D12Resource> = None;
++    // SAFETY: a plain creation; the out pointer is ours.
++    let r = unsafe {
++        device.CreateCommittedResource(
++            &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
++            D3D12_HEAP_FLAG_NONE,
++            &D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                Width: STATE_BYTES,
++                Height: 1,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                ..Default::default()
++            },
++            D3D12_RESOURCE_STATE_COPY_DEST,
++            None,
++            &mut made,
++        )
++    };
++    r.ok().and(made)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::Duration;
++
++    #[test]
++    fn the_windows_programs_compile() {
++        use windows::core::s;
++        crate::ours::codes(SOURCE, &[s!("take"), s!("mark"), s!("measure"), s!("settle"), s!("apply")], s!("cs_5_1")).expect("window.hlsl");
++    }
++
++    #[test]
++    fn the_hold_stays_a_while_after_the_room_and_then_goes() {
++        let (mut clock, start) = (Clock::default(), Instant::now());
++        let after = |s: f32| start + Duration::from_secs_f32(s);
++        assert_eq!(clock.applied(false, start), 0.0, "in the street from the start: nothing");
++        assert_eq!(clock.applied(true, after(1.0)), 1.0);
++        assert_eq!(clock.applied(false, after(3.9)), 1.0, "just out of the door");
++        assert!((clock.applied(false, after(5.5)) - 0.5).abs() < 1e-3);
++        assert_eq!(clock.applied(false, after(8.0)), 0.0, "in the street");
++        assert_eq!(clock.applied(true, after(9.0)), 1.0, "in again");
++    }
++
++    #[test]
++    fn the_holds_pace_goes_by_time_and_starts_afresh_after_a_pause() {
++        let (mut clock, start) = (Clock::default(), Instant::now());
++        let after = |s: f32| start + Duration::from_secs_f32(s);
++        assert!(clock.pace(1.0, false, start).fresh, "the first");
++        let p = clock.pace(1.0, false, after(0.05));
++        assert!(!p.fresh && (p.seconds - 0.05).abs() < 1e-4 && (p.ease - (1.0 - (-0.05f32 / FOLLOW).exp())).abs() < 1e-4);
++        assert!(clock.pace(1.0, true, after(0.1)).fresh, "a camera cut");
++        assert!(clock.pace(1.0, false, after(2.0)).fresh, "none for a while");
++    }
++
++    #[test]
++    fn the_night_is_given_the_titles_own_picture() {
++        assert!(idle(0.0, 0.0, -2.8) && idle(0.0, 0.0, 1.0));
++        assert!(!idle(0.0, 0.0, -4.0), "a room by day");
++        assert!(!idle(0.1, 0.0, -2.8) && !idle(0.0, 0.1, -2.8));
++        assert_eq!((bytes(1280, 720), bytes(1920, 1072)), (160 * 90 * 8, 240 * 134 * 8));
++    }
++}
 diff --git a/crates/larp-gpu/src/screenprobes/worldcache.rs b/crates/larp-gpu/src/screenprobes/worldcache.rs
 new file mode 100644
-index 0000000..728d9ca
+index 0000000..42eab93
 --- /dev/null
 +++ b/crates/larp-gpu/src/screenprobes/worldcache.rs
-@@ -0,0 +1,1761 @@
+@@ -0,0 +1,1906 @@
 +//! One light store for the room and the phone (`AURIX_PROBE_WORLD_CACHE`, on wherever the lighting set runs; `0` or
 +//! `off` leaves it out).
 +//!
@@ -37586,6 +38210,12 @@ index 0000000..728d9ca
 +/// (t1+6 for the set at t1+2, t1+5 for t1+4). Whether anything was recorded (the caller then sets the title's state
 +/// again).
 +pub(crate) fn emitters(list: &HostList, views: &Views) -> bool {
++    // The exposure and the scene's unit bound here, for the street seen from a room.
++    let kept = window::light(list, views);
++    emitters_lit(list, views) || kept
++}
++
++fn emitters_lit(list: &HostList, views: &Views) -> bool {
 +    let store_says = screens_from_store();
 +    let least = if store_says { phone_least() } else { phone_alone(phone_least()) };
 +    if !store_says && least <= 0.0 {
@@ -38951,6 +39581,145 @@ index 0000000..728d9ca
 +        // The buffers leave their unordered-access use with the run, before they are copied from.
 +        card.run();
 +        card.read(&after, 0, after_bytes)
++    }
++
++    /// The street's passes over a `w` x `h` picture (four halves a pixel) with its stencil, under the exposure `log2` and the
++    /// unit `k`, a frame for each of `paces`; the picture given after the last (four floats a pixel), and the stops held.
++    fn street_held(card: &Card, w: u32, h: u32, picture: &[u8], stencil: &[u8], log2: f32, k: f32, paces: &[super::super::window::Pace]) -> (Vec<f32>, f32) {
++        use super::super::window::{ORDER, SHARE, SOURCE, STATE_BYTES, WORDS, bytes, constants, groups};
++        let text = format!("{SOURCE}\n{}", r#"
++            [numthreads(8, 8, 1)]
++            void inspect(uint3 id : SV_DispatchThreadID) {
++                if (id.x < width && id.y < height) street.Store4((id.y * width + id.x) * 16, asuint(given[id.xy]));
++            }"#);
++        let programs = [s!("take"), s!("mark"), s!("measure"), s!("settle"), s!("apply")].map(|e| card.pso(&text, e));
++        let inspect = card.pso(&text, s!("inspect"));
++        let colour = card.texture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, picture, false);
++        let marks = card.texture(w, h, DXGI_FORMAT_R32G32_UINT, 8, stencil, false);
++        let exposure: Vec<u8> = [log2.exp2(), log2].iter().flat_map(|v| v.to_le_bytes()).collect();
++        let exposure = card.texture(1, 1, DXGI_FORMAT_R32G32_FLOAT, 8, &exposure, false);
++        let given = card.texture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, &vec![0; (w * h * 8) as usize], true);
++        let units: Vec<u8> = [k, 1.0 / k, 8.0, 0.125].iter().flat_map(|v| v.to_le_bytes()).collect();
++        let units = card.input(&units);
++        let after_bytes = u64::from(w * h * 16);
++        let (bits, state) = (card.buffer(&vec![0; bytes(w, h) as usize]), card.buffer(&[0; STATE_BYTES as usize]));
++        let after = card.buffer(&vec![0; after_bytes as usize]);
++        let (cpu, table) = card.pass.table(&card.device);
++        let at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (k * card.pass.step) as usize };
++        // SAFETY: slots of the test's heap; textures and buffers live through the readback; an open list.
++        unsafe {
++            card.device.CreateShaderResourceView(&marks, Some(&srv(DXGI_FORMAT_R32G32_UINT, 0)), at(1));
++            card.device.CreateShaderResourceView(&colour, Some(&srv(DXGI_FORMAT_R16G16B16A16_FLOAT, 0)), at(2));
++            card.device.CreateUnorderedAccessView(&given, None::<&ID3D12Resource>, Some(&uav(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(4));
++            card.device.CreateShaderResourceView(&exposure, Some(&srv(DXGI_FORMAT_R32G32_FLOAT, 0)), at(5));
++            let run = |pso: &ID3D12PipelineState, words: &ID3D12Resource, pace, (x, y)| {
++                let c = constants(w, h, SHARE, pace);
++                bind(&card.list, &card.pass, table, &[
++                    (P_WORDS, words.GetGPUVirtualAddress()),
++                    (P_RECORDS, state.GetGPUVirtualAddress()),
++                    (P_K_NOW, units.GetGPUVirtualAddress()),
++                ]);
++                card.list.SetComputeRoot32BitConstants(P_CONSTANTS, WORDS as u32, c.as_ptr().cast(), 0);
++                card.list.SetPipelineState(pso);
++                card.list.Dispatch(x, y, 1);
++                card.uav_barrier();
++            };
++            for &pace in paces {
++                run(&programs[0], &bits, pace, (1, 1));
++                run(&programs[1], &bits, pace, groups(1, w, h));
++                for p in ORDER {
++                    run(&programs[p], &bits, pace, groups(p, w, h));
++                }
++            }
++            run(&inspect, &after, paces[0], groups(4, w, h));
++        }
++        card.run();
++        let floats = |b: Vec<u8>| -> Vec<f32> { b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() };
++        (floats(card.read(&after, 0, after_bytes)), floats(card.read(&state, 0, STATE_BYTES))[2])
++    }
++
++    /// By day, from a room: the street a window shows is taken down by one measure, whatever part of it, and keeps its
++    /// contrast; the room and the player's figure are given as they are, to the bit. Less of it is applied on the way out, and
++    /// it follows by its pace. Where the exposure has closed on the street, and by night, the whole picture is as it was.
++    #[test]
++    #[ignore = "needs a D3D12 device with an R16G16B16A16_FLOAT typed UAV load (AURIX_TEST_WARP=1 for the processor's)"]
++    fn the_street_seen_from_a_room_by_day_is_held_and_nothing_else() {
++        use super::super::window::{MARGIN, Pace, SHARE};
++        let card = Card::new();
++        let (w, h) = (136u32, 76u32);
++        // The left half a room, the right the street: a sky over a darker ground; the player before both.
++        let figure = |x: u32, y: u32| (60..80).contains(&x) && (30..70).contains(&y);
++        let street = |x: u32, y: u32| x >= 68 && !figure(x, y);
++        let whole = |level: [f32; 3], k: f32| {
++            let (mut picture, mut stencil) = (Vec::new(), Vec::new());
++            for y in 0..h {
++                for x in 0..w {
++                    let v = if !street(x, y) { level[0] } else if y < 38 { level[1] } else { level[2] } / k;
++                    for c in [v, v * 0.75, v * 0.5, 1.0] {
++                        picture.extend_from_slice(&half_bits(c).to_le_bytes());
++                    }
++                    let g = if figure(x, y) { 0x41u32 } else if x < 68 { 0x08 } else { 0 };
++                    stencil.extend_from_slice(&0u32.to_le_bytes());
++                    stencil.extend_from_slice(&g.to_le_bytes());
++                }
++            }
++            (picture, stencil)
++        };
++        let now = Pace { seconds: 0.04, ease: 0.1, applied: 1.0, fresh: true };
++        // The factor each part was given by: the room and the figure exactly 1.
++        let factors = |after: &[f32], level: [f32; 3], k: f32| {
++            let mut out = [f32::NAN; 2];
++            for y in 0..h {
++                for x in 0..w {
++                    let i = ((y * w + x) * 4) as usize;
++                    let part = usize::from(y >= 38);
++                    let was = if street(x, y) { level[1 + part] } else { level[0] } / k;
++                    let got = [after[i] / was, after[i + 1] / (was * 0.75), after[i + 2] / (was * 0.5)];
++                    assert!((got[0] - got[1]).abs() < 4e-3 && (got[0] - got[2]).abs() < 4e-3 && after[i + 3] == 1.0, "a colour at {x},{y}: {got:?}");
++                    if street(x, y) {
++                        assert!(out[part].is_nan() || (got[0] - out[part]).abs() < 2e-3, "one measure at {x},{y}");
++                        out[part] = got[0];
++                    } else {
++                        let whole = |c: f32| f32::from(half_bits(c)).to_bits();
++                        assert!(whole(after[i]) == whole(was), "the room and the figure stay at {x},{y}: {} for {was}", after[i]);
++                    }
++                }
++            }
++            out
++        };
++        let day = [40.0f32, 4096.0, 512.0];
++        let (k, exposure) = (256.0f32, -8.5f32);
++        let (picture, stencil) = whole(day, k);
++        let luma = 0.2126 + 0.7152 * 0.75 + 0.0722 * 0.5f32;
++        // The mean of the light at the places it is read (the middle of each tile of 8 x 8).
++        let read: Vec<f32> = (0..h / 8 + 1)
++            .flat_map(|y| (0..w / 8).map(move |x| (x * 8 + 4, y * 8 + 4)))
++            .filter(|&(x, y)| y < h && street(x, y))
++            .map(|(_, y)| (if y < 38 { day[1] } else { day[2] } * luma).log2())
++            .collect();
++        let light = read.iter().sum::<f32>() / read.len() as f32;
++        let stops = SHARE * (light + exposure + 2.474 - MARGIN);
++        assert!(stops > 2.0 && stops < 5.0, "{stops}");
++        let (after, held) = street_held(&card, w, h, &picture, &stencil, exposure, k, &[now]);
++        let given = factors(&after, day, k);
++        println!("the street's light {light}, {stops} stops asked, {held} held, given by {given:?}");
++        assert!((held - stops).abs() < 0.02 && given.iter().all(|f| (f.log2() + stops).abs() < 0.02));
++
++        // A tenth of the way a frame, from none.
++        let slow = Pace { fresh: false, ..now };
++        let closed = Pace { applied: 0.5, ..slow };
++        let (after, held) = street_held(&card, w, h, &picture, &stencil, exposure, k, &[slow, slow, closed]);
++        let want = stops * (1.0 - 0.9f32.powi(3));
++        assert!((held - want).abs() < 0.02, "{held} for {want}");
++        assert!(factors(&after, day, k).iter().all(|f| (f.log2() + 0.5 * want).abs() < 0.02), "half of it is applied");
++
++        // The exposure closed on the street (its light and mid grey ask for this one), a street too dim, and the night.
++        for (level, exposure, k) in [(day, -(light + 2.474), 256.0), ([4.0, 14.0, 7.0], -4.8, 128.0), ([0.02, 0.2, 0.01], -1.0, 8.0), ([0.02, 600.0, 90.0], -2.8, 8.0)] {
++            let (picture, stencil) = whole(level, k);
++            let (after, held) = street_held(&card, w, h, &picture, &stencil, exposure, k, &[now, slow]);
++            let given = factors(&after, level, k);
++            assert!(held == 0.0 && given.iter().all(|f| (f - 1.0).abs() < 2e-3), "{exposure}: {held}, {given:?}");
++        }
 +    }
 +
 +    /// A wall whose light has fallen to half shows twice what it is given; the strip a body has just uncovered, blotched and at
@@ -43357,10 +44126,10 @@ index 2e10862..2f65f3d 100644
 +}
 diff --git a/crates/larp-gpu/src/xess.rs b/crates/larp-gpu/src/xess.rs
 new file mode 100644
-index 0000000..09c84ea
+index 0000000..1531acf
 --- /dev/null
 +++ b/crates/larp-gpu/src/xess.rs
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,696 @@
 +//! Intel XeSS super resolution in place of the title's FidelityFX upscaler:
 +//! the third answer of [`crate::dlss`], whose entry points pass a context
 +//! made for XeSS here. XeSS takes what DLSS takes (colour, depth, motion
@@ -43832,6 +44601,8 @@ index 0000000..09c84ea
 +/// [`crate::dlss::dispatch`].
 +pub(crate) struct Dispatch {
 +    pub color: This,
++    /// The picture given in the colour's place, readable by shaders, if any (`crate::screenprobes`).
++    pub given: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
 +    pub depth: This,
 +    pub vectors: This,
 +    pub exposure: This,
@@ -43901,6 +44672,7 @@ index 0000000..09c84ea
 +        }
 +        return Err(());
 +    };
++    let color = d.given.as_ref().unwrap_or(color);
 +    let exposure = crate::dlss::input_resource(list, d.exposure);
 +    let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
 +    let flags = match s.initialised {
