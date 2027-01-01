@@ -996,7 +996,7 @@ mod tests {
     fn dlss_without_its_dll_is_the_same_fsr_mode_and_no_fsr_is_off() {
         let d = scratch("dlss");
         let mut s = Settings::default();
-        // AURIX's default is borderless; this test is about a window with its frame.
+        // (AURIX's default too: this test is about a window with its frame.)
         s.set("window_mode", "windowed");
         s.set("upscaler", "dlss quality");
         s.set("frame_generation", "fsr 2x");

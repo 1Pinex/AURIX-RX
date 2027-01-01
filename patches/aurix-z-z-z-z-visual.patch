@@ -1,0 +1,1344 @@
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+index c03112d4b973c55b76aafcb74287a8e5797831df..2ee66e5615aeaa989bdefe932646d534afe827f2 100644
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -35,9 +35,51 @@ fn main() {
+         // beside `aurix.exe` as `aurix.pdb`.
+         println!("cargo:rustc-link-arg-bins=/PDBALTPATH:aurix.pdb");
+     }
++    icons();
+     replacements();
+ }
+ 
++/// AURIX 0.4.36: the program's icons and its name, compiled by the Windows SDK's `rc.exe` (`RC_EXE` names another):
++/// 1 the written name, the game's window's and the file's; 2 the symbol, on the window's title bar. Without `rc.exe`
++/// the program has none (a warning says so).
++fn icons() {
++    println!("cargo:rerun-if-changed=assets");
++    println!("cargo:rerun-if-env-changed=RC_EXE");
++    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
++        return;
++    }
++    let Some(rc) = find_rc() else {
++        println!("cargo:warning=no rc.exe: the program has no icon");
++        return;
++    };
++    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
++    let quoted = |name: &str| assets.join(name).display().to_string().replace('\\', "\\\\");
++    let script = format!(
++        "1 ICON \"{}\"\r\n2 ICON \"{}\"\r\n1 VERSIONINFO\r\nFILEOS 0x40004\r\nFILETYPE 0x1\r\nBEGIN\r\nBLOCK \"StringFileInfo\"\r\nBEGIN\r\nBLOCK \"040904B0\"\r\nBEGIN\r\nVALUE \"CompanyName\", \"AURIX\"\r\nVALUE \"FileDescription\", \"AURIX RX\"\r\nVALUE \"ProductName\", \"AURIX RX\"\r\nVALUE \"OriginalFilename\", \"aurix.exe\"\r\nEND\r\nEND\r\nBLOCK \"VarFileInfo\"\r\nBEGIN\r\nVALUE \"Translation\", 0x409, 1200\r\nEND\r\nEND\r\n",
++        quoted("aurix-game.ico"),
++        quoted("aurix-mark.ico"),
++    );
++    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
++    let (from, to) = (out.join("aurix.rc"), out.join("aurix.res"));
++    std::fs::write(&from, script).expect("aurix.rc");
++    match Command::new(rc).arg("/nologo").arg("/fo").arg(&to).arg(&from).status() {
++        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", to.display()),
++        other => println!("cargo:warning=rc.exe failed ({other:?}): the program has no icon"),
++    }
++}
++
++/// `RC_EXE`, else the newest Windows Kit's.
++fn find_rc() -> Option<PathBuf> {
++    if let Some(named) = std::env::var_os("RC_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
++        return Some(named);
++    }
++    let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
++    let mut found: Vec<PathBuf> =
++        std::fs::read_dir(kits).ok()?.flatten().map(|v| v.path().join("x64").join("rc.exe")).filter(|rc| rc.is_file()).collect();
++    found.sort();
++    found.pop()
++}
++
+ /// A replacement's stage names and dxc's target profiles.
+ const STAGES: [(&str, &str); 4] = [("compute", "cs_6_6"), ("pixel", "ps_6_6"), ("vertex", "vs_6_6"), ("mesh", "ms_6_6")];
+ 
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index e3140631989e00c4fc83d396b3bad7e77030ce78..9c4f3285a396fcfc0fab1190050028b528305668 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -284,7 +284,7 @@ fn main() -> Result<()> {
+             title_args,
+         } => {
+             // (Which build a log is of: one was read for another twice, 30/12.)
+-            tracing::info!("AURIX 0.4.36, Build 14");
++            tracing::info!("AURIX 0.4.36");
+             // The start options chosen in the settings menu, where the
+             // environment and the command line leave them.
+             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 4d03246d8eb0fb4476d4b88ecf67f75a8b935607..38832325d1f3f8e915d7531130ff15dffcac940d 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -13646,6 +13646,15 @@ fn exceeds_monitor(hwnd: HWND, width: u32, height: u32) -> bool {
+     known && (width > mw.max(0) as u32 || height > mh.max(0) as u32)
+ }
+ 
++/// AURIX 0.4.36: the picture's size as the swap chain last took it (its width above its height); 0: not yet.
++static PICTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// The picture's width and height, once it has taken the size chosen: a window keeps to its shape.
++pub fn picture_size() -> Option<(u32, u32)> {
++    let size = PICTURE.load(Ordering::Relaxed);
++    (size != 0).then_some(((size >> 32) as u32, size as u32))
++}
++
+ /// After the swap chain's buffers took a new size: whether the picture is still larger than the
+ /// monitor, which decides how the borderless window covers it ([`avoid_direct_flip`]).
+ ///
+@@ -13655,6 +13664,7 @@ fn exceeds_monitor(hwnd: HWND, width: u32, height: u32) -> bool {
+ /// desktop's composition shows the picture, which holds each frame back by one more refresh
+ /// (13 ms at 75 Hz).
+ fn refit_window(width: u32, height: u32) {
++    PICTURE.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
+     let shown = SHOWN_IN.load(Ordering::Acquire);
+     if shown == 0 {
+         return;
+@@ -14759,6 +14769,7 @@ impl Host {
+             Some(hwnd) => hwnd,
+             None => window(width, height)?,
+         };
++        let into = picture_window(hwnd);
+         self.log_video_memory("right before the swap chain is made");
+         // SAFETY: plain object creation for our window.
+         unsafe {
+@@ -14799,17 +14810,17 @@ impl Host {
+             // made (`crate::xefg`); else ours, and AMD's in its place when asked for
+             // (`crate::fsrfg::wrap`): FSR frame generation then shows and paces its
+             // frames itself. Where AMD's runtime took ours and failed, ours is made again.
+-            let swap_chain = match crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc) {
++            let swap_chain = match crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], into, &desc) {
+                 Some(intel) => intel,
+                 None => {
+                     let swap_chain = factory
+-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
++                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], into, &desc, None, None)?
+                         .cast::<IDXGISwapChain3>()?;
+                     match crate::fsrfg::wrap(swap_chain, &self.queues[crate::queues::GRAPHICS]) {
+                         Ok(amd) => amd,
+                         Err(Some(ours)) => ours,
+                         Err(None) => factory
+-                            .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
++                            .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], into, &desc, None, None)?
+                             .cast::<IDXGISwapChain3>()?,
+                     }
+                 }
+@@ -14823,7 +14834,7 @@ impl Host {
+             // parent, which is the one whose association counts.
+             let associated = swap_chain
+                 .GetParent::<IDXGIFactory1>()
+-                .and_then(|parent| parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
++                .and_then(|parent| parent.MakeWindowAssociation(into, DXGI_MWA_NO_ALT_ENTER));
+             if let Err(e) = associated {
+                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
+             }
+@@ -14876,6 +14887,13 @@ impl Host {
+     }
+ }
+ 
++/// AURIX 0.4.36: the window inside `hwnd` that is there for the picture (`larp-hle` `gamewindow`), or itself. Only the
++/// swap chain is made for it; everything else asked of the picture's window is asked of the title's, which it fills.
++fn picture_window(hwnd: HWND) -> HWND {
++    // SAFETY: a plain query.
++    unsafe { FindWindowExW(Some(hwnd), None, windows::core::w!("AURIX.Picture"), None) }.unwrap_or(hwnd)
++}
++
+ /// A visible top-level window of this process: the one the title made, if
+ /// it made one.
+ fn title_window() -> Option<HWND> {
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 4600eefac2cac22476220f2cbf0a97113060230d..8fcd12803aadf4920b455414fb286e7b0aab77cb 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -187,7 +187,7 @@ pub(crate) fn device_known() {
+ 
+ pub use host::{
+     WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, dred_after_crash, on_every_report,
+-    on_failure, on_frame_thread, on_presenter_message, on_report,
++    on_failure, on_frame_thread, on_presenter_message, on_report, picture_size,
+ };
+ pub use hostmem::title_wc_heap;
+ pub use titleviews::title_memory_view;
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index b2dd77a112678f6933984d9fc6a72fc91c0a2444..e58cdbff49ad70ef0753844d75ef226e86a0c918 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -157,6 +157,17 @@ fn note_activity(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
+     if let Some(input) = activity(pad_pressed, keys_or_mouse, playstation) {
+         LAST_INPUT.store(input.code(), Ordering::Relaxed);
+     }
++    super::pointer::tick();
++}
++
++/// AURIX 0.4.36: whether a pad is what the player has in hand: the last thing pressed, or, before anything was, one
++/// that is connected.
++pub(crate) fn pad_in_use() -> bool {
++    match last_input() {
++        Some(LastInput::Pad | LastInput::PlayStationPad) => true,
++        Some(LastInput::KeyboardMouse) => false,
++        None => CONNECTED_SLOTS.load(Ordering::Relaxed) != 0,
++    }
+ }
+ 
+ #[test]
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+index ab6e3b63001287c90edb90706b51d183b222e0a2..906014ae9fcfb44b8f7bd6ba8bf143359ccf9a22 100644
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -2154,7 +2154,7 @@ fn set_thread_hidden_by_hwnd_for_test(hwnd: usize) {
+ }
+ 
+ #[cfg(windows)]
+-fn is_captured() -> bool {
++pub(crate) fn is_captured() -> bool {
+     CAPTURED.load(Ordering::Acquire)
+ }
+ 
+diff --git a/crates/larp-hle/src/modules/gamewindow.rs b/crates/larp-hle/src/modules/gamewindow.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..822c9b37918231e8d3aa1cd5e3a0d97801a58aa6
+--- /dev/null
++++ b/crates/larp-hle/src/modules/gamewindow.rs
+@@ -0,0 +1,855 @@
++//! AURIX 0.4.36: the title's window is AURIX's: its name (a console title gives it its own), its icon (the
++//! program's), and, while it is a window, the launcher's looks in place of Windows' frame: round corners, a dark
++//! bar with the symbol and the name, three thin arrows for buttons.
++//!
++//! The frame is taken away for good, not covered: what Windows would draw round the picture is given to the
++//! picture but for a bar on top (`WM_NCCALCSIZE`), and that bar is painted here, into the window itself, when
++//! something of it changes and never by itself. Windows still moves, sizes, snaps and minimizes the window. It is
++//! shown only once it looks so. The picture goes into a window of its own inside it (`AURIX.Picture`, which
++//! `larp_gpu` looks for), over all but the bar: given to the title's window itself, Windows put a stretched picture
++//! as much too high as the bar was scaled with it, and left a white line under it. That one takes no mouse and no
++//! keys: they are the title's window's, as ever. Over the whole screen nothing of this is there: no bar, no corners, the window as
++//! it always was. `AURIX_TITLE_BAR=0` leaves Windows' frame.
++
++use std::ffi::c_void;
++use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
++use std::sync::{Mutex, OnceLock};
++
++use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
++use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
++use windows_sys::Win32::Graphics::Gdi as gdi;
++use windows_sys::Win32::System::LibraryLoader::{
++    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
++};
++use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
++use windows_sys::Win32::UI::WindowsAndMessaging as wm;
++use windows_sys::core::{PCWSTR, w};
++
++/// The window's name.
++pub(super) const NAME: PCWSTR = w!("AURIX RX");
++/// The same for a window made with bytes.
++pub(super) const NAME_A: windows_sys::core::PCSTR = c"AURIX RX".as_ptr().cast();
++
++/// The program's icons (`apps/larp/build.rs`): the written name, and the symbol alone.
++const ICON_NAME: usize = 1;
++const ICON_MARK: usize = 2;
++
++/// The window whose frame is ours; 0: none.
++static DRESSED: AtomicUsize = AtomicUsize::new(0);
++/// The window in it that the picture is shown in; 0: none, the picture is in the title's own.
++static PICTURE: AtomicUsize = AtomicUsize::new(0);
++/// It is the one in use (its name is brighter).
++static FRONT: AtomicBool = AtomicBool::new(false);
++/// The button under the pointer, and the one held down (`NONE`: none).
++static OVER: AtomicU8 = AtomicU8::new(NONE);
++static DOWN: AtomicU8 = AtomicU8::new(NONE);
++const NONE: u8 = 3;
++/// What the window was last cut to.
++static CUT: Mutex<Cut> = Mutex::new(Cut::Never);
++
++/// The shape a window has: none given yet, Windows' own, round corners at a size, the screen's part of a
++/// maximized window (what is past the screen's edges is left out).
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++enum Cut {
++    Never,
++    Free,
++    Round(i32, i32),
++    Within(i32, i32),
++}
++
++/// Messages of Windows' own drawing of a frame, which its headers leave out.
++const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
++const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
++const WM_NCMOUSELEAVE: u32 = 0x02A2;
++const WM_THEMECHANGED: u32 = 0x031A;
++
++/// The bar's colours, as the launcher's.
++const BACK: [u8; 3] = [15, 15, 18];
++const INK: [u8; 3] = [216, 216, 222];
++const RED: [u8; 3] = [232, 17, 35];
++const WHITE: [u8; 3] = [255, 255, 255];
++
++/// In points: the bar's height, the corners' radius, how near an edge sizes the window, the smallest picture.
++const BAR: f32 = 38.0;
++const ROUND: f32 = 16.0;
++const EDGE: f32 = 5.0;
++const LEAST: f32 = 480.0;
++
++fn wanted() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| !std::env::var("AURIX_TITLE_BAR").is_ok_and(|v| v.trim() == "0")) && !larp_gpu::pipeline::prepare_only()
++}
++
++/// Whether a window about to be made will have our frame.
++fn to_dress(parent: HWND, style: u32) -> bool {
++    parent.is_null() && style & wm::WS_CAPTION == wm::WS_CAPTION && wanted()
++}
++
++/// This program's own module (the title's may stand as the process's first).
++fn module() -> *mut c_void {
++    let mut found = std::ptr::null_mut();
++    // SAFETY: an address of this program; its count is left as it is.
++    unsafe {
++        GetModuleHandleExW(
++            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++            module as *const () as PCWSTR,
++            &mut found,
++        );
++    }
++    found
++}
++
++/// The icon `id` at `size`; null when the program was built without.
++fn icon(id: usize, size: i32) -> *mut c_void {
++    // SAFETY: a resource by its number, shared: never freed.
++    unsafe { wm::LoadImageW(module(), id as PCWSTR, wm::IMAGE_ICON, size, size, wm::LR_SHARED) }
++}
++
++/// The style a window is made with: one that will have our frame is made unseen, and [`made`] shows it.
++pub(super) fn style(parent: HWND, style: u32) -> u32 {
++    if to_dress(parent, style) { style & !wm::WS_VISIBLE } else { style }
++}
++
++/// Where a window of ours goes at first, for one asked for at `asked` by `style`: in the middle of the work area,
++/// its picture as large as leaves room round it, in its own proportions. `None`: not one of ours.
++pub(super) fn first_place(parent: HWND, style: u32, asked: (i32, i32)) -> Option<RECT> {
++    let mut area = RECT::default();
++    // SAFETY: `area` receives the primary monitor's work area.
++    let known = to_dress(parent, style) && unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) } != 0;
++    known.then(|| in_the_middle(area, asked, bar(), shape()))
++}
++
++/// See [`first_place`].
++fn in_the_middle(area: RECT, asked: (i32, i32), bar: i32, shape: f64) -> RECT {
++    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
++    let mut w = f64::from(aw) * 0.9;
++    w = w.min((f64::from(ah) * 0.9 - f64::from(bar)) * shape);
++    // (A size left to Windows is negative.)
++    if asked.0 > 0 && asked.1 > 0 {
++        w = w.min(f64::from(asked.0)).min(f64::from(asked.1) * shape);
++    }
++    let (w, h) = (w.round() as i32, (w / shape).round() as i32 + bar);
++    let (left, top) = (area.left + (aw - w) / 2, area.top + (ah - h) / 2);
++    RECT { left, top, right: left + w, bottom: top + h }
++}
++
++/// The picture's width for its height.
++fn shape() -> f64 {
++    larp_gpu::picture_size().map_or(16.0 / 9.0, |(w, h)| (f64::from(w) / f64::from(h.max(1))).clamp(1.0, 4.0))
++}
++
++/// A window the title made, asked for with `style`: its icon, our frame if it has one, and only then on the
++/// screen. Its name was given as it was made.
++pub(super) fn made(hwnd: HWND, parent: HWND, style: u32) {
++    if hwnd.is_null() || !parent.is_null() || larp_gpu::pipeline::prepare_only() {
++        return;
++    }
++    // SAFETY: a window this thread just made; plain calls on it.
++    unsafe {
++        for (which, metric) in [(wm::ICON_BIG, wm::SM_CXICON), (wm::ICON_SMALL, wm::SM_CXSMICON)] {
++            let icon = icon(ICON_NAME, wm::GetSystemMetrics(metric));
++            if !icon.is_null() {
++                wm::SendMessageW(hwnd, wm::WM_SETICON, which as usize, icon as isize);
++            }
++        }
++        if !to_dress(parent, style) {
++            return;
++        }
++        let before = DRESSED.load(Ordering::Relaxed) as HWND;
++        if before.is_null() || wm::IsWindow(before) == 0 {
++            *CUT.lock().unwrap_or_else(|e| e.into_inner()) = Cut::Never;
++            DRESSED.store(hwnd as usize, Ordering::Relaxed);
++            cut(hwnd);
++            wm::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, wm::SWP_FRAMECHANGED | wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
++            let inner = picture_window(hwnd);
++            PICTURE.store(inner as usize, Ordering::Relaxed);
++            tracing::info!(picture_apart = !inner.is_null(), "title window: AURIX's own frame (AURIX_TITLE_BAR=0 leaves Windows')");
++        }
++        if style & wm::WS_VISIBLE != 0 {
++            wm::ShowWindow(hwnd, wm::SW_SHOW);
++        }
++    }
++}
++
++/// Makes the window the picture is shown in, over the inside of `hwnd`: black until the first one, and disabled,
++/// so that the pointer finds the title's window through it.
++fn picture_window(hwnd: HWND) -> HWND {
++    static CLASS: OnceLock<bool> = OnceLock::new();
++    let class = w!("AURIX.Picture");
++    // SAFETY: a class and a window of this program, on the title's window's thread; plain calls on them.
++    unsafe {
++        let known = *CLASS.get_or_init(|| {
++            let class = wm::WNDCLASSW {
++                lpfnWndProc: Some(wm::DefWindowProcW),
++                hInstance: module(),
++                lpszClassName: class,
++                hbrBackground: gdi::GetStockObject(gdi::BLACK_BRUSH),
++                ..std::mem::zeroed()
++            };
++            wm::RegisterClassW(&class) != 0
++        });
++        if !known {
++            return std::ptr::null_mut();
++        }
++        let mut r = RECT::default();
++        wm::GetClientRect(hwnd, &mut r);
++        wm::CreateWindowExW(wm::WS_EX_NOPARENTNOTIFY, class, std::ptr::null(), wm::WS_CHILD | wm::WS_VISIBLE | wm::WS_DISABLED, 0, 0, r.right, r.bottom, hwnd, std::ptr::null_mut(), module(), std::ptr::null())
++    }
++}
++
++/// The picture's window takes all of the inside, a window's or the whole screen's.
++fn fill(hwnd: HWND) {
++    let inner = PICTURE.load(Ordering::Relaxed) as HWND;
++    // SAFETY: plain calls on both windows, on their thread.
++    unsafe {
++        if inner.is_null() || wm::IsIconic(hwnd) != 0 {
++            return;
++        }
++        let (mut r, mut has) = (RECT::default(), RECT::default());
++        wm::GetClientRect(hwnd, &mut r);
++        wm::GetClientRect(inner, &mut has);
++        if (r.right, r.bottom) != (has.right, has.bottom) {
++            wm::SetWindowPos(inner, std::ptr::null_mut(), 0, 0, r.right, r.bottom, wm::SWP_NOZORDER | wm::SWP_NOACTIVATE | wm::SWP_NOCOPYBITS);
++        }
++    }
++}
++
++/// Whether the window has a title bar.
++fn framed(hwnd: HWND) -> bool {
++    // SAFETY: a plain query.
++    unsafe { wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_CAPTION == wm::WS_CAPTION }
++}
++
++/// How much larger than usual Windows draws a title bar.
++fn scale() -> f32 {
++    // SAFETY: a plain query.
++    (unsafe { wm::GetSystemMetrics(wm::SM_CYCAPTION) } as f32 / 23.0).clamp(1.0, 4.0)
++}
++
++fn bar() -> i32 {
++    (BAR * scale()).round() as i32
++}
++
++/// How far a maximized window goes past the screen's edges: the frame it would have had.
++fn past(hwnd: HWND) -> i32 {
++    // SAFETY: plain queries.
++    unsafe { if wm::IsZoomed(hwnd) != 0 { wm::GetSystemMetrics(wm::SM_CXSIZEFRAME) + wm::GetSystemMetrics(wm::SM_CXPADDEDBORDER) } else { 0 } }
++}
++
++/// The picture's part of a window that takes `r`.
++fn picture_in(r: RECT, past: i32, bar: i32) -> RECT {
++    let top = (r.top + past + bar).min(r.bottom);
++    RECT { left: r.left + past, top, right: (r.right - past).max(r.left + past), bottom: (r.bottom - past).max(top) }
++}
++
++/// Which part of a `w` x `h` window the point `x`, `y` (from its corner) is on.
++fn part_at(x: i32, y: i32, w: i32, h: i32, past: i32, sizes: bool, k: f32, can: [bool; 3]) -> u32 {
++    if sizes && past == 0 {
++        let (near, corner) = ((EDGE * k) as i32, (ROUND * k) as i32);
++        // (Over the buttons only the very edge, so that they are easy to press.)
++        let upper = if button_at(x, y.max(0), w, k) == NONE { near } else { (2.0 * k) as i32 };
++        let (left, right, top, bottom) = (x < near, x >= w - near, y < upper, y >= h - near);
++        if left || right || top || bottom {
++            let (west, east, north, south) = (x < corner, x >= w - corner, y < corner, y >= h - corner);
++            return match (west, east, north, south) {
++                (true, _, true, _) => wm::HTTOPLEFT,
++                (_, true, true, _) => wm::HTTOPRIGHT,
++                (true, _, _, true) => wm::HTBOTTOMLEFT,
++                (_, true, _, true) => wm::HTBOTTOMRIGHT,
++                _ if left => wm::HTLEFT,
++                _ if right => wm::HTRIGHT,
++                _ if top => wm::HTTOP,
++                _ => wm::HTBOTTOM,
++            };
++        }
++    }
++    if y >= past + (BAR * k).round() as i32 {
++        return wm::HTCLIENT;
++    }
++    match button_at(x - past, y - past, w - 2 * past, k) {
++        n if n != NONE && can[usize::from(n)] => PARTS[usize::from(n)],
++        _ => wm::HTCAPTION,
++    }
++}
++
++/// The buttons as Windows names them.
++const PARTS: [u32; 3] = [wm::HTMINBUTTON, wm::HTMAXBUTTON, wm::HTCLOSE];
++
++fn button_of(part: WPARAM) -> u8 {
++    PARTS.iter().position(|p| *p as usize == part).map_or(NONE, |n| n as u8)
++}
++
++/// `r`, as the edge or corner `side` (`WMSZ_*`) drags it, in the picture's proportions.
++fn sized(mut r: RECT, side: u32, bar: i32, least: i32, shape: f64) -> RECT {
++    let from_height = matches!(side, wm::WMSZ_TOP | wm::WMSZ_BOTTOM);
++    let w = if from_height { (f64::from(r.bottom - r.top - bar) * shape).round() as i32 } else { r.right - r.left }.max(least);
++    let h = (f64::from(w) / shape).round() as i32 + bar;
++    // The side opposite the one dragged stays where it is.
++    if matches!(side, wm::WMSZ_LEFT | wm::WMSZ_TOPLEFT | wm::WMSZ_BOTTOMLEFT) { r.left = r.right - w } else { r.right = r.left + w }
++    if matches!(side, wm::WMSZ_TOP | wm::WMSZ_TOPLEFT | wm::WMSZ_TOPRIGHT) { r.top = r.bottom - h } else { r.bottom = r.top + h }
++    r
++}
++
++/// Before the title sees a message. An answer: it does not.
++pub(super) fn before(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
++    // SAFETY: plain calls on the window, on its own thread; each message's own structure, for this call.
++    unsafe {
++        if message == wm::WM_SETTEXT {
++            // A name of the title's own, or one with the frame rate after it (`AURIX_TITLE_FPS=1` lets that in).
++            static RATE: OnceLock<bool> = OnceLock::new();
++            let rate = *RATE.get_or_init(|| std::env::var("AURIX_TITLE_FPS").is_ok_and(|v| v.trim() == "1"));
++            if wm::GetAncestor(hwnd, wm::GA_PARENT) != wm::GetDesktopWindow() {
++                return None;
++            }
++            let text = lparam as *const u16;
++            let ours = rate && !text.is_null() && "AURIX RX |".encode_utf16().enumerate().all(|(n, c)| *text.add(n) == c);
++            return (!ours).then_some(1);
++        }
++        if hwnd.is_null() || hwnd as usize != DRESSED.load(Ordering::Relaxed) {
++            return None;
++        }
++        if message == wm::WM_ERASEBKGND && PICTURE.load(Ordering::Relaxed) != 0 {
++            // (All of it is under the picture's.)
++            return Some(1);
++        }
++        if !framed(hwnd) {
++            return None;
++        }
++        match message {
++            wm::WM_NCCALCSIZE if wm::IsIconic(hwnd) == 0 => {
++                // (Both forms of it begin with the window's place.)
++                let r = &mut *(lparam as *mut RECT);
++                *r = picture_in(*r, past(hwnd), bar());
++                Some(0)
++            }
++            wm::WM_NCPAINT => {
++                paint(hwnd);
++                Some(0)
++            }
++            WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => Some(0),
++            wm::WM_NCACTIVATE => {
++                FRONT.store(wparam != 0, Ordering::Relaxed);
++                // (With -1 Windows draws nothing of its own.)
++                let answer = wm::DefWindowProcW(hwnd, message, wparam, -1);
++                paint(hwnd);
++                Some(answer)
++            }
++            wm::WM_NCHITTEST => {
++                let mut r = RECT::default();
++                wm::GetWindowRect(hwnd, &mut r);
++                let (x, y) = (i32::from(lparam as i16) - r.left, i32::from((lparam >> 16) as i16) - r.top);
++                let sizes = wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_THICKFRAME != 0;
++                Some(part_at(x, y, r.right - r.left, r.bottom - r.top, past(hwnd), sizes, scale(), can(hwnd)) as LRESULT)
++            }
++            wm::WM_NCMOUSEMOVE => {
++                over(hwnd, button_of(wparam));
++                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: hwnd, dwHoverTime: 0 };
++                TrackMouseEvent(&mut track);
++                Some(0)
++            }
++            WM_NCMOUSELEAVE => {
++                DOWN.store(NONE, Ordering::Relaxed);
++                over(hwnd, NONE);
++                Some(0)
++            }
++            wm::WM_NCLBUTTONDOWN | wm::WM_NCLBUTTONDBLCLK if button_of(wparam) != NONE => {
++                DOWN.store(button_of(wparam), Ordering::Relaxed);
++                paint(hwnd);
++                Some(0)
++            }
++            wm::WM_NCLBUTTONUP => {
++                let (n, held) = (button_of(wparam), DOWN.swap(NONE, Ordering::Relaxed));
++                if held == NONE {
++                    return None;
++                }
++                paint(hwnd);
++                if n == held {
++                    let what = match n {
++                        0 => wm::SC_MINIMIZE,
++                        1 if wm::IsZoomed(hwnd) != 0 => wm::SC_RESTORE,
++                        1 => wm::SC_MAXIMIZE,
++                        _ => wm::SC_CLOSE,
++                    };
++                    wm::PostMessageW(hwnd, wm::WM_SYSCOMMAND, what as usize, 0);
++                }
++                Some(0)
++            }
++            wm::WM_SIZING => {
++                let r = &mut *(lparam as *mut RECT);
++                *r = sized(*r, wparam as u32, bar(), (LEAST * scale()) as i32, shape());
++                Some(1)
++            }
++            _ => None,
++        }
++    }
++}
++
++/// After the title saw a message: the window's shape and its bar follow.
++pub(super) fn after(hwnd: HWND, message: u32) {
++    if hwnd.is_null() || hwnd as usize != DRESSED.load(Ordering::Relaxed) {
++        return;
++    }
++    match message {
++        wm::WM_WINDOWPOSCHANGED | wm::WM_SHOWWINDOW | wm::WM_STYLECHANGED | wm::WM_DPICHANGED | wm::WM_DISPLAYCHANGE => {
++            fill(hwnd);
++            cut(hwnd);
++        }
++        wm::WM_SETICON | WM_THEMECHANGED => paint(hwnd),
++        wm::WM_NCDESTROY => {
++            // (The picture's window goes with it.)
++            PICTURE.store(0, Ordering::Relaxed);
++            DRESSED.store(0, Ordering::Relaxed);
++        }
++        _ => {}
++    }
++}
++
++/// The button now under the pointer.
++fn over(hwnd: HWND, n: u8) {
++    if OVER.swap(n, Ordering::Relaxed) != n {
++        paint(hwnd);
++    }
++}
++
++/// Gives the window its shape, when it is not the one it has: round corners while it is a window, none of ours
++/// over the whole screen, where the picture goes to the monitor as it always did.
++fn cut(hwnd: HWND) {
++    // SAFETY: plain calls on the window, on its own thread; a region given to it is the system's from then on.
++    unsafe {
++        if wm::IsIconic(hwnd) != 0 {
++            return;
++        }
++        let mut r = RECT::default();
++        wm::GetWindowRect(hwnd, &mut r);
++        let (w, h) = (r.right - r.left, r.bottom - r.top);
++        let to = match (framed(hwnd), wm::IsZoomed(hwnd) != 0) {
++            (false, _) => Cut::Free,
++            (true, true) => Cut::Within(w, h),
++            (true, false) => Cut::Round(w, h),
++        };
++        // (Not held below: what follows sends the window messages.)
++        let was = std::mem::replace(&mut *CUT.lock().unwrap_or_else(|e| e.into_inner()), to);
++        if was == to {
++            return;
++        }
++        if was == Cut::Never || (was == Cut::Free) != (to == Cut::Free) {
++            // Windows' own drawing of frames: none under ours, as ever without (`DWMWA_NCRENDERING_POLICY`).
++            let policy: u32 = u32::from(to != Cut::Free);
++            DwmSetWindowAttribute(hwnd, 2, (&raw const policy).cast(), 4);
++        }
++        let region = match to {
++            Cut::Round(w, h) => {
++                let d = (2.0 * ROUND * scale()).round() as i32;
++                gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d)
++            }
++            Cut::Within(w, h) => {
++                let p = past(hwnd);
++                gdi::CreateRectRgn(p, p, w - p, h - p)
++            }
++            _ => std::ptr::null_mut(),
++        };
++        gdi::SetWindowRgn(hwnd, region, 1);
++        paint(hwnd);
++    }
++}
++
++/// The buttons' measures: from one to the next, what is left at the end, their plate.
++const STEP: f32 = 36.0;
++const END: f32 = 8.0;
++const PLATE: [f32; 2] = [30.0, 26.0];
++
++/// The button at `x`, `y` in a bar `w` wide; the last goes to the very corner.
++fn button_at(x: i32, y: i32, w: i32, k: f32) -> u8 {
++    let from = w as f32 - (STEP * 3.0 + END) * k;
++    if y < 0 || x >= w || (x as f32) < from {
++        return NONE;
++    }
++    (((x as f32 - from) / (STEP * k)) as u8).min(2)
++}
++
++/// The parts of each sign, in points from its middle: an arrow down, one up, a cross, both arrows (as the
++/// launcher's, `ui/chrome.rs`).
++fn sign(kind: usize) -> &'static [[f32; 4]] {
++    match kind {
++        0 => &[[-4.5, -2.2, 0.0, 2.3], [0.0, 2.3, 4.5, -2.2]],
++        1 => &[[-4.5, 2.2, 0.0, -2.3], [0.0, -2.3, 4.5, 2.2]],
++        2 => &[[-4.0, -4.0, 4.0, 4.0], [4.0, -4.0, -4.0, 4.0]],
++        _ => &[[-3.6, -2.0, 0.0, -5.6], [0.0, -5.6, 3.6, -2.0], [-3.6, 2.0, 0.0, 5.6], [0.0, 5.6, 3.6, 2.0]],
++    }
++}
++
++/// `ink` over the point `p` (blue, green, red), `a` of it.
++fn lay(p: &mut u32, ink: [u8; 3], a: f32) {
++    let mix = |shift: u32, c: u8| {
++        let was = (*p >> shift & 0xFF) as f32;
++        ((was + (f32::from(c) - was) * a.clamp(0.0, 1.0)).round() as u32) << shift
++    };
++    *p = mix(16, ink[0]) | mix(8, ink[1]) | mix(0, ink[2]);
++}
++
++/// The three buttons into the bar's points, smooth at their edges. `can` tells which of them do something.
++fn draw_buttons(px: &mut [u32], w: usize, h: usize, k: f32, over: u8, down: u8, whole: bool, can: [bool; 3]) {
++    let from = w as f32 - (STEP * 3.0 + END) * k;
++    for n in 0..3u8 {
++        let kind = if n == 1 && whole { 3 } else { usize::from(n) };
++        let mid = [from + (f32::from(n) + 0.5) * STEP * k, h as f32 / 2.0];
++        let hot = over == n && can[usize::from(n)];
++        let plate = if !hot {
++            None
++        } else if n == 2 {
++            Some((RED, if down == n { 0.75 } else { 1.0 }))
++        } else {
++            Some((WHITE, if down == n { 0.2 } else { 0.12 }))
++        };
++        let (ink, strong) = if hot { (WHITE, 1.0) } else { (INK, if can[usize::from(n)] { 1.0 } else { 0.35 }) };
++        let half = [PLATE[0] / 2.0 * k, (PLATE[1] / 2.0 * k).min(h as f32 / 2.0)];
++        let r = 8.0 * k;
++        for y in 0..h {
++            for x in (mid[0] - half[0]).max(0.0) as usize..((mid[0] + half[0]).ceil() as usize).min(w) {
++                let d = [x as f32 + 0.5 - mid[0], y as f32 + 0.5 - mid[1]];
++                let p = &mut px[y * w + x];
++                if let Some((color, a)) = plate {
++                    let q = [d[0].abs() - half[0] + r, d[1].abs() - half[1] + r];
++                    let out = q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - r;
++                    lay(p, color, a * (0.5 - out).clamp(0.0, 1.0));
++                }
++                // How far the point is from the nearest of the sign's lines.
++                let near = sign(kind)
++                    .iter()
++                    .map(|[ax, ay, bx, by]| {
++                        let (v, u) = ([(bx - ax) * k, (by - ay) * k], [d[0] - ax * k, d[1] - ay * k]);
++                        let t = ((u[0] * v[0] + u[1] * v[1]) / (v[0] * v[0] + v[1] * v[1])).clamp(0.0, 1.0);
++                        (u[0] - v[0] * t).hypot(u[1] - v[1] * t)
++                    })
++                    .fold(f32::MAX, f32::min);
++                lay(p, ink, strong * (0.75 * k + 0.5 - near).clamp(0.0, 1.0));
++            }
++        }
++    }
++}
++
++/// What each button does now: none of what the window's style has not.
++fn can(owner: HWND) -> [bool; 3] {
++    // SAFETY: a plain query.
++    let style = unsafe { wm::GetWindowLongPtrW(owner, wm::GWL_STYLE) } as u32;
++    [style & wm::WS_MINIMIZEBOX != 0, style & wm::WS_MAXIMIZEBOX != 0, true]
++}
++
++/// The bar painted: the symbol, the name, the buttons.
++fn paint(hwnd: HWND) {
++    // SAFETY: a paint of the window's own bar on its thread; what is made here is freed here.
++    unsafe {
++        if !framed(hwnd) || wm::IsWindowVisible(hwnd) == 0 || wm::IsIconic(hwnd) != 0 {
++            return;
++        }
++        let (k, past, h) = (scale(), past(hwnd), bar());
++        let mut r = RECT::default();
++        wm::GetWindowRect(hwnd, &mut r);
++        let w = r.right - r.left - 2 * past;
++        if w <= 0 {
++            return;
++        }
++        let dc = gdi::GetWindowDC(hwnd);
++        if dc.is_null() {
++            return;
++        }
++        let mut info: gdi::BITMAPINFO = std::mem::zeroed();
++        info.bmiHeader.biSize = size_of::<gdi::BITMAPINFOHEADER>() as u32;
++        info.bmiHeader.biWidth = w;
++        info.bmiHeader.biHeight = -h;
++        info.bmiHeader.biPlanes = 1;
++        info.bmiHeader.biBitCount = 32;
++        let mut bits: *mut c_void = std::ptr::null_mut();
++        let bitmap = gdi::CreateDIBSection(dc, &info, gdi::DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
++        if bitmap.is_null() || bits.is_null() {
++            gdi::ReleaseDC(hwnd, dc);
++            return;
++        }
++        let mem = gdi::CreateCompatibleDC(dc);
++        let old = gdi::SelectObject(mem, bitmap);
++        let px = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
++        px.fill(u32::from(BACK[0]) << 16 | u32::from(BACK[1]) << 8 | u32::from(BACK[2]));
++        let size = (17.0 * k) as i32;
++        let mark = icon(ICON_MARK, size);
++        let mut left = (16.0 * k) as i32;
++        if !mark.is_null() {
++            wm::DrawIconEx(mem, left, (h - size) / 2, mark, size, size, 0, std::ptr::null_mut(), wm::DI_NORMAL);
++            left += size + (9.0 * k) as i32;
++        }
++        let mut name = [0u16; 256];
++        let n = wm::InternalGetWindowText(hwnd, name.as_mut_ptr(), name.len() as i32);
++        let font = gdi::CreateFontW(
++            -(13.0 * k) as i32, 0, 0, 0, 600, 0, 0, 0, gdi::DEFAULT_CHARSET.into(), gdi::OUT_DEFAULT_PRECIS.into(), gdi::CLIP_DEFAULT_PRECIS.into(), gdi::CLEARTYPE_QUALITY.into(), 0, w!("Segoe UI"),
++        );
++        let old_font = gdi::SelectObject(mem, font);
++        gdi::SetBkMode(mem, gdi::TRANSPARENT as _);
++        gdi::SetTextColor(mem, if FRONT.load(Ordering::Relaxed) { 0x00F5_F2F2 } else { 0x0089_7F7F });
++        let mut room = RECT { left, top: 0, right: w - ((STEP * 3.0 + END + 8.0) * k) as i32, bottom: h };
++        gdi::DrawTextW(mem, name.as_ptr(), n, &mut room, gdi::DT_SINGLELINE | gdi::DT_VCENTER | gdi::DT_NOPREFIX | gdi::DT_END_ELLIPSIS);
++        gdi::GdiFlush();
++        draw_buttons(px, w as usize, h as usize, k, OVER.load(Ordering::Relaxed), DOWN.load(Ordering::Relaxed), past != 0, can(hwnd));
++        gdi::BitBlt(dc, past, past, w, h, mem, 0, 0, gdi::SRCCOPY);
++        gdi::SelectObject(mem, old_font);
++        gdi::SelectObject(mem, old);
++        gdi::DeleteObject(font);
++        gdi::DeleteDC(mem);
++        gdi::DeleteObject(bitmap);
++        gdi::ReleaseDC(hwnd, dc);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
++        RECT { left, top, right, bottom }
++    }
++
++    fn tuple(r: RECT) -> (i32, i32, i32, i32) {
++        (r.left, r.top, r.right, r.bottom)
++    }
++
++    #[test]
++    fn it_opens_in_the_middle_with_no_bands_beside_the_picture() {
++        for (area, asked) in [(rect(0, 0, 1920, 1040), (3840, 2160)), (rect(0, 0, 2560, 1400), (3840, 2160)), (rect(60, 0, 1366, 768), (-1, -1)), (rect(0, 0, 1080, 1880), (3840, 2160))] {
++            let r = in_the_middle(area, asked, 38, 16.0 / 9.0);
++            let (w, h) = (r.right - r.left, r.bottom - r.top - 38);
++            assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.003, "{w}x{h}");
++            assert!(r.left > area.left && r.top > area.top && r.right < area.right && r.bottom < area.bottom);
++            assert!((r.left - area.left - (area.right - r.right)).abs() <= 1 && (r.top - area.top - (area.bottom - r.bottom)).abs() <= 1);
++        }
++        // One asked for smaller than the room there is stays so.
++        let r = in_the_middle(rect(0, 0, 1920, 1040), (1280, 720), 38, 16.0 / 9.0);
++        assert_eq!((r.right - r.left, r.bottom - r.top), (1280, 758));
++    }
++
++    #[test]
++    fn the_picture_has_all_but_the_bar() {
++        assert_eq!(tuple(picture_in(rect(100, 100, 1380, 858), 0, 38)), (100, 138, 1380, 858));
++        // Maximized on a 1920x1080 screen, the taskbar 40 high: its border is past the edges.
++        assert_eq!(tuple(picture_in(rect(-8, -8, 1928, 1048), 8, 38)), (0, 38, 1920, 1040));
++        // Never turned inside out.
++        assert_eq!(tuple(picture_in(rect(0, 0, 10, 20), 0, 38)), (0, 20, 10, 20));
++    }
++
++    #[test]
++    fn dragging_an_edge_keeps_the_pictures_proportions_and_the_side_across() {
++        let r = rect(100, 100, 1380, 858);
++        for side in [wm::WMSZ_LEFT, wm::WMSZ_RIGHT, wm::WMSZ_TOP, wm::WMSZ_BOTTOM, wm::WMSZ_TOPLEFT, wm::WMSZ_TOPRIGHT, wm::WMSZ_BOTTOMLEFT, wm::WMSZ_BOTTOMRIGHT] {
++            assert_eq!(tuple(sized(r, side, 38, 480, 16.0 / 9.0)), tuple(r), "{side}");
++        }
++        assert_eq!(tuple(sized(rect(420, 100, 1380, 858), wm::WMSZ_LEFT, 38, 480, 16.0 / 9.0)), (420, 100, 1380, 678));
++        assert_eq!(tuple(sized(rect(100, 278, 1380, 858), wm::WMSZ_TOPRIGHT, 38, 480, 16.0 / 9.0)), (100, 100, 1380, 858));
++        // Not smaller than can be used.
++        assert_eq!(tuple(sized(rect(100, 100, 150, 858), wm::WMSZ_RIGHT, 38, 480, 16.0 / 9.0)), (100, 100, 580, 408));
++    }
++
++    #[test]
++    fn every_part_of_the_window_answers_to_the_pointer() {
++        let at = |x, y| part_at(x, y, 1280, 758, 0, true, 1.0, [true; 3]);
++        assert_eq!([at(0, 0), at(1279, 0), at(0, 757), at(1279, 757)], [wm::HTTOPLEFT, wm::HTTOPRIGHT, wm::HTBOTTOMLEFT, wm::HTBOTTOMRIGHT]);
++        assert_eq!([at(0, 400), at(1279, 400), at(600, 0), at(600, 757)], [wm::HTLEFT, wm::HTRIGHT, wm::HTTOP, wm::HTBOTTOM]);
++        assert_eq!([at(300, 20), at(300, 38), at(640, 400)], [wm::HTCAPTION, wm::HTCLIENT, wm::HTCLIENT]);
++        assert_eq!([at(1180, 20), at(1216, 20), at(1252, 20)], [wm::HTMINBUTTON, wm::HTMAXBUTTON, wm::HTCLOSE]);
++        // Maximized nothing sizes it, and the very corner closes it.
++        let at = |x, y| part_at(x, y, 1936, 1056, 8, true, 1.0, [true; 3]);
++        assert_eq!([at(1927, 8), at(8, 500), at(900, 45), at(900, 46)], [wm::HTCLOSE, wm::HTCLIENT, wm::HTCAPTION, wm::HTCLIENT]);
++        // A button that does nothing is the bar.
++        assert_eq!(part_at(1216, 20, 1280, 758, 0, true, 1.0, [true, false, true]), wm::HTCAPTION);
++    }
++
++    #[test]
++    fn each_button_has_its_place() {
++        let w = 1280;
++        for (x, n) in [(1163, NONE), (1164, 0), (1199, 0), (1200, 1), (1236, 2), (1279, 2)] {
++            assert_eq!(button_at(x, 10, w, 1.0), n, "{x}");
++        }
++        assert_eq!(button_at(100, 10, w, 1.0), NONE);
++        assert_eq!(button_at(1290, 10, w, 1.0), NONE);
++    }
++
++    #[test]
++    fn the_signs_are_drawn_and_only_the_one_pointed_at_has_a_plate() {
++        let (w, h) = (300usize, 30usize);
++        let back = u32::from(BACK[0]) << 16 | u32::from(BACK[1]) << 8 | u32::from(BACK[2]);
++        let draw = |over, whole| {
++            let mut px = vec![back; w * h];
++            draw_buttons(&mut px, w, h, 1.0, over, NONE, whole, [true; 3]);
++            px
++        };
++        let changed = |px: &[u32], n: usize| {
++            let from = w - 116 + n * 36;
++            (0..h).flat_map(|y| (from..from + 36).map(move |x| (x, y))).filter(|(x, y)| px[y * w + x] != back).count()
++        };
++        let still = draw(NONE, false);
++        // Lines, not plates: a few points each, and nothing outside the buttons.
++        for n in 0..3 {
++            assert!((20..90).contains(&changed(&still, n)), "{n}: {}", changed(&still, n));
++        }
++        assert!((0..h).all(|y| still[y * w..y * w + w - 116].iter().all(|p| *p == back)));
++        let hot = draw(2, false);
++        assert!(changed(&hot, 2) > 600 && changed(&hot, 0) == changed(&still, 0));
++        assert_eq!(hot[15 * w + w - 116 + 72 + 6] >> 16 & 0xFF, u32::from(RED[0]));
++        assert_ne!(draw(NONE, true), still);
++    }
++
++    /// The whole of it on a window of our own: what it looks like as it is first seen, its buttons' work, the whole
++    /// screen and back. Off the screen, where Windows gives no colours back; with `AURIX_TEST_ON_SCREEN=1` a moment
++    /// on it, and then the bar's are read back too.
++    #[test]
++    fn a_window_gets_our_frame_and_keeps_it() {
++        static ASKED: AtomicUsize = AtomicUsize::new(0);
++        // What the picture's window procedure does, but for asking who closes it.
++        unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
++            if message == wm::WM_SYSCOMMAND {
++                ASKED.store(wparam, Ordering::Relaxed);
++                return 0;
++            }
++            if let Some(answer) = before(hwnd, message, wparam, lparam) {
++                return answer;
++            }
++            // SAFETY: the message as it came.
++            let answer = unsafe { wm::DefWindowProcW(hwnd, message, wparam, lparam) };
++            after(hwnd, message);
++            answer
++        }
++        let pump = || unsafe {
++            let mut m: wm::MSG = std::mem::zeroed();
++            while wm::PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
++                wm::DispatchMessageW(&m);
++            }
++        };
++        let seen = std::env::var("AURIX_TEST_ON_SCREEN").is_ok_and(|v| v == "1");
++        let place_at = if seen { 60 } else { -20000 };
++        // SAFETY: a window of this thread, never active; gone at the end.
++        unsafe {
++            let class = w!("AURIX.Test");
++            let c = wm::WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module(), lpszClassName: class, hbrBackground: gdi::GetStockObject(gdi::WHITE_BRUSH), ..std::mem::zeroed() };
++            assert_ne!(wm::RegisterClassW(&c), 0);
++            let asked = wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE;
++            let first = style(std::ptr::null_mut(), asked);
++            assert_eq!(first, wm::WS_OVERLAPPEDWINDOW, "not seen before it is ready");
++            assert_eq!(style(1 as HWND, asked), asked);
++            let hwnd = wm::CreateWindowExW(wm::WS_EX_NOACTIVATE | wm::WS_EX_TOOLWINDOW, class, NAME, first, place_at, place_at, 1280, 758, std::ptr::null_mut(), std::ptr::null_mut(), module(), std::ptr::null());
++            made(hwnd, std::ptr::null_mut(), asked);
++            assert_ne!(wm::IsWindowVisible(hwnd), 0);
++            let inner = || {
++                let mut r = RECT::default();
++                wm::GetClientRect(hwnd, &mut r);
++                (r.right, r.bottom)
++            };
++            let b = bar();
++            assert_eq!(inner(), (1280, 758 - b));
++            // The picture's window: where the picture's side looks for it, over all of the inside at every size.
++            let picture = wm::FindWindowExW(hwnd, std::ptr::null_mut(), w!("AURIX.Picture"), std::ptr::null());
++            assert!(!picture.is_null());
++            let covered = |what: &str| {
++                let (mut r, mut corner) = (RECT::default(), windows_sys::Win32::Foundation::POINT::default());
++                wm::GetWindowRect(picture, &mut r);
++                gdi::ClientToScreen(hwnd, &mut corner);
++                assert_eq!((r.left, r.top, r.right - r.left, r.bottom - r.top), (corner.x, corner.y, inner().0, inner().1), "{what}");
++                // The mouse over it is the title's window's.
++                if seen {
++                    let mid = windows_sys::Win32::Foundation::POINT { x: r.left + 300, y: r.top + 300 };
++                    let found = wm::WindowFromPoint(mid);
++                    assert!(found != picture, "{what}: the picture's window takes the mouse");
++                }
++            };
++            covered("first");
++            // The bar's points, read back from the window itself: ours, and none of Windows' own.
++            let bar_is_ours = |what: &str| {
++                if !seen {
++                    return;
++                }
++                let dc = gdi::GetWindowDC(hwnd);
++                let back = u32::from(BACK[2]) << 16 | u32::from(BACK[1]) << 8 | u32::from(BACK[0]);
++                for (x, y) in [(600, 1), (600, b / 2), (600, b - 1), (1280 - 1, b - 1), (0, b - 1), (900, b / 2), (1160, 3)] {
++                    assert_eq!(gdi::GetPixel(dc, x, y), back, "{what}: {x},{y}");
++                }
++                gdi::ReleaseDC(hwnd, dc);
++            };
++            bar_is_ours("first");
++            // The bar as it is painted, to look at (`AURIX_TEST_SHOT`: a file to write).
++            if let (true, Some(to)) = (seen, std::env::var_os("AURIX_TEST_SHOT")) {
++                wm::SendMessageW(hwnd, wm::WM_NCACTIVATE, 1, 0);
++                wm::SendMessageW(hwnd, wm::WM_NCMOUSEMOVE, wm::HTMAXBUTTON as usize, 0);
++                let dc = gdi::GetWindowDC(hwnd);
++                let mut out = format!("P6 1280 {b} 255\n").into_bytes();
++                for (y, x) in (0..b).flat_map(|y| (0..1280).map(move |x| (y, x))) {
++                    out.extend_from_slice(&gdi::GetPixel(dc, x, y).to_le_bytes()[..3]);
++                }
++                gdi::ReleaseDC(hwnd, dc);
++                std::fs::write(to, out).unwrap();
++                wm::SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0);
++            }
++            let corners = || {
++                let rgn = gdi::CreateRectRgn(0, 0, 0, 0);
++                let kind = gdi::GetWindowRgn(hwnd, rgn);
++                let mut r = RECT::default();
++                wm::GetWindowRect(hwnd, &mut r);
++                let (w, h) = (r.right - r.left, r.bottom - r.top);
++                let has = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w / 2, 0), (w / 2, h - 1), (0, h / 2), (w - 1, h / 2)].map(|(x, y)| gdi::PtInRegion(rgn, x, y) != 0);
++                gdi::DeleteObject(rgn);
++                (kind != gdi::RGN_ERROR).then_some(has)
++            };
++            let round = Some([false, false, false, false, true, true, true, true]);
++            assert_eq!(corners(), round);
++            // What makes Windows draw a bar of its own does not.
++            for (message, wparam) in [(wm::WM_NCACTIVATE, 1), (wm::WM_NCACTIVATE, 0), (wm::WM_NCPAINT, 1), (WM_NCUAHDRAWCAPTION, 0), (WM_NCUAHDRAWFRAME, 0), (WM_THEMECHANGED, 0), (wm::WM_SETICON, 0), (wm::WM_NCMOUSEMOVE, wm::HTCAPTION as usize)] {
++                wm::SendMessageW(hwnd, message, wparam, 0);
++                bar_is_ours(&format!("{message:#x}"));
++            }
++            // Neither a name of the title's nor the frame rate is taken.
++            let name = || {
++                let mut t = [0u16; 64];
++                let n = wm::GetWindowTextW(hwnd, t.as_mut_ptr(), 64);
++                String::from_utf16_lossy(&t[..n as usize])
++            };
++            for text in [w!("Another name"), w!("AURIX RX | AURIX 60 fps")] {
++                wm::SetWindowTextW(hwnd, text);
++                assert_eq!(name(), "AURIX RX");
++            }
++            bar_is_ours("named");
++            // Each button, pressed and let go, asks for its own; let go elsewhere, for nothing.
++            for (part, what) in PARTS.into_iter().zip([wm::SC_MINIMIZE, wm::SC_MAXIMIZE, wm::SC_CLOSE]) {
++                wm::SendMessageW(hwnd, wm::WM_NCLBUTTONDOWN, part as usize, 0);
++                wm::SendMessageW(hwnd, wm::WM_NCLBUTTONUP, part as usize, 0);
++                pump();
++                assert_eq!(ASKED.swap(0, Ordering::Relaxed), what as usize);
++                wm::SendMessageW(hwnd, wm::WM_NCLBUTTONDOWN, part as usize, 0);
++                wm::SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0);
++                wm::SendMessageW(hwnd, wm::WM_NCLBUTTONUP, part as usize, 0);
++                pump();
++                assert_eq!(ASKED.swap(0, Ordering::Relaxed), 0);
++            }
++            bar_is_ours("pressed");
++            // Another size: the shape and the bar follow.
++            wm::SetWindowPos(hwnd, std::ptr::null_mut(), place_at + 40, place_at + 20, 1440, 848, wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
++            assert_eq!((inner(), corners()), ((1440, 848 - b), round));
++            bar_is_ours("sized");
++            covered("sized");
++            // The whole screen as the picture's switch does it (`larp_gpu`'s `switch_borderless`), over all else, and
++            // back: the frame comes back ours. (The strip this had before went under the window here.)
++            for _ in 0..3 {
++                let style = wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE);
++                let mut place: wm::WINDOWPLACEMENT = std::mem::zeroed();
++                place.length = size_of::<wm::WINDOWPLACEMENT>() as u32;
++                wm::GetWindowPlacement(hwnd, &mut place);
++                wm::SetWindowLongPtrW(hwnd, wm::GWL_STYLE, style & !(wm::WS_OVERLAPPEDWINDOW as isize));
++                wm::SetWindowPos(hwnd, wm::HWND_TOP, place_at.min(0), place_at.min(0), 1920, 1080, wm::SWP_NOOWNERZORDER | wm::SWP_FRAMECHANGED | wm::SWP_NOACTIVATE);
++                assert_eq!((inner(), corners()), ((1920, 1080), None), "nothing of ours over the whole screen");
++                covered("the whole screen");
++                wm::SetWindowLongPtrW(hwnd, wm::GWL_STYLE, style);
++                place.showCmd = wm::SW_SHOWNOACTIVATE as u32;
++                wm::SetWindowPlacement(hwnd, &place);
++                wm::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, wm::SWP_FRAMECHANGED | wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_NOZORDER | wm::SWP_NOOWNERZORDER | wm::SWP_NOACTIVATE);
++                assert_eq!((inner(), corners()), ((1440, 848 - b), round));
++                bar_is_ours("back");
++                covered("back");
++            }
++            wm::DestroyWindow(hwnd);
++            assert_eq!((DRESSED.load(Ordering::Relaxed), PICTURE.load(Ordering::Relaxed)), (0, 0));
++        }
++    }
++}
+diff --git a/crates/larp-hle/src/modules/lifecycle.rs b/crates/larp-hle/src/modules/lifecycle.rs
+index c6e3d4b662df45950ffef7cc6f112e9467b86c19..b85d361f9c6f54979b18ef0b9d136d00512749a4 100644
+--- a/crates/larp-hle/src/modules/lifecycle.rs
++++ b/crates/larp-hle/src/modules/lifecycle.rs
+@@ -73,15 +73,17 @@ pub extern "system" fn CreateWindowExW(
+     instance: HINSTANCE,
+     param: *const c_void,
+ ) -> HWND {
+-    let (x, y, width, height) = fit(parent, x, y, width, height);
++    let (x, y, width, height) = fit(parent, style, x, y, width, height);
+     let (ex_style, x, y) = unseen(parent, ex_style, x, y);
+     // SAFETY: the title's own arguments, forwarded (the size fitted).
+     let hwnd = unsafe {
+         wm::CreateWindowExW(
+-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
++            ex_style, class, name_w(parent, name), super::gamewindow::style(parent, style), x, y, width, height, parent, menu, instance, param,
+         )
+     };
+     hook(hwnd);
++    super::pointer::made(hwnd, parent);
++    super::gamewindow::made(hwnd, parent, style);
+     hwnd
+ }
+ 
+@@ -100,18 +102,30 @@ pub extern "system" fn CreateWindowExA(
+     instance: HINSTANCE,
+     param: *const c_void,
+ ) -> HWND {
+-    let (x, y, width, height) = fit(parent, x, y, width, height);
++    let (x, y, width, height) = fit(parent, style, x, y, width, height);
+     let (ex_style, x, y) = unseen(parent, ex_style, x, y);
+     // SAFETY: the title's own arguments, forwarded (the size fitted).
+     let hwnd = unsafe {
+         wm::CreateWindowExA(
+-            ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
++            ex_style, class, name_a(parent, name), super::gamewindow::style(parent, style), x, y, width, height, parent, menu, instance, param,
+         )
+     };
+     hook(hwnd);
++    super::pointer::made(hwnd, parent);
++    super::gamewindow::made(hwnd, parent, style);
+     hwnd
+ }
+ 
++/// AURIX 0.4.36: the title's own window has AURIX's name; one inside another keeps its own.
++fn name_w(parent: HWND, name: PCWSTR) -> PCWSTR {
++    if parent.is_null() { super::gamewindow::NAME } else { name }
++}
++
++/// See [`name_w`].
++fn name_a(parent: HWND, name: PCSTR) -> PCSTR {
++    if parent.is_null() { super::gamewindow::NAME_A } else { name }
++}
++
+ /// Where a run that only prepares the shaders keeps its window: off every
+ /// screen. The launcher shows how far it is.
+ const UNSEEN_AT: i32 = -20000;
+@@ -132,7 +146,11 @@ fn unseen(parent: HWND, ex_style: u32, x: i32, y: i32) -> (u32, i32, i32) {
+ /// A top-level window larger than the work area is shrunk to fit, keeping
+ /// its proportions, and centred; what it shows is scaled to it (the swap
+ /// chain stretches).
+-fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
++fn fit(parent: HWND, style: u32, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
++    // AURIX 0.4.36: one with our frame, whose picture is measured without it.
++    if let Some(r) = super::gamewindow::first_place(parent, style, (width, height)) {
++        return (r.left, r.top, r.right - r.left, r.bottom - r.top);
++    }
+     let mut area = RECT::default();
+     // SAFETY: `area` receives the primary monitor's work area.
+     let known =
+@@ -217,6 +235,7 @@ fn mouse_and_keyboard(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
+         return None;
+     }
+     match message {
++        wm::WM_SETCURSOR if super::pointer::answer(hwnd, lparam) => return Some(1),
+         wm::WM_INPUT if mnk::mouse_captured() => {
+             mnk::on_raw_input(lparam);
+             return Some(0);
+@@ -301,6 +320,9 @@ extern "system" fn window_proc(
+     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
+         return 0;
+     }
++    if let Some(answer) = super::gamewindow::before(hwnd, message, wparam, lparam) {
++        return answer;
++    }
+     // Darner's mouse and keyboard (`LARP_MNK=1`) take the window's mouse and key messages
+     // in place of the built-in mouse and keyboard, which then sees none of them.
+     if let Some(answer) = mouse_and_keyboard(hwnd, message, wparam, lparam) {
+@@ -309,15 +331,20 @@ extern "system" fn window_proc(
+     if !super::gameinput::mnk::enabled() && super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
+         return 0;
+     }
++    if message == wm::WM_SETCURSOR && super::pointer::answer(hwnd, lparam) {
++        return 1;
++    }
+     // SAFETY: the procedure `hook` stored, called the way the system would.
+-    unsafe {
++    let answer = unsafe {
+         let title = wm::GetPropW(hwnd, TITLE_PROC);
+         if message == wm::WM_NCDESTROY {
+             wm::RemovePropW(hwnd, TITLE_PROC);
+         }
+         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
+         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+-    }
++    };
++    super::gamewindow::after(hwnd, message);
++    answer
+ }
+ 
+ /// Suspends the title as the console does when it ends it, runs `then`
+diff --git a/crates/larp-hle/src/modules/mod.rs b/crates/larp-hle/src/modules/mod.rs
+index fe1a7996cc6538890f37b64f5933a1f6ca18442e..b2e20ca6d306aef45e63fa55cd2195fda868e6eb 100644
+--- a/crates/larp-hle/src/modules/mod.rs
++++ b/crates/larp-hle/src/modules/mod.rs
+@@ -16,12 +16,14 @@ pub mod dsp;
+ pub mod dstorage;
+ pub mod files;
+ pub mod gameinput;
++mod gamewindow;
+ pub mod intro;
+ pub mod kernel;
+ pub mod lifecycle;
+ pub mod media;
+ pub mod net;
+ pub mod placement;
++mod pointer;
+ pub mod speech;
+ pub mod storage;
+ pub mod theme;
+diff --git a/crates/larp-hle/src/modules/pointer.rs b/crates/larp-hle/src/modules/pointer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a5a704f815f9b51fb93d0336e57a3ce57d48c96
+--- /dev/null
++++ b/crates/larp-hle/src/modules/pointer.rs
+@@ -0,0 +1,150 @@
++//! AURIX 0.4.36: the mouse's pointer over the picture. A console title sets none, so Windows left the one it had as
++//! the program opened (the arrow with the ring), there for good over the game while a pad was played with. Now it is
++//! an arrow, and with a pad in use it is there only while the mouse is moved. While the title has the mouse it is
++//! hidden, as before; which of the two has it is not decided here. `AURIX_POINTER=0` leaves it all as it was.
++
++use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, Instant};
++
++use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
++use windows_sys::Win32::UI::WindowsAndMessaging as wm;
++
++use super::gameinput::{self, mnk, mouse};
++
++/// How long after the mouse last moved it goes, with a pad in use.
++const STILL: Duration = Duration::from_secs(3);
++/// How far it has to go to count as moved: a knock on the table is less.
++const FAR: i32 = 4;
++
++/// The window the picture is in.
++static WINDOW: AtomicUsize = AtomicUsize::new(0);
++/// What the window was last asked for: 1 hidden, 2 there, 0 nothing yet.
++static ASKED: AtomicU8 = AtomicU8::new(0);
++static MOUSE: Mutex<Mouse> = Mutex::new(Mouse { from: None, moved: None });
++
++/// Where the mouse was last seen to stand, and when it last moved from there.
++struct Mouse {
++    from: Option<(i32, i32)>,
++    moved: Option<Instant>,
++}
++
++impl Mouse {
++    /// Seen at `at`; `taken`: the title has it, and puts it where it wants.
++    fn seen(&mut self, at: (i32, i32), now: Instant, taken: bool) {
++        match self.from {
++            _ if taken => *self = Mouse { from: None, moved: None },
++            Some((x, y)) if (at.0 - x).abs().max((at.1 - y).abs()) >= FAR => *self = Mouse { from: Some(at), moved: Some(now) },
++            Some(_) => {}
++            None => self.from = Some(at),
++        }
++    }
++
++    fn shows(&self, now: Instant, taken: bool, pad: bool) -> bool {
++        !taken && (!pad || self.moved.is_some_and(|m| now.saturating_duration_since(m) < STILL))
++    }
++}
++
++/// Whether it is ours to set: not in the version for pads alone, which has none at any time.
++fn ours() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| !std::env::var("AURIX_POINTER").is_ok_and(|v| v.trim() == "0")) && (mnk::enabled() || mouse::mnk_enabled())
++}
++
++fn taken() -> bool {
++    mnk::mouse_captured() || mouse::is_captured()
++}
++
++/// A window the title made: the first is the picture's.
++pub(super) fn made(hwnd: HWND, parent: HWND) {
++    let before = WINDOW.load(Ordering::Relaxed) as HWND;
++    // SAFETY: a plain query.
++    if !hwnd.is_null() && parent.is_null() && (before.is_null() || unsafe { wm::IsWindow(before) } == 0) {
++        WINDOW.store(hwnd as usize, Ordering::Relaxed);
++        ASKED.store(0, Ordering::Relaxed);
++    }
++}
++
++/// The window asks for its pointer (`WM_SETCURSOR`): set here, on its thread. False: not ours to say.
++pub(super) fn answer(hwnd: HWND, lparam: LPARAM) -> bool {
++    if (lparam & 0xffff) as u32 != wm::HTCLIENT || hwnd as usize != WINDOW.load(Ordering::Relaxed) || !ours() {
++        return false;
++    }
++    let mut at = POINT::default();
++    // SAFETY: plain calls on the window's thread.
++    unsafe {
++        // Asked by `tick` while the mouse is over something else: that window's pointer is not touched.
++        if wm::GetCursorPos(&mut at) == 0 || wm::WindowFromPoint(at) != hwnd {
++            return true;
++        }
++        let (now, taken) = (Instant::now(), taken());
++        let there = {
++            let mut m = MOUSE.lock().unwrap_or_else(|e| e.into_inner());
++            m.seen((at.x, at.y), now, taken);
++            m.shows(now, taken, gameinput::pad_in_use())
++        };
++        wm::SetCursor(if there { wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW) } else { std::ptr::null_mut() });
++    }
++    true
++}
++
++/// Each time the title reads its pads: the window is asked again when the pointer should come or go with no move of
++/// the mouse (it stood still long enough, a pad or a key was pressed). Never waits.
++pub(super) fn tick() {
++    let window = WINDOW.load(Ordering::Relaxed);
++    if window == 0 || !ours() {
++        return;
++    }
++    let (now, taken) = (Instant::now(), taken());
++    let Ok(mut m) = MOUSE.try_lock() else { return };
++    if taken {
++        m.seen((0, 0), now, true);
++    }
++    let want = 1 + u8::from(m.shows(now, taken, gameinput::pad_in_use()));
++    drop(m);
++    if ASKED.swap(want, Ordering::Relaxed) != want {
++        // SAFETY: a message posted to the title's window, or refused if it is gone.
++        unsafe { wm::PostMessageW(window as HWND, wm::WM_SETCURSOR, window, (wm::HTCLIENT | wm::WM_MOUSEMOVE << 16) as LPARAM) };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn with_a_pad_it_is_there_only_while_the_mouse_moves() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut m = Mouse { from: None, moved: None };
++        // Where it stands as the game opens is not a move.
++        m.seen((500, 400), at(0), false);
++        assert!(!m.shows(at(0), false, true));
++        // Nor is a knock on the table, nor Windows telling the same place again.
++        m.seen((502, 401), at(100), false);
++        m.seen((500, 400), at(200), false);
++        assert!(!m.shows(at(200), false, true));
++        // Moved, slowly too: there, and gone a while after it stands.
++        m.seen((503, 400), at(300), false);
++        m.seen((506, 400), at(400), false);
++        assert!(m.shows(at(400), false, true) && m.shows(at(3300), false, true));
++        assert!(!m.shows(at(3400), false, true));
++        // With the keyboard and the mouse it stays.
++        assert!(m.shows(at(99_000), false, false));
++    }
++
++    #[test]
++    fn while_the_title_has_the_mouse_it_is_hidden_and_letting_it_go_is_not_a_move() {
++        let start = Instant::now();
++        let mut m = Mouse { from: Some((10, 10)), moved: Some(start) };
++        for pad in [true, false] {
++            assert!(!m.shows(start, true, pad));
++        }
++        // The title held it in the middle of the picture; a pad opens the map, and it is let go there.
++        m.seen((960, 540), start, true);
++        m.seen((960, 540), start, false);
++        assert!(!m.shows(start, false, true));
++        m.seen((980, 540), start, false);
++        assert!(m.shows(start, false, true));
++    }
++}

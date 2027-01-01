@@ -17,6 +17,9 @@ const CARD_R: f32 = 18.0;
 pub(super) const SPLASH_SECS: f32 = 1.6;
 /// The invisible border that resizes the window.
 const EDGE: f32 = 5.0;
+/// AURIX 0.4.36: the window's corners' radius, and its buttons' ink.
+const WINDOW_R: f32 = 16.0;
+const ARROW: Color32 = Color32::from_rgb(216, 216, 222);
 
 /// AURIX's symbol: the faces of a folded arrow, each convex, clockwise, and its colour: white over red.
 type Face = (&'static [[f32; 2]], [u8; 3]);
@@ -80,8 +83,11 @@ impl App {
     pub(super) fn title_bar(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let bw = 46.0;
-        let strip = Rect::from_min_max(pos2(screen.left(), screen.top()), pos2(screen.right() - bw * 3.0, screen.top() + BAR_H));
+        let (bw, end) = (36.0, 8.0);
+        let buttons = screen.right() - bw * 3.0 - end;
+        // AURIX 0.4.36: past what is clicked under it: the cover's words, or the name over the rail (the way to the cover).
+        let from = if self.pad_version() { screen.left() } else if self.cover { self.nav_end } else { screen.left() + super::RAIL_W };
+        let strip = Rect::from_min_max(pos2(from.min(buttons), screen.top()), pos2(buttons, screen.top() + BAR_H));
         egui::Area::new(egui::Id::unique("aurix_bar")).order(egui::Order::Middle).fixed_pos(screen.min).interactable(true).show(ctx, |ui| {
             // The strip under the rail's wordmark and over the page moves the window.
             let drag = ui.interact(strip, egui::Id::unique("aurix_bar_drag"), Sense::click_and_drag());
@@ -90,20 +96,24 @@ impl App {
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            let glyphs = [("\u{E921}", 0), ("\u{E922}", 1), ("\u{E8BB}", 2)];
-            for (n, (g, kind)) in glyphs.into_iter().enumerate() {
-                let g = if kind == 1 && max { "\u{E923}" } else { g };
-                let r = Rect::from_min_size(pos2(screen.right() - bw * (3 - n) as f32, screen.top()), vec2(bw, BAR_H - 4.0));
-                let resp = ui.interact(r, egui::Id::unique(("aurix_bar_btn", n)), Sense::click());
+            // AURIX 0.4.36: thin arrows without a colour of their own: down puts it away, up makes it larger, both bring
+            // it back to its size; a cross closes it.
+            for kind in 0..3 {
+                let mut r = Rect::from_min_size(pos2(buttons + bw * kind as f32, screen.top()), vec2(bw, BAR_H + 4.0));
+                if kind == 2 {
+                    // (To the very corner: the pointer thrown there closes it.)
+                    r.max.x = screen.right();
+                }
+                let resp = ui.interact(r, egui::Id::unique(("aurix_bar_btn", kind)), Sense::click());
                 let t = fade(ui, resp.id, resp.hovered());
                 let (fill, ink) = if kind == 2 {
-                    (c::ACCENT.gamma_multiply(t * if resp.is_pointer_button_down_on() { 0.8 } else { 1.0 }), mix(c::MUTED, c::WHITE, t))
+                    (c::ACCENT.gamma_multiply(t * if resp.is_pointer_button_down_on() { 0.8 } else { 1.0 }), mix(ARROW, c::WHITE, t))
                 } else {
-                    (c::RAISE_HI.gamma_multiply(t * 0.9), mix(c::MUTED, c::TEXT, t))
+                    (Color32::WHITE.gamma_multiply(t * 0.12), mix(ARROW, c::WHITE, t))
                 };
-                let round = if kind == 2 && !max { CornerRadius { ne: 0, sw: 8, nw: 0, se: 0 } } else { CornerRadius { sw: 8, se: 8, nw: 0, ne: 0 } };
-                ui.painter().rect_filled(r.shrink2(vec2(2.0, 0.0)), round, fill);
-                paint_text(ui, r.center(), Align2::CENTER_CENTER, g, icon(10.0), ink);
+                let mid = pos2(r.left() + bw / 2.0, screen.top() + 21.0);
+                ui.painter().rect_filled(Rect::from_center_size(mid, vec2(30.0, 26.0)), CornerRadius::same(8), fill);
+                window_sign(ui.painter(), mid, if kind == 1 && max { 3 } else { kind }, ink);
                 if resp.clicked() {
                     match kind {
                         0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
@@ -115,14 +125,46 @@ impl App {
         });
         // A hairline round the window (Windows 10 draws none round a window without its frame).
         if !max {
+            let cut = matches!(self.shape_at, Some(Some(_))) && !self.round_11;
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("aurix_edge"))).rect_stroke(
-                screen.shrink(0.5),
-                CornerRadius::ZERO,
+                screen.shrink(if cut { 1.0 } else { 0.5 }),
+                CornerRadius::same(if cut { WINDOW_R as u8 } else { 0 }),
                 Stroke::new(1.0, c::LINE),
                 egui::StrokeKind::Inside,
             );
             self.edges(ctx, screen);
         }
+    }
+
+    /// AURIX 0.4.36: the window's corners rounded, but where it has the whole screen. Windows 11 rounds them itself;
+    /// on Windows 10 the window is cut to the shape, again each time its size changes.
+    pub(super) fn shape(&mut self, ctx: &egui::Context) {
+        if self.shot.is_some() || !self.splash_done || self.frames < 2 {
+            return;
+        }
+        let ppp = ctx.pixels_per_point();
+        let (whole, away) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.maximized == Some(true) || v.fullscreen == Some(true) || self.mode_full(), v.minimized == Some(true))
+        });
+        if away {
+            return;
+        }
+        let size = ctx.content_rect().size() * ppp;
+        let want = (!whole).then(|| [size.x.round() as i32, size.y.round() as i32]);
+        if self.shape_at == Some(want) {
+            return;
+        }
+        if self.shape_at.is_none() {
+            self.round_11 = round_by_windows();
+        }
+        if want.is_none() {
+            round_window(None);
+        } else if !self.round_11 {
+            round_window(Some((WINDOW_R * ppp).round() as i32));
+        }
+        self.shape_at = Some(want);
+        ctx.request_repaint();
     }
 
     /// The window's edges and corners resize it.
@@ -327,6 +369,52 @@ impl App {
         super::widgets::paint_cut(ui, pos2(tx, card.top() + 23.0), self.t("discord_sub"), super::small(), c::NOTE, room);
         paint_text(ui, pos2(card.right() - 14.0, card.center().y), Align2::CENTER_CENTER, "\u{E8A7}", icon(11.0), mix(c::SUBTLE, c::TEXT, t));
     }
+}
+
+/// The signs of the window's buttons: 0 an arrow down, 1 one up, 2 a cross, 3 both arrows; thin lines, round at their ends.
+fn window_sign(p: &egui::Painter, mid: egui::Pos2, kind: usize, ink: Color32) {
+    let line = |points: &[[f32; 2]]| {
+        let points: Vec<_> = points.iter().map(|[x, y]| mid + vec2(*x, *y)).collect();
+        for end in [points[0], points[points.len() - 1]] {
+            p.circle_filled(end, 0.75, ink);
+        }
+        p.add(egui::Shape::line(points, Stroke::new(1.5, ink)));
+    };
+    match kind {
+        0 => line(&[[-4.5, -2.2], [0.0, 2.3], [4.5, -2.2]]),
+        1 => line(&[[-4.5, 2.2], [0.0, -2.3], [4.5, 2.2]]),
+        3 => {
+            line(&[[-3.6, -2.0], [0.0, -5.6], [3.6, -2.0]]);
+            line(&[[-3.6, 2.0], [0.0, 5.6], [3.6, 2.0]]);
+        }
+        _ => {
+            line(&[[-4.0, -4.0], [4.0, 4.0]]);
+            line(&[[4.0, -4.0], [-4.0, 4.0]]);
+        }
+    }
+}
+
+/// Windows 11 rounds this thread's visible windows itself (`DWMWA_WINDOW_CORNER_PREFERENCE`, round), its edge smooth
+/// and its shadow kept; false on Windows 10, which knows no such thing.
+fn round_by_windows() -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, done: LPARAM) -> windows_sys::core::BOOL {
+        let round: u32 = 2;
+        // SAFETY: a window of this thread; an attribute of four bytes; `done` is the flag below.
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && DwmSetWindowAttribute(hwnd, 33, (&raw const round).cast(), 4) == 0 {
+                *(done as *mut bool) = true;
+            }
+        }
+        1
+    }
+    let mut done = false;
+    // SAFETY: the windows of this thread, each given to `each` with the flag.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), (&raw mut done) as LPARAM) };
+    done
 }
 
 /// Cuts this thread's visible window to a rounded rectangle of corner radius `r` pixels, or

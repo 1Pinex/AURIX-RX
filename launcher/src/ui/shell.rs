@@ -11,7 +11,13 @@ enum MenuPick {
     /// The shaders prepared here, the game then started or not.
     Prepare(bool),
     Page(usize),
+    /// The game closed and opened again.
+    Restart,
 }
+
+/// PLAY's arrow's width, and its corners' radius.
+const PLAY_ARROW: f32 = 40.0;
+const PLAY_R: u8 = 14;
 
 impl App {
     /// The red marks of the rail: what each page has new, to download or to update.
@@ -33,6 +39,15 @@ impl App {
         // The symbol, the name beside it and the stroke under both: the only slanted things.
         let (name, logo) = self.logo(ui, x - 5.0, rect.top() + 39.0, 28.0, false);
         paint_text(ui, pos2(name.right(), logo.bottom() - 9.0), Align2::RIGHT_TOP, "by Pinex", font(12.0, "semibold"), c::SUBTLE);
+        // AURIX 0.4.36: a click on it is the way back to the cover.
+        let home = ui.interact(name.union(logo), egui::Id::unique("rail_home"), Sense::click_and_drag()).on_hover_text(self.t("cover_home")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if home.drag_started_by(egui::PointerButton::Primary) {
+            // (Held, it still moves the window, as the strip over it did.)
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        } else if home.clicked() {
+            (self.cover, self.quick, self.page_at) = (true, false, f64::INFINITY);
+            ui.ctx().request_repaint();
+        }
         // The pages, the settings and the rest under a small title each; on a short window
         // closer together, then without the titles, then over the version.
         let top = logo.bottom() + 20.0;
@@ -157,7 +172,7 @@ impl App {
     }
 
     /// The version, and what the last look for a newer one found.
-    fn rail_version(&mut self, ui: &mut egui::Ui, card: Rect) {
+    pub(super) fn rail_version(&mut self, ui: &mut egui::Ui, card: Rect) {
         let newer = matches!(self.check, Check::New(_));
         let tip = if newer { self.t("ver_tip_new") } else { self.t("ver_tip") };
         let resp = ui.interact(card, ui.scope_id().with("version"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -311,138 +326,15 @@ impl App {
             self.prep_footer(ui, rect);
             return;
         }
-        // PLAY, bottom right, in two parts: the start and, on its right, an arrow that opens the
-        // other ways to start.
-        const ARROW_W: f32 = 40.0;
-        let play_label = self.t("play");
-        let main_w = (text_w(ui, play_label, cond(16.0)) + 76.0).max(176.0);
-        let play_w = main_w + ARROW_W;
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - play_w, rect.center().y - 23.0), vec2(play_w, 46.0));
-        let enabled = self.root.layer.is_some() && self.task.is_none();
-        let mut clicked = false;
-        let mut menu_pick: Option<MenuPick> = None;
-        let shader_lines = self.shader_lines();
-        let menu: [(&str, &str, &str, MenuPick); 5] = [
-            ("\u{E768}", self.t("pm_now"), self.t("pm_now_note"), MenuPick::Start(play::Mode::Now)),
-            ("\u{E9F5}", self.t("pm_prepared"), self.t("pm_prepared_note"), MenuPick::Prepare(true)),
-            ("\u{E896}", self.t("pm_only"), self.t("pm_only_note"), MenuPick::Prepare(false)),
-            ("\u{E713}", self.t("pm_options"), self.t("pm_options_note"), MenuPick::Page(P_ADVANCED)),
-            ("\u{EA86}", self.t("pm_mods"), self.t("pm_mods_note"), MenuPick::Page(P_MODS)),
-        ];
-        let more_tip = self.t("play_more_tip");
-        let play_tip = self.t("play_tip");
-        let mut menu_opened = false;
-        let force_open = std::mem::take(&mut self.menu_ask);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(play_rect), |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                let (whole, _) = ui.allocate_exact_size(vec2(play_w, 46.0), Sense::hover());
-                let r = Rect::from_min_size(whole.min, vec2(main_w, 46.0));
-                let arrow = Rect::from_min_max(pos2(r.right(), whole.top()), whole.max);
-                let resp = ui.interact(r, ui.scope_id().with("play_main"), Sense::click());
-                let arrow_resp = ui.interact(arrow, ui.scope_id().with("play_more"), Sense::click()).on_hover_text(more_tip);
-                let on = ui.is_enabled();
-                let t = fade(ui, resp.id, resp.hovered() && on);
-                let ta = fade(ui, arrow_resp.id, arrow_resp.hovered() && on);
-                let fill = |resp: &egui::Response, t: f32| if !on { c::RAISE } else if resp.is_pointer_button_down_on() { c::ACCENT_DOWN } else { mix(c::ACCENT, c::ACCENT_HOVER, t) };
-                if on && t > 0.0 {
-                    // A light under it while the pointer is on it.
-                    let glow = egui::Shadow { offset: [0, 3], blur: 22, spread: 0, color: c::ACCENT.gamma_multiply(0.45 * t) };
-                    ui.painter().add(glow.as_shape(whole, CornerRadius::same(10)));
-                }
-                ui.painter().rect_filled(r, CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, fill(&resp, t));
-                ui.painter().rect_filled(arrow, CornerRadius { nw: 0, sw: 0, ne: 10, se: 10 }, fill(&arrow_resp, ta));
-                ui.painter().vline(arrow.left(), arrow.y_range().shrink(10.0), Stroke::new(1.0, if on { c::ACCENT_DOWN } else { c::LINE }));
-                let ink = if on { c::ACCENT_FG } else { c::SUBTLE };
-                paint_text(ui, arrow.center(), Align2::CENTER_CENTER, "\u{E70E}", icon(11.0), ink);
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(7), Stroke::new(1.5, c::ACCENT_FG), StrokeKind::Inside);
-                }
-                let mut popup = egui::Popup::menu(&arrow_resp).align(egui::RectAlign::TOP_END).gap(8.0).width(372.0);
-                if force_open {
-                    popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
-                }
-                let shown = popup.show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (n, (glyph, title, note, pick)) in menu.iter().enumerate() {
-                        if menu_row(ui, glyph, title, note).clicked() {
-                            menu_pick = Some(*pick);
-                        }
-                        if n == 2 {
-                            ui.add_space(4.0);
-                            ui.separator();
-                            ui.add_space(4.0);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.separator();
-                    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 6, bottom: 8 }).show(ui, |ui| {
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            for (line, color) in &shader_lines {
-                                ui.add(egui::Label::new(RichText::new(line).font(small()).color(*color)).wrap());
-                            }
-                        });
-                    });
-                });
-                menu_opened = shown.is_some();
-                let tw = text_w(ui, play_label, cond(16.0));
-                let left = r.center().x - (12.0 + 11.0 + tw) / 2.0;
-                let cy = r.center().y;
-                let h = 12.0 * 0.6;
-                ui.painter().add(egui::Shape::convex_polygon(vec![pos2(left, cy - h), pos2(left + 12.0, cy), pos2(left, cy + h)], ink, Stroke::NONE));
-                paint_text(ui, pos2(left + 23.0, cy), Align2::LEFT_CENTER, play_label, cond(16.0), ink);
-                clicked = resp.on_hover_text(play_tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-            });
-        });
-        // STOP, left of PLAY, only while the game runs: closes the game, not the launcher.
-        let mut anchor = play_rect.left();
-        if self.game_was_running || self.stopping.is_some() {
-            let busy = self.stopping.is_some();
-            let label = if busy { self.t("stopping") } else { self.t("stop") };
-            let w = (text_w(ui, label, head_font(14.0)) + 58.0).max(124.0);
-            let r = Rect::from_min_size(pos2(play_rect.left() - 12.0 - w, rect.center().y - 23.0), vec2(w, 46.0));
-            let resp = ui.interact(r, ui.scope_id().with("stop"), if busy { Sense::hover() } else { Sense::click() });
-            let t = fade(ui, resp.id, resp.hovered() && !busy);
-            ui.painter().rect_filled(r, CornerRadius::same(10), mix(c::RAISE, c::RAISE_HI, t));
-            let left = r.center().x - (21.0 + text_w(ui, label, head_font(14.0))) / 2.0;
-            // A square, the stop sign.
-            ui.painter().rect_filled(Rect::from_min_size(pos2(left, r.center().y - 5.5), vec2(11.0, 11.0)), CornerRadius::same(2), if busy { c::SUBTLE } else { c::ACCENT });
-            paint_text(ui, pos2(left + 21.0, r.center().y), Align2::LEFT_CENTER, label, head_font(14.0), if busy { c::SUBTLE } else { c::TEXT });
-            if !busy && resp.on_hover_text(self.t("stop_tip")).clicked() {
-                self.stop_game();
-            }
-            // Beside it, the same and then PLAY: for what only the next start takes.
-            let label = self.t("restart");
-            let w = text_w(ui, label, head_font(14.0)) + 58.0;
-            let r = Rect::from_min_size(pos2(r.left() - 10.0 - w, r.top()), vec2(w, 46.0));
-            anchor = r.left();
-            let resp = ui.interact(r, ui.scope_id().with("restart"), if busy { Sense::hover() } else { Sense::click() });
-            let t = fade(ui, resp.id, resp.hovered() && !busy);
-            ui.painter().rect_filled(r, CornerRadius::same(10), mix(c::RAISE, c::RAISE_HI, t));
-            let left = r.center().x - (23.0 + text_w(ui, label, head_font(14.0))) / 2.0;
-            paint_text(ui, pos2(left + 6.5, r.center().y), Align2::CENTER_CENTER, "\u{E72C}", icon(13.0), if busy { c::SUBTLE } else { c::ACCENT });
-            paint_text(ui, pos2(left + 23.0, r.center().y), Align2::LEFT_CENTER, label, head_font(14.0), if busy { c::SUBTLE } else { c::TEXT });
-            if !busy && resp.on_hover_text(self.t("restart_tip")).clicked() {
-                self.restart_game();
-            }
-        }
-        // The state, bottom left (a click on "something is missing" opens what).
-        let ok = self.ok();
-        let label = if self.game_was_running { self.t("hero_running") } else if ok { self.t("ready") } else { self.t("missing") };
-        let state = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 20.0), vec2(text_w(ui, label, strong()) + 52.0, 40.0));
-        let resp = ui.interact(state, ui.scope_id().with("state"), if ok { Sense::hover() } else { Sense::click() });
-        if !ok {
-            let t = fade(ui, resp.id, resp.hovered());
-            ui.painter().rect_filled(state, CornerRadius::same(8), c::RAISE.gamma_multiply(t));
-        }
-        status_dot(ui, pos2(state.left() + 22.0, state.center().y), if self.game_was_running { c::ACCENT } else if ok { c::GOOD } else { c::WARN });
-        paint_text(ui, pos2(state.left() + 43.0, state.center().y), Align2::LEFT_CENTER, label, strong(), if ok { c::MUTED } else { c::TEXT });
-        if !ok && resp.on_hover_text(self.t("missing_tip")).clicked() {
-            self.go(if self.game_state() == GameExe::Ok { P_TOOLS } else { 0 });
-        }
+        // PLAY, bottom right (AURIX 0.4.36: STOP in its place while the game runs).
+        let play_w = self.play_width(ui);
+        let play_rect = self.play_button(ui, ctx, pos2(rect.right() - 20.0 - play_w, rect.center().y - 23.0), 46.0, true);
+        // The state, bottom left.
+        let state = self.state_chip(ui, pos2(rect.left() + 12.0, rect.center().y));
         // "Close on play", left of PLAY; dropped when the window is too narrow for it.
         let cap = self.t("close_on_play");
         let toggle_w = 42.0 + 10.0 + text_w(ui, cap, body());
-        let tx = anchor - 24.0 - toggle_w;
+        let tx = play_rect.left() - 24.0 - toggle_w;
         if tx >= state.right() + 24.0 {
             let mut close = self.s.on("close_on_play");
             let tr = Rect::from_min_size(pos2(tx, rect.center().y - 16.0), vec2(toggle_w, 32.0));
@@ -455,8 +347,7 @@ impl App {
             paint_text(ui, pos2(sw.right() + 10.0, tr.center().y), Align2::LEFT_CENTER, cap, body(), if resp.hovered() { c::TEXT } else { c::MUTED });
             self.s.set("close_on_play", if close { "on" } else { "off" });
             // AURIX 0.4.34: "Skip the intro" beside it, where it is seen before PLAY (it stays on the
-            // Game page too, and the pad reaches it there); dropped first when the window is narrow:
-            // with the game running RESTART and STOP take the room, and it only counts at a start.
+            // Game page too, and the pad reaches it there); dropped first when the window is narrow.
             let cap = self.t("skip_intro");
             let w = 42.0 + 10.0 + text_w(ui, cap, body());
             let ix = tx - 24.0 - w;
@@ -474,18 +365,161 @@ impl App {
                 self.s.set("skip_intro", if skip { "on" } else { "off" });
             }
         }
+    }
+
+    /// The state's light and words from `at` (the middle of its left end) on: a click on "something is missing" opens
+    /// what. Where it is.
+    pub(super) fn state_chip(&mut self, ui: &mut egui::Ui, at: egui::Pos2) -> Rect {
+        let ok = self.ok();
+        let label = if self.game_was_running { self.t("hero_running") } else if ok { self.t("ready") } else { self.t("missing") };
+        let state = Rect::from_min_size(pos2(at.x, at.y - 20.0), vec2(text_w(ui, label, strong()) + 52.0, 40.0));
+        let resp = ui.interact(state, ui.scope_id().with("state"), if ok { Sense::hover() } else { Sense::click() });
+        if !ok {
+            let t = fade(ui, resp.id, resp.hovered());
+            ui.painter().rect_filled(state, CornerRadius::same(8), c::RAISE.gamma_multiply(t));
+        }
+        status_dot(ui, pos2(state.left() + 22.0, state.center().y), if self.game_was_running { c::ACCENT } else if ok { c::GOOD } else { c::WARN });
+        let ink = if self.cover || !ok { c::TEXT } else { c::MUTED };
+        paint_text(ui, pos2(state.left() + 43.0, state.center().y), Align2::LEFT_CENTER, label, strong(), ink);
+        if !ok && resp.on_hover_text(self.t("missing_tip")).clicked() {
+            self.go(if self.game_state() == GameExe::Ok { P_TOOLS } else { 0 });
+        }
+        state
+    }
+
+    /// How wide PLAY is: the same with each of its words, so that nothing beside it moves.
+    fn play_width(&self, ui: &egui::Ui) -> f32 {
+        ["play", "stop", "stopping"].map(|k| text_w(ui, self.t(k), cond(16.0)) + 76.0).into_iter().fold(176.0, f32::max) + PLAY_ARROW
+    }
+
+    /// PLAY, its top left at `at`, in two parts: the start and, on its right, an arrow that opens the other ways to
+    /// start, over it (`up`) or under it. AURIX 0.4.36: while the game runs the same button closes it (it was one of
+    /// three in a row), and its arrow has "start again". Where it is.
+    pub(super) fn play_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, at: egui::Pos2, h: f32, up: bool) -> Rect {
+        let play_w = self.play_width(ui);
+        let main_w = play_w - PLAY_ARROW;
+        let play_rect = Rect::from_min_size(at, vec2(play_w, h));
+        let busy = self.stopping.is_some();
+        let running = self.game_was_running || busy;
+        let enabled = if running { !busy } else { self.root.layer.is_some() && self.task.is_none() && self.prep.is_none() };
+        let label = self.t(if busy { "stopping" } else if running { "stop" } else { "play" });
+        #[cfg(test)]
+        {
+            self.play_at = play_rect;
+        }
+        let mut clicked = false;
+        let mut menu_pick: Option<MenuPick> = None;
+        let shader_lines = if running { Vec::new() } else { self.shader_lines() };
+        let menu: Vec<(&str, &str, &str, MenuPick)> = if running {
+            vec![
+                ("\u{E72C}", self.t("pm_restart"), self.t("restart_tip"), MenuPick::Restart),
+                ("\u{E713}", self.t("pm_options"), self.t("pm_options_note"), MenuPick::Page(P_ADVANCED)),
+            ]
+        } else {
+            vec![
+                ("\u{E768}", self.t("pm_now"), self.t("pm_now_note"), MenuPick::Start(play::Mode::Now)),
+                ("\u{E9F5}", self.t("pm_prepared"), self.t("pm_prepared_note"), MenuPick::Prepare(true)),
+                ("\u{E896}", self.t("pm_only"), self.t("pm_only_note"), MenuPick::Prepare(false)),
+                ("\u{E713}", self.t("pm_options"), self.t("pm_options_note"), MenuPick::Page(P_ADVANCED)),
+                ("\u{EA86}", self.t("pm_mods"), self.t("pm_mods_note"), MenuPick::Page(P_MODS)),
+            ]
+        };
+        let more_tip = self.t("play_more_tip");
+        let play_tip = self.t(if running { "stop_tip" } else { "play_tip" });
+        let mut menu_opened = false;
+        let force_open = std::mem::take(&mut self.menu_ask);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(play_rect), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let (whole, _) = ui.allocate_exact_size(vec2(play_w, h), Sense::hover());
+                let r = Rect::from_min_size(whole.min, vec2(main_w, h));
+                let arrow = Rect::from_min_max(pos2(r.right(), whole.top()), whole.max);
+                let resp = ui.interact(r, ui.scope_id().with("play_main"), Sense::click());
+                let arrow_resp = ui.interact(arrow, ui.scope_id().with("play_more"), Sense::click()).on_hover_text(more_tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let on = ui.is_enabled();
+                let t = fade(ui, resp.id, resp.hovered() && on);
+                let ta = fade(ui, arrow_resp.id, arrow_resp.hovered() && on);
+                // Red to play, light while it closes the game: one look tells which of the two it is.
+                let turned = ui.ctx().animate_bool_with_time(resp.id.with("running"), running, 0.14);
+                let fill = |resp: &egui::Response, t: f32| {
+                    let down = resp.is_pointer_button_down_on();
+                    let play = if !on { c::RAISE } else if down { c::ACCENT_DOWN } else { mix(c::ACCENT, c::ACCENT_HOVER, t) };
+                    let stop = if !on { c::MUTED } else if down { Color32::from_rgb(208, 208, 214) } else { mix(c::TEXT, c::WHITE, t) };
+                    mix(play, stop, turned)
+                };
+                if on && t > 0.0 && !running {
+                    // A light under it while the pointer is on it.
+                    let glow = egui::Shadow { offset: [0, 3], blur: 22, spread: 0, color: c::ACCENT.gamma_multiply(0.45 * t) };
+                    ui.painter().add(glow.as_shape(whole, CornerRadius::same(PLAY_R)));
+                }
+                ui.painter().rect_filled(r, CornerRadius { nw: PLAY_R, sw: PLAY_R, ne: 0, se: 0 }, fill(&resp, t));
+                ui.painter().rect_filled(arrow, CornerRadius { nw: 0, sw: 0, ne: PLAY_R, se: PLAY_R }, fill(&arrow_resp, ta));
+                let seam = if running { Color32::from_rgb(176, 176, 184) } else if on { c::ACCENT_DOWN } else { c::LINE };
+                ui.painter().vline(arrow.left(), arrow.y_range().shrink(10.0), Stroke::new(1.0, seam));
+                let ink = if running { c::FRAME } else if on { c::ACCENT_FG } else { c::SUBTLE };
+                paint_text(ui, arrow.center(), Align2::CENTER_CENTER, if up { "\u{E70E}" } else { "\u{E70D}" }, icon(11.0), ink);
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(PLAY_R - 3), Stroke::new(1.5, ink), StrokeKind::Inside);
+                }
+                let mut popup = egui::Popup::menu(&arrow_resp).anchor(egui::PopupAnchor::ParentRect(whole)).align(if up { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_START }).gap(8.0).width(372.0);
+                if force_open {
+                    popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+                }
+                let shown = popup.show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (n, (glyph, title, note, pick)) in menu.iter().enumerate() {
+                        if menu_row(ui, glyph, title, note).clicked() {
+                            menu_pick = Some(*pick);
+                        }
+                        if n == 2 {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
+                    }
+                    if shader_lines.is_empty() {
+                        return;
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 6, bottom: 8 }).show(ui, |ui| {
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            for (line, color) in &shader_lines {
+                                ui.add(egui::Label::new(RichText::new(line).font(small()).color(*color)).wrap());
+                            }
+                        });
+                    });
+                });
+                menu_opened = shown.is_some();
+                let tw = text_w(ui, label, cond(16.0));
+                let left = r.center().x - (12.0 + 11.0 + tw) / 2.0;
+                let cy = r.center().y;
+                if running {
+                    // A square, the stop sign.
+                    ui.painter().rect_filled(Rect::from_min_size(pos2(left, cy - 6.0), vec2(12.0, 12.0)), CornerRadius::same(3), if busy { c::SUBTLE } else { c::ACCENT });
+                } else {
+                    let tall = 12.0 * 0.6;
+                    ui.painter().add(egui::Shape::convex_polygon(vec![pos2(left, cy - tall), pos2(left + 12.0, cy), pos2(left, cy + tall)], ink, Stroke::NONE));
+                }
+                paint_text(ui, pos2(left + 23.0, cy), Align2::LEFT_CENTER, label, cond(16.0), ink);
+                clicked = resp.on_hover_text(play_tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            });
+        });
         if menu_opened && self.shaders.is_none() {
             self.read_shaders();
         }
-        if clicked {
+        if clicked && running {
+            self.stop_game();
+        } else if clicked {
             self.play_as(ctx, play::Mode::Usual);
         }
         match menu_pick {
             Some(MenuPick::Start(m)) => self.play_as(ctx, m),
             Some(MenuPick::Prepare(then_play)) => self.prepare(ctx, then_play),
             Some(MenuPick::Page(p)) => self.go(p),
+            Some(MenuPick::Restart) => self.restart_game(),
             None => {}
         }
+        play_rect
     }
 
     /// How far the preparation is, in words: what is made of how many, and the time left.
@@ -507,7 +541,7 @@ impl App {
     }
 
     /// The footer while the shaders are prepared: what is made, the bar, the time left, Cancel.
-    fn prep_footer(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    pub(super) fn prep_footer(&mut self, ui: &mut egui::Ui, rect: Rect) {
         use crate::prepare::Phase;
         let Some(run) = &self.prep else { return };
         let (st, stopping, then_play) = (run.state, run.stopping(), run.then_play);

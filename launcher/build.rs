@@ -39,7 +39,7 @@ fn main() {
          \x20   BEGIN\r\n\
          \x20     VALUE \"CompanyName\", \"AURIX\"\r\n\
          \x20     VALUE \"FileDescription\", \"AURIX Launcher\"\r\n\
-         \x20     VALUE \"ProductName\", \"AURIX RX 5700 XT\"\r\n\
+         \x20     VALUE \"ProductName\", \"AURIX RX\"\r\n\
          \x20     VALUE \"FileVersion\", \"{version}\"\r\n\
          \x20     VALUE \"ProductVersion\", \"{version}\"\r\n\
          \x20     VALUE \"OriginalFilename\", \"AURIX Launcher.exe\"\r\n\

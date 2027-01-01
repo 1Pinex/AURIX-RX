@@ -3,7 +3,7 @@
 //! A line `key = value`; unknown keys are dropped, a key missing takes its default.
 //!
 //! AURIX's defaults are its "Visual nativo" preset (the game's own upscaler and TAA at 100%,
-//! 60 FPS, borderless, full textures, the performance panel on), not the base's; and the
+//! 60 FPS, in a window (0.4.36), full textures, the performance panel on), not the base's; and the
 //! update check is off (AURIX does not install the official release over its folder).
 
 use std::path::Path;
@@ -15,7 +15,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("console", "series-s"),
     ("language", "auto"),
     ("skip_intro", "off"),
-    ("window_mode", "borderless"),
+    ("window_mode", "windowed"),
     ("resolution", "1920x1080"),
     ("screen_size", "on"),
     ("frame_rate", "60"),

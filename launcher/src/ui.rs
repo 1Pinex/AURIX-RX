@@ -9,6 +9,7 @@
 //! releases (`update.rs`).
 
 mod chrome;
+mod cover;
 mod library_pages;
 mod pad_art;
 mod pad_hint;
@@ -455,6 +456,18 @@ pub struct App {
     glass_at: (Option<[bool; 4]>, f64),
     hw_rx: Option<Receiver<Hardware>>,
     page: usize,
+    /// AURIX 0.4.36: the cover is there in place of a page (see `cover`), its quick choices are open, and where the
+    /// words at its top end (the window is moved by what is left of the strip).
+    cover: bool,
+    quick: bool,
+    nav_end: f32,
+    /// The size its rounded corners were last cut for; none while it has the whole screen.
+    shape_at: Option<Option<[i32; 2]>>,
+    /// Windows 11 rounds them itself.
+    round_11: bool,
+    /// Where PLAY was last drawn.
+    #[cfg(test)]
+    play_at: Rect,
     frames: u32,
     check: Check,
     task: Option<Task>,
@@ -624,6 +637,13 @@ impl App {
             strokes: Vec::new(),
             hw_rx: Some(rx),
             page,
+            cover: page_arg.is_none(),
+            quick: false,
+            nav_end: 0.0,
+            shape_at: None,
+            round_11: false,
+            #[cfg(test)]
+            play_at: Rect::NOTHING,
             frames: 0,
             check,
             task: None,
@@ -676,7 +696,8 @@ impl App {
 
     /// The page `n` opened: what moves in does so again, and the last page's tags go.
     fn go(&mut self, n: usize) {
-        if self.page != n {
+        if self.page != n || std::mem::take(&mut self.cover) {
+            (self.cover, self.quick) = (false, false);
             self.page = n;
             self.page_at = f64::INFINITY;
             self.news_shown.clear();
@@ -1004,7 +1025,7 @@ impl App {
             .map(|(v, l)| (v.to_owned(), l))
             .collect(),
             "prompts" => vec![("xbox".into(), t("v_xbox")), ("auto".into(), t("v_prompts_auto")), ("playstation".into(), t("v_playstation")), ("keys".into(), t("v_keys"))],
-            "window_mode" => vec![("borderless".into(), t("v_borderless")), ("fullscreen".into(), t("v_fullscreen")), ("windowed".into(), t("v_windowed"))],
+            "window_mode" => vec![("windowed".into(), t("v_windowed")), ("fullscreen".into(), t("v_fullscreen")), ("borderless".into(), t("v_borderless"))],
             "resolution" => std::iter::once(("default".to_owned(), t("v_res_default")))
                 .chain(RES_SIZES.iter().map(|s| {
                     let note = match *s {
@@ -1167,6 +1188,9 @@ impl App {
             Ok(child) => {
                 // PLAY wrote the game's files.
                 self.adopt_unwritten = false;
+                // AURIX 0.4.36: looked for at once, so that PLAY turns to STOP right away.
+                self.game_checked = None;
+                ctx.request_repaint();
                 if mode == play::Mode::PrepareOnly {
                     self.prep = Some(prepare::Run::new(prepare::file(&layer), child, std::mem::take(&mut self.prep_then_play)));
                 } else if self.s.on("close_on_play") {
@@ -1783,12 +1807,17 @@ impl App {
             // The window takes another size: the dark until it has it.
             ctx.request_repaint();
         } else if !self.draw_pad_version(ui, &ctx) {
-            self.draw_pages(ui, &ctx);
+            if self.cover {
+                self.draw_cover(ui, &ctx);
+            } else {
+                self.draw_pages(ui, &ctx);
+            }
         }
         self.show_toast(&ctx);
         if !self.mode_full() {
             self.title_bar(&ctx);
         }
+        self.shape(&ctx);
         self.show_update(&ctx);
         if let Some(then) = self.show_dialog(&ctx) {
             self.run(then, &ctx);

@@ -116,7 +116,7 @@ would otherwise go to textures.
 ## Default settings
 | Option | Value |
 |---|---|
-| Resolution | 1920 × 1080, borderless |
+| Resolution | 1920 × 1080, in a window; full screen with Alt+Enter, F10 or the controller menu |
 | Upscaler | Native anti-aliasing at full resolution; FSR and XeSS one click away |
 | Textures | 1 level lower |
 | Texture filtering | 8× |

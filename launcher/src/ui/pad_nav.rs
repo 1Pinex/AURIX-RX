@@ -341,7 +341,7 @@ mod tests {
             let mut raw = egui::RawInput { screen_rect: Some(room), time: Some(self.time), focused: !self.away, events, ..Default::default() };
             self.app.pad_input(&self.ctx, &mut raw);
             let app = &mut self.app;
-            let out = self.ctx.run_ui(raw, |ui| app.draw(ui));
+            let mut out = self.ctx.run_ui(raw, |ui| app.draw(ui));
             for command in out.viewport_output.values().flat_map(|v| &v.commands) {
                 if let egui::ViewportCommand::Fullscreen(on) = command {
                     self.asked = Some((3, if *on { self.screen } else { self.window }));
@@ -363,6 +363,8 @@ mod tests {
                     }
                 }
             }
+            // (Taken above: what is left untaken is an error of this library's.)
+            out.textures_delta.clear();
             self.last = Some(out);
         }
 
@@ -535,7 +537,7 @@ mod tests {
         let b = with_pad("lines", FULL, Lang::Pt, false);
         for lang in Lang::ALL {
             fonts(&b.ctx, &Some(lang).filter(|l| l.asian()).into_iter().collect::<Vec<_>>());
-            let _ = b.ctx.run_ui(Default::default(), |ui| {
+            let mut out = b.ctx.run_ui(Default::default(), |ui| {
                 for (key, f, room) in [
                     ("support_card", crate::ui::strong(), 147.0),
                     ("support_card_sub", crate::ui::small(), 147.0),
@@ -546,6 +548,7 @@ mod tests {
                     assert!(w <= room, "{} {key}: {w} of {room}", lang.code());
                 }
             });
+            out.textures_delta.clear();
         }
     }
 
@@ -1135,6 +1138,95 @@ mod tests {
         b.run(20);
         b.click(b.middle(egui::Id::unique(("mode_tile", 5usize))));
         assert!(!b.app.pad_version(), "the way out");
+    }
+
+    /// AURIX 0.4.36: the cover: its words open the pages, the name over the rail leads back, and nothing of it is
+    /// drawn again while nothing changes.
+    #[test]
+    fn the_cover_leads_to_the_pages_and_back() {
+        for (lang, size) in [(Lang::Pt, vec2(1080.0, 740.0)), (Lang::De, vec2(820.0, 520.0)), (Lang::Ru, vec2(1920.0, 1040.0))] {
+            let mut b = Bench::new(&format!("cover-{lang:?}"), size);
+            b.app.lang = lang;
+            b.app.s.set("perf_last", "v=2;fps=41.0;low=33.0;min=25;cost=1.000;stamp=1798000000;drop=0;gpu=AMD Radeon RX 5700 XT");
+            b.app.cover = true;
+            b.app.page_at = f64::INFINITY;
+            b.run(40);
+            b.picture(&format!("cover-{lang:?}"));
+            // At rest: no more frames asked for at once.
+            let wait = b.last.as_ref().unwrap().viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+            assert!(wait > std::time::Duration::from_millis(100), "{lang:?}: drawn again after {wait:?}");
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
+            for key in ["cover_settings", "tab_mods", "tab_saves", "tab_logs"] {
+                let r = b.ctx.read_response(egui::Id::unique(("cover_nav", key))).unwrap().rect;
+                assert!(screen.contains_rect(r) && r.right() <= b.app.nav_end, "{lang:?} {key}");
+            }
+            // The quick choices open, change a choice, and a click elsewhere closes them.
+            let quick = b.middle(egui::Id::unique("cover_quick"));
+            assert!(screen.contains(quick));
+            b.click(quick);
+            b.run(20);
+            assert!(b.app.quick);
+            b.picture(&format!("cover-quick-{lang:?}"));
+            b.click(pos2(size.x - 60.0, 120.0));
+            assert!(!b.app.quick && b.app.cover);
+            // To a page and back.
+            let at = b.middle(egui::Id::unique(("cover_nav", "tab_mods")));
+            b.click(at);
+            assert!(!b.app.cover && b.app.page == P_MODS);
+            let at = b.middle(egui::Id::unique("rail_home"));
+            b.click(at);
+            assert!(b.app.cover, "{lang:?}");
+        }
+    }
+
+    /// AURIX 0.4.36: PLAY and STOP are one button: it stays where it is as the game starts and ends.
+    #[test]
+    fn play_and_stop_are_the_same_button() {
+        let mut b = Bench::new("one-button", vec2(1080.0, 740.0));
+        for cover in [true, false] {
+            b.app.cover = cover;
+            let mut at = Vec::new();
+            for (running, name) in [(false, "off"), (true, "on")] {
+                b.app.game_was_running = running;
+                b.app.game_checked = Some(std::time::Instant::now());
+                b.run(20);
+                b.picture(&format!("play-{}-{name}", if cover { "cover" } else { "page" }));
+                at.push(b.app.play_at);
+            }
+            assert_eq!(at[0], at[1]);
+            assert!(at[0].width() > 200.0);
+        }
+        // Its menu while the game runs: start again.
+        b.app.menu_ask = true;
+        b.app.game_checked = Some(std::time::Instant::now());
+        b.run(20);
+        b.picture("play-menu-on");
+        b.app.game_was_running = false;
+    }
+
+    /// AURIX 0.4.36: how long a frame of the cover and of each page takes to be made, on the processor.
+    #[test]
+    #[ignore = "a measure, not a check"]
+    fn how_long_a_frame_takes() {
+        let mut b = Bench::new("frames", vec2(1080.0, 740.0));
+        for n in 0..=PAGES.len() {
+            b.app.cover = n == PAGES.len();
+            if !b.app.cover {
+                b.app.go(n);
+            }
+            b.run(30);
+            let mut all: Vec<f64> = (0..240)
+                .map(|_| {
+                    let from = std::time::Instant::now();
+                    b.pass(Vec::new());
+                    let out = b.last.as_ref().unwrap();
+                    let _ = b.ctx.tessellate(out.shapes.clone(), 1.0);
+                    from.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            all.sort_by(f64::total_cmp);
+            println!("{:>10}: {:.2} ms, 1 in 100 over {:.2}, worst {:.2}", if n == PAGES.len() { "cover" } else { PAGES[n].0 }, all[120], all[237], all[239]);
+        }
     }
 
     #[test]
